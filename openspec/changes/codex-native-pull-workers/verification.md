@@ -1,0 +1,65 @@
+# Verification — 2026-11-27
+
+Implementation is on `visible-codex-pull-workers`, based on local main `7f3dccb`.
+That base includes GH-39 shutdown draining, GH-34 API authentication and GH-36
+environment allowlists. The local main commits were not published at verification
+time, so this feature branch was not pushed with someone else's unpublished work.
+The installed plugin and active project run were not changed.
+
+## Checks
+
+- `npm run build` and `npm run typecheck`: passed after integration with that base.
+- `openspec validate codex-native-pull-workers --strict`: passed. The full run also
+  passed the host test that archives pending changes in a temporary copy and validates
+  the resulting specs.
+- Full deterministic run, `ORCH_TEST_PG=off npm test -- --maxWorkers=4 --reporter=dot`:
+  1,595 passed, eight failed, 102 skipped; 152 files passed, two failed, 11 skipped.
+  All eight failures were in the existing shell fallback suites described below.
+- Rerun of `test/host/work-loop.test.ts` and `test/slice/codex-work.test.ts` with the
+  equivalent Git environment encoding below: **58 passed, zero failed**.
+- PostgreSQL run with `ORCH_TEST_PG=required` and a disposable local cluster, covering
+  the seven suites that consume `testPostgres`: **123 passed, one opt-in test skipped**.
+- Authentication and native MCP integration: **28 passed, three opt-in host tests
+  skipped** across `test/slice/auth.test.ts`, `test/slice/codex-native-mcp.test.ts`
+  and `test/host/codex-host.test.ts`. The native MCP fixture runs both with and without
+  operator/worker tokens and verifies renewal through silence and a question, terminal
+  renewal stop, transport cleanup, once-only usage and correct pricing.
+- After adding credential forwarding to both Codex registration forms,
+  `ORCH_E2E_CODEX_HOST=1` with the template/plugin/`codex mcp get` tests: **four passed**.
+  The installed Codex CLI parsed the actual TOML template successfully.
+- `git diff --check`: passed.
+
+The full run's eight failures are not described as a clean full-suite pass. The existing
+`hosts/codex/bin/work.mjs:agentProcessEnv` deletes empty inherited values, including
+`GIT_CONFIG_VALUE_*`, but retains `GIT_CONFIG_COUNT` and its keys. This host supplies
+intentional empty Git config overrides. The fallback module is unchanged from the base.
+The targeted rerun converted all ordered COUNT/KEY/VALUE overrides into Git's
+`GIT_CONFIG_PARAMETERS` encoding, including empty values, and asserted byte-for-byte
+equality of `git config --list --null` before running the tests. It did not remove or
+relax any Git configuration and changed no global or repository settings. The broader
+shell-environment issue remains outside this feature.
+
+## Real Codex acceptance
+
+`ORCH_E2E_CODEX_NATIVE=1 npm test -- test/e2e/codex-native.test.ts` passed using
+`codex-cli 0.171.0` in 343 seconds against a disposable repository and the real Git
+verifier. Five launches received five distinct children. Two ran concurrently with
+different model/effort profiles; a dependent launch followed a reviewed gate; a human
+question was answered; a child was interrupted and replaced without spending a failure
+attempt. All four completed children recorded runtime usage. A command exceeded the
+lease TTL while MCP renewal kept the launch alive.
+
+The real runtime run preceded the final rebase onto the authentication/environment
+changes. The final usage adapter was then rechecked against the same four actual child
+histories, and the integrated authenticated/unauthenticated MCP tests passed after the
+rebase. See `test/fixtures/codex/native-pull-2026-11-27.md` and its JSON evidence for
+the mappings, runtime profiles and usage normalization details.
+
+## Remaining release check
+
+A Desktop visual walkthrough with the updated plugin has not been performed. The real
+acceptance run exercised native children through `codex exec --json`; the earlier probe
+records CLI/TUI visibility and Desktop tool availability. This is not evidence that the
+updated plugin was visually verified in Desktop. Native workers still require the
+coordinator's host and MCP transport to remain available; no indefinite survival after
+host shutdown is promised.

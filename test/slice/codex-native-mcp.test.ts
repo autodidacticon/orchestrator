@@ -17,9 +17,10 @@ async function tool(name: string, args = {}) {
 const parent = '11111111-1111-4111-8111-111111111111';
 const child = '22222222-2222-4222-8222-222222222222';
 describe('native Codex through the real stdio MCP server', () => {
-  it('renews across silence and questions without progress, accounts once, and releases on transport close', async () => {
-    h = await makeSlice({ kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }\n  - { id: B, deps: [], acceptanceCriteria: [a] }', config: { leaseTtlMs: 1200, runner: { mode: 'pull' }, budgets: { prices: { 'gpt-6-astra': { inputPerMTok: 1, outputPerMTok: 2, cachedInputPerMTok: 0.5 } } } } });
-    const env = { ...process.env as Record<string, string>, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex') };
+  it.each([false, true])('renews across silence/questions, accounts once and releases on close (authenticated=%s)', async (authenticated) => {
+    const tokens = authenticated ? { operator: 'native-operator-test', worker: 'native-worker-test' } : undefined;
+    h = await makeSlice({ tokens, kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }\n  - { id: B, deps: [], acceptanceCriteria: [a] }', config: { leaseTtlMs: 1200, runner: { mode: 'pull' }, budgets: { prices: { 'gpt-6-astra': { inputPerMTok: 1, outputPerMTok: 2, cachedInputPerMTok: 0.5 } } } } });
+    const env = { ...process.env as Record<string, string>, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex'), ...(tokens ? { ORCH_OPERATOR_TOKEN: tokens.operator, ORCH_WORKER_TOKEN: tokens.worker } : {}) };
     const paths = runPaths(realpathSync(h.repo), env); mkdirSync(paths.runDir, { recursive: true });
     writeFileSync(path.join(paths.runDir, 'daemon.pid'), String(process.pid));
     writeFileSync(path.join(paths.runDir, 'daemon.json'), JSON.stringify({ pid: process.pid, url: h.orch.apiBaseUrl, startedAt: Date.now() }));

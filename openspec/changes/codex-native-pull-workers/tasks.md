@@ -16,4 +16,4 @@
 
 ## 4. Integration validation
 
-- [ ] 4.1 Run typecheck, build, relevant/full tests and strict OpenSpec validation; resolve failures and record verification results.
+- [x] 4.1 Run typecheck, build, relevant/full tests and strict OpenSpec validation; resolve failures and record verification results. See verification.md for the inherited shell environment caveat and remaining Desktop visual release check.

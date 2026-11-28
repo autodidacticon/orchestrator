@@ -133,7 +133,8 @@ describe('codex host', () => {
     expect(op['tool_timeout_sec']).toBeGreaterThan(WAIT_CAP_MS / 1000 + 30);
     // Codex gives a plugin's server only these and its own baseline (test/fixtures/codex/plugin-probe). The daemon the
     // server starts inherits them: ORCH_URL names a remote daemon, CODEX_HOME and CODEX_API_KEY are what its codex workers authenticate with.
-    expect(op['env_vars']).toEqual(['PATH', 'HOME', 'ORCH_HOME', 'ORCH_WAIT_CAP_MS', 'ORCH_REPO', 'ORCH_URL', 'CODEX_HOME', 'CODEX_API_KEY']);
+    expect(op['env_vars']).toEqual(['PATH', 'HOME', 'ORCH_HOME', 'ORCH_WAIT_CAP_MS', 'ORCH_REPO', 'ORCH_URL', 'ORCH_OPERATOR_TOKEN', 'ORCH_WORKER_TOKEN', 'CODEX_HOME', 'CODEX_API_KEY']);
+    expect(server!['env_vars']).toEqual(op['env_vars']);
 
     // The shape the plugin probe saw Codex run: ${PLUGIN_ROOT} substituted, SessionEnd capped at 3 seconds (1 when undeclared).
     const hooks = readJson('hosts/codex/hooks/hooks.json') as { hooks: Record<string, Array<{ matcher?: string; hooks: Array<Record<string, unknown>> }>> };
