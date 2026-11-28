@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -384,6 +384,48 @@ describe.skipIf(!hasKubectl)('git over SSH: a separate deploy key per identity',
       expect(env(c, 'GIT_SSH_COMMAND'), c.name).toBeUndefined();
     }
     for (const c of [...daemonPod.containers, ...daemonPod.initContainers, worker, verifier]) expect(c.env?.some((e) => e.valueFrom?.secretKeyRef !== undefined), c.name).toBe(false);
+  });
+
+  // See specs/cluster-runtime "GitHub origin overlay" (GH-38).
+  describe('the github overlay', () => {
+    const gh = hasKubectl ? render('deploy/overlays/github') : [];
+    const cfgOf = (r: Resource[]) => parse((r.find((x) => x.kind === 'ConfigMap' && x.metadata.name.startsWith('orchestrator-config')) as Resource).data?.['orchestrator.yaml'] ?? '') as Record<string, any>;
+
+    it('is the ssh-origin rendering with its own config and URL: the three key Secrets are referenced, none is rendered', () => {
+      expect(gh.some((r) => r.kind === 'Secret')).toBe(false);
+      const secrets = gh.flatMap((r) => (r.kind === 'Deployment' ? ((r.spec.template.spec.volumes ?? []) as Array<{ secret?: { secretName: string } }>) : []))
+        .map((v) => v.secret?.secretName)
+        .filter((n): n is string => n?.startsWith('orchestrator-git-') ?? false)
+        .sort();
+      expect(secrets).toEqual(['orchestrator-git-daemon', 'orchestrator-git-verifier', 'orchestrator-git-worker']);
+      // Apart from the config and REPO_URL, every Deployment is the ssh-origin overlay's.
+      for (const name of ['orchestrator', 'orchestrator-worker', 'orchestrator-verifier']) {
+        const strip = (d: Resource) => JSON.parse(JSON.stringify(d.spec.template.spec, (k, v) => (k === 'initContainers' || (k === 'configMap' && v?.name) ? undefined : v)));
+        expect(strip(find(gh, 'Deployment', name)), name).toEqual(strip(find(rs, 'Deployment', name)));
+      }
+      expect(kinds(gh)).toEqual(kinds(rs));
+    });
+
+    it('selects the repository through git.originUrl, equal to REPO_URL, with a remote run and remote verification', () => {
+      const cfg = cfgOf(gh);
+      const repoUrl = env(find(gh, 'Deployment', 'orchestrator').spec.template.spec.initContainers[0], 'REPO_URL');
+      expect(cfg.git.originUrl).toMatch(/^git@github\.com:[^/]+\/[^/]+\.git$/);
+      // Origin re-points the clone's remote to git.originUrl, and the run id hashes it: the clone must start there.
+      expect(cfg.git.originUrl).toBe(repoUrl);
+      expect(cfg.git.workerOriginUrl).toBeUndefined();
+      expect(cfg.runner.access).toBe('remote');
+      expect(cfg.verifier).toEqual({ mode: 'remote' });
+      const baseCfg = cfgOf(render('deploy/base'));
+      const strip = (c: Record<string, any>) => ({ ...c, verifier: undefined, runner: { ...c.runner, access: undefined }, git: { ...c.git, originUrl: undefined } });
+      expect(JSON.parse(JSON.stringify(strip(cfg)))).toEqual(JSON.parse(JSON.stringify(strip(baseCfg))));
+    });
+
+    it('commits only GitHub public host keys in known_hosts, and no private key anywhere in the overlay', () => {
+      const dir = path.join(root, 'deploy/overlays/github');
+      const hosts = readFileSync(path.join(dir, 'known_hosts'), 'utf8').trim().split('\n');
+      expect(hosts.map((l) => l.split(' ').slice(0, 2).join(' '))).toEqual(['github.com ssh-ed25519', 'github.com ecdsa-sha2-nistp256', 'github.com ssh-rsa']);
+      for (const f of readdirSync(dir)) expect(readFileSync(path.join(dir, f), 'utf8'), f).not.toMatch(/PRIVATE KEY/);
+    });
   });
 
   it('the base and the kind overlay mount no git key', () => {

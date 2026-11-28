@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -715,5 +715,137 @@ describe('deploy/smoke.sh M5 checks in isolation', () => {
     const two = verifierLogs(`${[...PASS_LOG, ...breakLog('jb1'), ...breakLog('jb2')].join('\n')}\n`, ['jb1|failed|checkFailed|yes', 'jb2|failed|checkFailed|yes']);
     expect(two.stdout).not.toContain('job rows');
     expect(two.status).toBe(0);
+  });
+});
+
+// --- M6 (GH-38): origin read with git ls-remote, on kind and against a GitHub origin (--origin). ---
+describe('deploy/smoke.sh origin checks', () => {
+  const BRANCHES = 'M6: git ls-remote finds a launch branch on origin for every task';
+  const TRAILERS = "M6: origin's integration branch carries an Orchestrator-Task trailer commit for every task";
+  const M4_B = 'M4: every integration commit carries its Orchestrator-Launch trailer';
+  const skipLine = (n: string) => `smoke: skip: ${n} (dry run: nothing is executed)`;
+
+  it('the kind dry run lists both origin checks after block B and before the M5 step, read from the daemon container', () => {
+    const r = dryRun();
+    expect(r.status).toBe(0);
+    const out = r.stdout.split('\n');
+    const b = out.indexOf(skipLine(M4_B));
+    const branches = out.indexOf(skipLine(BRANCHES));
+    const trailers = out.indexOf(skipLine(TRAILERS));
+    const probe = out.findIndex((l) => l.startsWith('+ start_probe'));
+    expect(b).toBeGreaterThanOrEqual(0);
+    expect([b, branches, trailers, probe]).toEqual([b, branches, trailers, probe].sort((x, y) => x - y));
+    expect(out[branches - 1]).toBe('+ origin_launch_branches');
+    expect(out[trailers - 1]).toBe('+ origin_trailer_commits');
+    // No --origin: no scratch repository and no reachability check.
+    expect(r.stdout).not.toContain('origin_scratch');
+    expect(r.stdout).not.toContain('origin_reachable');
+    // On kind, origin is read by the daemon container's git in its clone, not from git-origin's bare repository.
+    const text = readFileSync(script, 'utf8');
+    expect(text).toMatch(/origin_git\(\) \{\n.*\n?.*kc exec "\$\(daemon_pod\)" -c orchestrator -- git -C \/data\/repo "\$@"/);
+  });
+
+  it('--dry-run --origin lists only the origin checks, touches no cluster, and calls no tool', () => {
+    const r = dryRun({}, ['--origin', 'git@github.com:example/repo.git']);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(stepsOf(r.stdout)).toEqual(['+ origin_scratch', '+ origin_reachable', '+ origin_launch_branches', '+ origin_trailer_commits']);
+    for (const n of ['origin: git ls-remote reads git@github.com:example/repo.git and its refs/heads/main', BRANCHES, TRAILERS]) expect(r.stdout).toContain(skipLine(n));
+    expect(r.stdout).toContain('tasks SMOKE SMOKE-PARKED SMOKE-M3-A SMOKE-M3-B; no cluster step runs');
+    expect(r.stdout.trim().split('\n').at(-1)).toBe('smoke: dry run, nothing executed');
+    expect(r.stdout).not.toMatch(/docker|kind |kubectl|finished_run_check/);
+    expect(existsSync(calls)).toBe(false);
+  });
+
+  it('--origin takes ORIGIN_BRANCH and ORIGIN_TASKS, and prints a URL without its user information', () => {
+    const r = dryRun({ ORIGIN_BRANCH: 'orchestrator/integration', ORIGIN_TASKS: 'GH-1 GH-2' }, ['--origin', 'https://x-access-token:secret123@github.com/example/repo.git']);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('checking https://github.com/example/repo.git, integration branch orchestrator/integration, tasks GH-1 GH-2');
+    expect(r.stdout).not.toContain('secret123');
+    // Without --origin those variables change nothing the kind run checks.
+    const kind = dryRun({ ORIGIN_TASKS: '' });
+    expect(kind.status).toBe(0);
+    expect(kind.stdout).toContain(skipLine(BRANCHES));
+  });
+
+  it('refuses --origin without a URL and --origin with a cluster argument', () => {
+    for (const args of [['--origin'], ['--origin', '--dry-run'], ['--origin', 'u', '--fresh'], ['--origin', 'u', '--break', 'pvc'], ['--fresh', '--origin', 'u']]) {
+      const r = spawnSync(bash, [script, ...args], { encoding: 'utf8', env: { PATH: `${stubs}:/usr/bin:/bin` } });
+      expect(r.status, args.join(' ')).toBe(2);
+      expect(r.stdout, args.join(' ')).toBe('');
+    }
+    expect(existsSync(calls)).toBe(false);
+  });
+
+  // Not a dry run: the real git against a local bare repository, which stands in for a GitHub origin (the same commands
+  // run with a git@github.com URL; only the transport differs).
+  describe('--origin against a bare repository', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'orch-smoke-origin-'));
+    afterAll(() => rmSync(dir, { recursive: true, force: true }));
+    const g = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } });
+    /** A bare origin whose main carries a squash per task in `published` (with a launch trailer unless listed in `noLaunch`) and a launch branch per task in `branches`. */
+    function origin(name: string, published: string[], branches: string[], noLaunch: string[] = []) {
+      const work = path.join(dir, `${name}-work`);
+      const bare = path.join(dir, `${name}.git`);
+      g(dir, 'init', '-q', '-b', 'main', work);
+      g(work, 'commit', '-q', '--allow-empty', '-m', 'base');
+      for (const t of branches) {
+        g(work, 'branch', `task/${t}/l1`);
+      }
+      for (const t of published) {
+        const trailers = noLaunch.includes(t) ? `Orchestrator-Task: ${t}` : `Orchestrator-Task: ${t}\nOrchestrator-Launch: launch-${t}`;
+        g(work, 'commit', '-q', '--allow-empty', '-m', `${t}\n\n${trailers}`);
+      }
+      g(dir, 'clone', '-q', '--bare', work, bare);
+      return `file://${bare}`;
+    }
+    const run = (url: string, env: Record<string, string> = {}) =>
+      spawnSync(bash, [script, '--origin', url], { encoding: 'utf8', env: { PATH: `${stubs}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, ORIGIN_TASKS: 'A B', ...env } });
+
+    it('passes when every task has a launch branch and a trailer commit on main', () => {
+      const r = run(origin('good', ['A', 'B'], ['A', 'B']));
+      expect(r.stderr).toBe('');
+      expect(r.status).toBe(0);
+      expect(r.stdout).toContain(`smoke: pass: ${BRANCHES}`);
+      expect(r.stdout).toContain(`smoke: pass: ${TRAILERS}`);
+      expect(r.stdout).toMatch(/A: refs\/heads\/task\/A\/l1/);
+      expect(r.stdout).toMatch(/B: [0-9a-f]{40} Orchestrator-Launch: launch-B/);
+      expect(r.stdout.trim().split('\n').at(-1)).toBe('smoke: ok');
+      expect(existsSync(calls)).toBe(false);
+    });
+
+    it('fails at the launch branches when a task has none', () => {
+      const r = run(origin('nobranch', ['A', 'B'], ['A']));
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('B: (no launch branch)');
+      expect(r.stderr).toContain(`smoke: FAIL: ${BRANCHES}`);
+    });
+
+    it('fails at the trailers when a task was not published, or its commit has no Orchestrator-Launch trailer', () => {
+      const missing = run(origin('unpublished', ['A'], ['A', 'B']));
+      expect(missing.status).toBe(1);
+      expect(missing.stdout).toContain('B: (no Orchestrator-Task commit)');
+      expect(missing.stderr).toContain(`smoke: FAIL: ${TRAILERS}`);
+      const noLaunch = run(origin('nolaunch', ['A', 'B'], ['A', 'B'], ['B']));
+      expect(noLaunch.status).toBe(1);
+      expect(noLaunch.stdout).toMatch(/B: [0-9a-f]{40} Orchestrator-Launch: \(none\)/);
+    });
+
+    it('names the missing setup when origin cannot be read or has no integration branch', () => {
+      const gone = run(`file://${path.join(dir, 'nothing-here.git')}`);
+      expect(gone.status).toBe(1);
+      expect(gone.stdout).toContain('missing setup: a credential that can read the repository');
+      expect(gone.stderr).toContain('smoke: FAIL: origin: git ls-remote reads');
+      const branch = run(origin('branchless', ['A', 'B'], ['A', 'B']), { ORIGIN_BRANCH: 'staging' });
+      expect(branch.status).toBe(1);
+      expect(branch.stdout).toContain('has no refs/heads/staging');
+    });
+
+    it('removes its scratch repository', () => {
+      const tmp = mkdtempSync(path.join(dir, 'tmp-'));
+      const r = run(origin('scratch', ['A', 'B'], ['A', 'B']), { TMPDIR: tmp });
+      expect(r.status).toBe(0);
+      expect(readdirSync(tmp)).toEqual([]);
+    });
   });
 });

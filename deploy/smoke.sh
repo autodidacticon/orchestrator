@@ -14,11 +14,15 @@ set -euo pipefail
 #   deploy/smoke.sh --real-agent KEY_FILE
 #                                  also run the real-agent step last: Claude workers with the Anthropic key in KEY_FILE
 #                                  (a regular file outside the repository) work SMOKE-REAL on the run's default model
+#   deploy/smoke.sh --origin URL   only the origin checks, against the remote URL (a GitHub repository, say) with the
+#                                  caller's git credentials, no cluster step: a launch branch per task (git ls-remote)
+#                                  and a trailer commit per task on the integration branch; ORIGIN_TASKS (default the
+#                                  smoke tasks) and ORIGIN_BRANCH (default main) say what to look for
 #
 # Every assertion prints "smoke: pass: <name>" when it holds; the first that does not prints "smoke: FAIL: <name>" and
 # the script exits 1. An assertion or step that does not run prints "smoke: skip: <name> (<why>)".
 
-usage() { echo "usage: $0 [--dry-run] [--fresh] [--break pvc|claimable|restart] [--real-agent <key file>]" >&2; exit 2; }
+usage() { echo "usage: $0 [--dry-run] [--fresh] [--break pvc|claimable|restart] [--real-agent <key file>] | $0 [--dry-run] --origin <git url>" >&2; exit 2; }
 
 KIND_CLUSTER="${KIND_CLUSTER:-orch}"
 # kind names a cluster's kubeconfig context kind-<name>; every kubectl call is pinned to it. KUBE_CONTEXT may be set,
@@ -75,6 +79,9 @@ FRESH=0
 BREAK=''
 # --real-agent: the key file's absolute path. The file is read only by the real-agent step, never under --dry-run.
 REAL_AGENT_KEY=''
+# --origin: the git URL of a remote (a GitHub repository, say) whose launch branches and trailer commits are checked;
+# ORIGIN_DIR is the scratch repository it is read from.
+ORIGIN_URL='' ORIGIN_DIR=''
 # The repository root as a physical path, for the key file rule: the key must not live inside the repository.
 REPO_PHYS="$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 while [ $# -gt 0 ]; do
@@ -98,10 +105,30 @@ while [ $# -gt 0 ]; do
         "$REPO_PHYS"/*) echo "smoke: --real-agent $REAL_AGENT_KEY is inside the repository $REPO_PHYS; keep the key file outside it" >&2; exit 2 ;;
       esac
       ;;
+    --origin)
+      ORIGIN_URL="${2:-}"; shift || true
+      case "$ORIGIN_URL" in '' | -*) echo "smoke: --origin needs the git URL of the remote to check, for example git@github.com:<owner>/<repo>.git" >&2; exit 2 ;; esac
+      ;;
     *) usage ;;
   esac
   shift
 done
+# --origin checks a remote and touches no cluster, so it takes no cluster argument (--dry-run only).
+if [ -n "$ORIGIN_URL" ] && { [ "$FRESH" = 1 ] || [ -n "$BREAK" ] || [ -n "$REAL_AGENT_KEY" ]; }; then
+  echo "smoke: --origin runs only the origin checks and takes no --fresh, --break or --real-agent" >&2
+  usage
+fi
+# The integration branch and the tasks the origin checks look for: ORIGIN_BRANCH and ORIGIN_TASKS under --origin, the
+# kind overlay's main and smoke tasks otherwise (no variable changes what the kind run checks).
+if [ -n "$ORIGIN_URL" ]; then
+  ORIGIN_BRANCH="${ORIGIN_BRANCH:-main}"
+  ORIGIN_TASKS="${ORIGIN_TASKS:-$ALL_TASKS}"
+else
+  ORIGIN_BRANCH=main
+  ORIGIN_TASKS="$ALL_TASKS"
+fi
+# The URL as printed: user information (an HTTPS token, say) is dropped.
+ORIGIN_SHOWN="$(sed -E 's#^([a-z+]+://)[^/@]*@#\1#' <<<"$ORIGIN_URL")"
 
 # Succeeds when something already listens on 127.0.0.1:$1.
 port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
@@ -142,6 +169,7 @@ PG_LOG_PID='' PG_LOG=''
 WORKER_LOG_DIR='' WORKER_LOG_PIDS=''
 cleanup() {
   local rc=$?
+  if [ -n "${ORIGIN_DIR:-}" ]; then rm -rf "$ORIGIN_DIR"; fi
   if [ -n "${PROBE_DIR:-}" ]; then
     touch "$PROBE_DIR/stop" 2>/dev/null || true
     if [ -n "${PROBE_PID:-}" ]; then kill "$PROBE_PID" 2>/dev/null || true; fi
@@ -776,6 +804,69 @@ trailers_name_reported_launches() {
   [ "$ok" = 1 ]
 }
 
+# --- M6 (GH-38): origin read with git ls-remote, as a real remote is read. On kind the daemon container's git reads its
+# clone's origin (git-origin) with the daemon's credentials; under --origin the caller's git reads ORIGIN_URL (a GitHub
+# repository, say) with the caller's credentials, from a scratch bare repository, and no cluster step runs.
+
+# git against origin: the daemon container's clone on kind, the scratch repository under --origin.
+origin_git() {
+  if [ -n "$ORIGIN_URL" ]; then git -C "$ORIGIN_DIR" "$@"; else kc exec "$(daemon_pod)" -c orchestrator -- git -C /data/repo "$@"; fi
+}
+# --origin: a scratch bare repository whose remote origin is ORIGIN_URL. It holds no credential; cleanup removes it.
+origin_scratch() {
+  ORIGIN_DIR="$(mktemp -d -t smoke-origin.XXXXXX)"
+  git init --quiet --bare "$ORIGIN_DIR" && git -C "$ORIGIN_DIR" remote add origin "$ORIGIN_URL"
+}
+# The tip of origin's integration branch, read with git ls-remote; empty when origin has no such branch.
+origin_tip() {
+  origin_git ls-remote --heads origin "refs/heads/$ORIGIN_BRANCH" | awk -v r="refs/heads/$ORIGIN_BRANCH" '$2 == r { print $1 }'
+}
+# --origin: origin answers git ls-remote and has the integration branch. A failure names the setup that is missing.
+origin_reachable() {
+  local out tip
+  if ! out="$(origin_git ls-remote --heads origin 2>&1)"; then
+    echo "    git ls-remote $ORIGIN_SHOWN failed: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+    echo "    missing setup: a credential that can read the repository (ssh-agent, or GIT_SSH_COMMAND='ssh -i <key file> -o IdentitiesOnly=yes'), and the host key in known_hosts"
+    return 1
+  fi
+  tip="$(awk -v r="refs/heads/$ORIGIN_BRANCH" '$2 == r { print $1 }' <<<"$out")"
+  if [ -z "$tip" ]; then echo "    missing setup: $ORIGIN_SHOWN has no refs/heads/$ORIGIN_BRANCH (set ORIGIN_BRANCH to the run's integration branch)"; return 1; fi
+  echo "    refs/heads/$ORIGIN_BRANCH at $tip"
+}
+# Every task of ORIGIN_TASKS has a launch branch refs/heads/task/<task>/l<n> on origin (git ls-remote --heads). Launch
+# branches stay on origin after publication: the daemon deletes no ref there but refs/verify/*.
+origin_launch_branches() {
+  local refs task names ok=1
+  [ -n "${ORIGIN_TASKS// /}" ] || { echo '    no task to look for'; return 1; }
+  refs="$(origin_git ls-remote --heads origin)" || return 1
+  for task in $ORIGIN_TASKS; do
+    names="$(awk -v p="refs/heads/task/$task/l" 'index($2, p) == 1 && substr($2, length(p) + 1) ~ /^[0-9]+$/ { print $2 }' <<<"$refs" | tr '\n' ' ')"
+    echo "    $task: ${names:-(no launch branch)}"
+    [ -n "$names" ] || ok=0
+  done
+  [ "$ok" = 1 ]
+}
+# The integration branch's tip by git ls-remote carries, on its first-parent history, a commit with an
+# Orchestrator-Task trailer for every task of ORIGIN_TASKS, each with an Orchestrator-Launch trailer. Under --origin the
+# branch is fetched into the scratch repository first; on kind the daemon's clone already holds what it published.
+origin_trailer_commits() {
+  local tip lines task hit ok=1
+  [ -n "${ORIGIN_TASKS// /}" ] || { echo '    no task to look for'; return 1; }
+  tip="$(origin_tip)" || return 1
+  [ -n "$tip" ] || { echo "    origin has no refs/heads/$ORIGIN_BRANCH"; return 1; }
+  echo "    git ls-remote: refs/heads/$ORIGIN_BRANCH at $tip"
+  if [ -n "$ORIGIN_URL" ]; then origin_git fetch --quiet --no-tags origin "+refs/heads/$ORIGIN_BRANCH:refs/smoke/integration" || return 1; fi
+  origin_git cat-file -e "$tip^{commit}" || { echo "    $tip is not in the repository that was read"; return 1; }
+  lines="$(origin_git log --first-parent \
+    --format='%H|%(trailers:key=Orchestrator-Task,valueonly,separator=%x20)|%(trailers:key=Orchestrator-Launch,valueonly,separator=%x20)' "$tip")" || return 1
+  for task in $ORIGIN_TASKS; do
+    hit="$(awk -F'|' -v t="$task" '$2 == t { print $1 " Orchestrator-Launch: " ($3 == "" ? "(none)" : $3); exit }' <<<"$lines")"
+    echo "    $task: ${hit:-(no Orchestrator-Task commit)}"
+    case "$hit" in '' | *'(none)') ok=0 ;; esac
+  done
+  [ "$ok" = 1 ]
+}
+
 # The Secret anthropic-api-key with the key file's content, line ends removed. The key reaches kubectl on standard input
 # only; this function's name and the file's path are all that is printed.
 create_key_secret() {
@@ -1024,6 +1115,21 @@ m5_finish_run() {
   echo "    finished: true; cancelled: $(status_get '.byStatus.cancelled | join(" ")')"
 }
 
+ORIGIN_BRANCH_NAME="M6: git ls-remote finds a launch branch on origin for every task"
+ORIGIN_TRAILER_NAME="M6: origin's integration branch carries an Orchestrator-Task trailer commit for every task"
+
+# --origin: only the origin checks, against a remote outside any cluster (a GitHub-origin deployment's repository), with
+# the caller's git credentials. No cluster step runs and nothing is pushed.
+if [ -n "$ORIGIN_URL" ]; then
+  echo "smoke: --origin: checking $ORIGIN_SHOWN, integration branch $ORIGIN_BRANCH, tasks $ORIGIN_TASKS; no cluster step runs"
+  step origin_scratch
+  check "origin: git ls-remote reads $ORIGIN_SHOWN and its refs/heads/$ORIGIN_BRANCH" origin_reachable
+  check "$ORIGIN_BRANCH_NAME" origin_launch_branches
+  check "$ORIGIN_TRAILER_NAME" origin_trailer_commits
+  if [ "$DRY_RUN" = 1 ]; then echo "smoke: dry run, nothing executed"; else echo "smoke: ok"; fi
+  exit 0
+fi
+
 # A kept cluster whose run is finished from an earlier pass has no claimable launch left, so a rerun could not pass;
 # refuse it before any step changes the cluster. --fresh starts a new cluster and skips the check.
 if [ "$FRESH" = 1 ]; then
@@ -1253,6 +1359,12 @@ check 'M3: worker logs show one accepted report per task' one_accepted_report_pe
 
 # M4 block B: every integration commit names the launch that reported it.
 check 'M4: every integration commit carries its Orchestrator-Launch trailer' trailers_name_reported_launches
+
+# M6: origin read as a remote, with git ls-remote from the daemon container: a launch branch for every smoke task, and
+# a trailer commit for each on the integration branch's tip. deploy/smoke.sh --origin runs the same two checks against a
+# GitHub origin.
+check "$ORIGIN_BRANCH_NAME" origin_launch_branches
+check "$ORIGIN_TRAILER_NAME" origin_trailer_commits
 
 # M5: the verifier pool. Two more tasks on the finished run: a verifier pod checks both, the check passes for
 # SMOKE-M5-PASS and fails for SMOKE-M5-BREAK, which is blocked after its attempts. A probe samples the processes under

@@ -1,0 +1,25 @@
+# The github overlay's orchestrator.yaml: the base file (deploy/base/orchestrator.yaml) plus a remote run with remote
+# verification on a real GitHub repository. kustomize cannot merge inside a file, so this replaces the base file whole;
+# keep the two in step. Replace git.originUrl, and REPO_URL in kustomization.yaml, with the repository's SSH URL: the
+# two must be equal. See deploy/README.md "A GitHub origin".
+runner:
+  mode: pull
+  # Every launch is remote: a worker pod claims with access remote, clones origin, and pushes the launch branch.
+  access: remote
+# Every check runs in a verifier pod: the daemon makes no verification worktree and runs no check.
+verifier:
+  mode: remote
+daemon:
+  idleExitMs: 0
+apiBind: 0.0.0.0
+apiPort: 8080
+apiBaseUrl: http://orchestrator.orch.svc:8080
+store:
+  kind: postgres
+  urlFile: /var/run/secrets/orchestrator/postgres/uri
+  flushDeadlineMs: 120000
+git:
+  pushIntegration: true
+  # The repository: the clone's origin, the URL a remote claim gives the workers and verifiers (no
+  # git.workerOriginUrl), and the input of the run id hash.
+  originUrl: git@github.com:set-owner/set-repo.git

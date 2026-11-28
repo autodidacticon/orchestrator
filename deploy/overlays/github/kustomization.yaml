@@ -1,0 +1,29 @@
+# The base with a real GitHub repository as origin (GH-38). The git-ssh component mounts one key Secret per identity
+# (orchestrator-git-daemon, orchestrator-git-worker, orchestrator-git-verifier, each of type kubernetes.io/ssh-auth
+# with ssh-privatekey and known_hosts). This overlay references them and renders none: create them from your key files
+# and ./known_hosts (GitHub's published host keys, not a secret) as deploy/README.md "A GitHub origin" shows.
+# git@github.com:set-owner/set-repo.git is a placeholder: replace it here and in ./orchestrator.yaml (git.originUrl).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: orch
+resources:
+  - ../../base
+components:
+  - ../../components/git-ssh
+configMapGenerator:
+  # Replaces the base's orchestrator.yaml with this overlay's (runner.access remote, verifier.mode remote,
+  # git.originUrl).
+  - name: orchestrator-config
+    behavior: replace
+    files:
+      - orchestrator.yaml
+patches:
+  - target:
+      kind: Deployment
+      name: orchestrator
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/initContainers/0/env/0
+        value:
+          name: REPO_URL
+          value: git@github.com:set-owner/set-repo.git
