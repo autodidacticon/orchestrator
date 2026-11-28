@@ -19,15 +19,22 @@ The full suite on this branch, with automatic disposable PostgreSQL and four wor
 passed **1,632 tests**, failed **one**, and skipped **21** opt-in tests (152 files passed,
 one failed, nine skipped; 182 seconds). This run used the equivalent Git environment
 encoding described below and checked byte-for-byte configuration equality first.
-The failure is the unchanged `test/slice/config.test.ts` configuration-pinning test:
-its fixture detects `make test`, but `/usr/bin/make --version` itself refuses to run
-because the host has not accepted the Xcode license. The task therefore cannot finish
-within its 60-second wait. This is not a clean full-suite pass; accepting a host software
-license is outside this PR. All native worker, attachment, usage and host contract tests
+The failure was the unchanged `test/slice/config.test.ts` configuration-pinning test:
+its fixture detects `make test`, but `/usr/bin/make --version` itself refused to run
+because the host had not accepted the Xcode license. The task therefore could not finish
+within its 60-second wait. That run was not a clean full-suite pass. All native worker,
+attachment, usage and host contract tests
 passed in that run.
 
 An isolated rerun of `test/slice/config.test.ts` reproduced the same timeout with
 16 other tests passing. No test or product behavior was changed to mask that failure.
+
+**Resolved after license acceptance (2026-11-28):** the user authorized accepting the
+installed Xcode license and completed the macOS administrator prompt. `make --version`
+and `xcodebuild -version` then succeeded. The same configuration suite passed all
+**17 tests** in 8.69 seconds, including the previously blocked pinning test. The rerun
+used the same equivalent Git environment encoding, with `ORCH_TEST_PG=off` and one
+worker. No product or test changes were needed. The full suite was not repeated.
 
 ## Original local integration — 2026-11-27
 
