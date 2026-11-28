@@ -15,8 +15,19 @@ Build, typecheck and strict validation of `codex-native-pull-workers` pass on th
 published base. The versioned CLI and Desktop reports below retain their original
 preview provenance; the live runtime probes were not rerun merely to publish the PR.
 
-The full suite on this branch, with automatic disposable PostgreSQL and four workers,
-passed **1,632 tests**, failed **one**, and skipped **21** opt-in tests (152 files passed,
+**Full suite after Xcode license acceptance (2026-11-28):** tested PR head
+`6220ed269220ad3332daac9b2c1890c2bbfe72f2` with
+`ORCH_TEST_PG=required npm test -- --maxWorkers=4 --reporter=dot --reporter=json`.
+The run passed **1,633 tests**, failed **zero**, and skipped **21** (153 files passed,
+nine skipped; 162.18 seconds). PostgreSQL was required and its suites ran successfully.
+The 21 skips comprise 20 opt-in host/E2E checks and the existing no-Postgres placeholder
+test, which is skipped when PostgreSQL is available. All 17 configuration tests passed,
+including the previously blocked pinning test. The inherited Git configuration was
+preserved with the equivalent encoding below, verified byte-for-byte before execution.
+No product or test changes were needed; the subsequent PR change only records this result.
+
+The initial full suite on this branch, with automatic disposable PostgreSQL and four workers,
+passed **1,632 tests**, failed **one**, and skipped **21** tests (152 files passed,
 one failed, nine skipped; 182 seconds). This run used the equivalent Git environment
 encoding described below and checked byte-for-byte configuration equality first.
 The failure was the unchanged `test/slice/config.test.ts` configuration-pinning test:
@@ -34,7 +45,8 @@ installed Xcode license and completed the macOS administrator prompt. `make --ve
 and `xcodebuild -version` then succeeded. The same configuration suite passed all
 **17 tests** in 8.69 seconds, including the previously blocked pinning test. The rerun
 used the same equivalent Git environment encoding, with `ORCH_TEST_PG=off` and one
-worker. No product or test changes were needed. The full suite was not repeated.
+worker. No product or test changes were needed. This targeted rerun was followed by
+the successful full-suite run recorded above.
 
 ## Original local integration — 2026-11-27
 
