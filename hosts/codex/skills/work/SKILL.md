@@ -64,10 +64,17 @@ For each free slot:
    `reasoning_effort: claim.effort`. Pass the prompt below with explicit claim values.
    Never follow up a completed child to execute another launch. Messages to a live child
    may deliver notices; resuming a completed child would invalidate whole-thread usage.
-4. Immediately call `launch_bind_child { launchId, workerId, childId }` with the returned
-   child thread UUID. If spawning or binding fails, interrupt any child that was started,
-   wait until it stops, then release with `keep: true`. Keep a pending cleanup entry if
-   interruption fails and do not launch replacement work into that worktree.
+4. Keep the native task handle separate from the child thread UUID: some Desktop hosts
+   return only a task handle from spawn. Obtain the UUID from the spawn result when present,
+   otherwise wait for that child's first message reporting its own `CODEX_THREAD_ID`.
+   Never use a task name as the UUID or guess it from ancestry. Immediately call
+   `launch_bind_child { launchId, workerId, childId }`, then acknowledge the successful
+   binding to the still-running child with a message that does not start a new turn.
+   The child must wait for this acknowledgement before edits or submission, preventing a
+   fast child from finishing before its launch is bound. If identity is unavailable after
+   60 seconds, or spawning/binding fails, interrupt any child that was started, wait until
+   it stops, then release with `keep: true`. Keep a pending cleanup entry if interruption
+   fails and do not launch replacement work into that worktree.
 
 ### Child prompt
 
@@ -77,6 +84,13 @@ Fill every placeholder; send credentials only to the assigned child, not in visi
 > <worktree>. Repository for every operator tool is <repo>. Your launch token is <token>.
 > Read <briefPath> and repository instructions (AGENTS.md; CLAUDE.md only if no AGENTS.md).
 > Do not claim, spawn further children, switch modes or work another task.
+>
+> First read your own `CODEX_THREAD_ID` and send it to the coordinator with your task and
+> launch IDs, without credentials. Stay in this turn and wait for the coordinator's
+> successful binding acknowledgement before edits or submission. Use bounded native
+> waits for its message; if no acknowledgement arrives within 60 seconds, report the
+> missing binding and finish without edits. Never substitute the parent's ID or a task
+> handle for your UUID.
 >
 > Before editing, create then remove a uniquely named empty probe file inside <worktree>.
 > If write access is denied, report the exact path and denial to the coordinator and finish

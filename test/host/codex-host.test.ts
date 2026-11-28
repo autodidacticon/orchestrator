@@ -544,6 +544,10 @@ describe('Codex native work skill contract', () => {
     expect(flat).toContain('exactly one fresh native child');
     expect(flat).toContain('must never call `claim`');
     expect(flat).toContain('currently free native collaboration slots');
+    expect(flat).toContain('return only a task handle from spawn');
+    expect(flat).toContain('reporting its own `CODEX_THREAD_ID`');
+    expect(flat).toContain('wait for this acknowledgement before edits or submission');
+    expect(flat).toContain('does not start a new turn');
     expect(flat).toContain('create then remove a uniquely named empty probe file');
     expect(flat).toContain('Do not widen permissions');
     expect(flat).toContain('A final message is not a submission');

@@ -247,6 +247,11 @@ with the claim's model/effort, and binds task/launch/worker/child IDs durably. I
 questions and milestone reviews in the same chat. The shell executable with the same name
 remains the fallback; the skill does not run it for native work.
 
+Desktop may return a native task handle instead of a thread UUID when spawning. The child
+reports its own `CODEX_THREAD_ID`; the coordinator binds it and acknowledges success before
+the child edits or submits. Keep the task handle for native messages and the UUID for daemon
+mapping and usage. A missing identity or acknowledgement ends the attempt safely with keep.
+
 Prerequisites: native collaboration tools, local daemon, per-chat operator server, readable
 persisted Codex history for accounting, and write permission for the run's worktree directory.
 Call `attach_session` with this chat's `CODEX_THREAD_ID`; native claims require the daemon to
@@ -278,8 +283,12 @@ when required evidence differs. Existing shell/spawn accounting remains availabl
 The real CLI implementation acceptance run is recorded in
 `test/fixtures/codex/native-pull-2026-11-27.md`: concurrent workers, distinct profiles, a
 lease-length command, a question, gated review, dependency, interruption and fresh-child
-recovery all passed. Desktop visual acceptance of the updated plugin remains a release
-check; `codex exec --json` does not establish how the Desktop renders children.
+recovery all passed. The installed preview was then exercised in Desktop on 2026-11-28:
+three launches mapped to three fresh children, all submitted and integrated, and the user's
+screenshot shows each as a separate completed Subagents entry. See
+`test/fixtures/codex/desktop-native-2026-11-28.md` for the screenshot and runtime evidence.
+The screenshot captures the completed list; live-state rendering and opening each child's
+detail view were not captured.
 
 ## Workers in a Codex session
 

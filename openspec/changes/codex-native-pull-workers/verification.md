@@ -55,11 +55,24 @@ histories, and the integrated authenticated/unauthenticated MCP tests passed aft
 rebase. See `test/fixtures/codex/native-pull-2026-11-27.md` and its JSON evidence for
 the mappings, runtime profiles and usage normalization details.
 
-## Remaining release check
+## Desktop follow-up — 2026-11-28
 
-A Desktop visual walkthrough with the updated plugin has not been performed. The real
-acceptance run exercised native children through `codex exec --json`; the earlier probe
-records CLI/TUI visibility and Desktop tool availability. This is not evidence that the
-updated plugin was visually verified in Desktop. Native workers still require the
-coordinator's host and MCP transport to remain available; no indefinite survival after
-host shutdown is promised.
+The installed local preview was loaded in Desktop and exercised through the actual
+operator MCP connection and native collaboration tools. Two concurrent launches and
+one dependent completed with three distinct children, one completed turn per child,
+the requested model/effort profiles, integrated files and recorded runtime usage.
+The user's screenshot verifies three separate completed entries in the Subagents panel.
+It also contains two older probe entries, which are not launches from this fixture.
+
+Desktop spawn returns a task handle rather than a UUID. The skill now obtains the
+child's own CODEX_THREAD_ID and requires binding acknowledgement before edits/submission.
+The fresh dependent C exercised this corrected handshake in one turn. The native skill
+contract test and strict OpenSpec validation passed; the final Codex/OpenCode/OpenSpec
+host regression run passed 29 tests, with six opt-in tests skipped. See
+`test/fixtures/codex/desktop-native-2026-11-28.md`, its JSON evidence and screenshot.
+
+This closes the one-visible-child-per-launch check. The provided image does not show
+the earlier live state or an opened child detail view; those UI interactions were not
+independently observed because Computer Use disallows access to Codex Desktop. Native
+workers still require the coordinator's host and MCP transport to remain available;
+no indefinite survival after host shutdown is promised.

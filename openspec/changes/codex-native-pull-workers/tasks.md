@@ -16,4 +16,5 @@
 
 ## 4. Integration validation
 
-- [x] 4.1 Run typecheck, build, relevant/full tests and strict OpenSpec validation; resolve failures and record verification results. See verification.md for the inherited shell environment caveat and remaining Desktop visual release check.
+- [x] 4.1 Run typecheck, build, relevant/full tests and strict OpenSpec validation; resolve failures and record verification results. See verification.md for the inherited shell environment caveat and follow-up Desktop evidence.
+- [x] 4.2 Verify the installed preview in Desktop with two concurrent workers and a fresh dependent, record the user's visual observations and runtime mapping, and fix the task-handle identity handshake. See test/fixtures/codex/desktop-native-2026-11-28.md for the precise visual evidence boundary.

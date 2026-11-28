@@ -110,6 +110,11 @@ The work skill SHALL coordinate visible native children in the current session, 
 - **WHEN** a child opens a question or a milestone needs review
 - **THEN** the coordinator surfaces it and uses answer or the review skill before continuing, without shell restart
 
+#### Scenario: Desktop spawn returns only a task handle
+- **WHEN** native spawn returns a task handle without a child thread UUID
+- **THEN** the child reports its own CODEX_THREAD_ID, the coordinator binds that UUID and acknowledges success without starting a new turn, and the child waits for that acknowledgement before edits or submission
+- **AND** missing identity or acknowledgement times out after 60 seconds and ends the child without edits; the coordinator releases the claim with keep
+
 ### Requirement: Codex native worker safety and completion
 Each child SHALL probe its claimed worktree's write access before edits, follow the brief, heartbeat and consume notices, stop on revocation, and submit acceptance evidence through `launch_report`. A denied permission or unavailable profile SHALL release with keep and an actionable reason. The coordinator SHALL collect runtime usage and release a child that ends without valid submission. It SHALL NOT promise survival after host shutdown.
 
