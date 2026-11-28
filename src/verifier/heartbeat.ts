@@ -33,7 +33,7 @@ export function startVerifyHeartbeat(o: { call: ApiCall; jobId: string; token: s
     if (stopped) return;
     sent++;
     try {
-      const r = await o.call('POST', `/v1/verify/${o.jobId}/heartbeat`, {}, o.token);
+      const r = await o.call('POST', `/v1/verify/${o.jobId}/heartbeat`, {}, { job: o.token });
       if (r.status === 401) {
         lost = true;
         if (!stopped) o.onLost();

@@ -253,3 +253,53 @@ describe('slice: the remote worker loop', () => {
     for (const id of ['T1', 'T2']) expect(h.orch.entry(id).status.kind).toBe('submitted');
   }, 120_000);
 });
+
+describe('slice: the remote worker loop against a daemon with API tokens (GH-34)', () => {
+  const tokens = { operator: 'op-token-0123456789', worker: 'wk-token-0123456789' };
+
+  it('criterion 3: with ORCH_WORKER_TOKEN a scripted loop claims, reports with the launch token, reads the status and finishes; without it the claim is 401 and the loop exits 1', async () => {
+    const f = fixture();
+    const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, realVerifier: true, config: remoteRun(f.bare), tokens });
+    harnesses.push(h);
+    await h.orch.tick();
+    const denied = startLoop(h, { POD_NAME: 'w-0', ORCH_WORKER_AGENT: 'scripted', ORCH_WORKER_CACHE: path.join(f.dir, 'cache-0'), ORCH_WORKER_TOKEN: '' });
+    expect(await denied.exited).toBe(1);
+    expect(lines(denied.stdout(), 'claim-refused')).toHaveLength(1);
+    const w = startLoop(h, { POD_NAME: 'w-1', ORCH_WORKER_AGENT: 'scripted', ORCH_WORKER_CACHE: path.join(f.dir, 'cache-1'), ORCH_WORKER_TOKEN: tokens.worker });
+    await tickUntilExited(h, [w]);
+    expect(await w.exited, w.stderr()).toBe(0);
+    expect(h.orch.entry('T1').status.kind).toBe('done');
+    expect(lines(w.stdout(), 'report accepted')).toHaveLength(1);
+    expect(lines(w.stdout(), 'finished')).toHaveLength(1);
+  }, 120_000);
+
+  it('criterion 3: a command agent sees neither token in its environment; the loop releases its launch with the worker token', async () => {
+    const f = fixture();
+    const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, config: remoteRun(f.bare), tokens });
+    harnesses.push(h);
+    await h.orch.tick();
+    const envFile = path.join(f.dir, 'agent-env.txt');
+    const w = startLoop(h, {
+      POD_NAME: 'w-1',
+      ORCH_WORKER_AGENT: 'command',
+      ORCH_WORKER_COMMAND: `env > ${envFile}`,
+      ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
+      ORCH_WORKER_MAX_LAUNCHES: '1',
+      ORCH_WORKER_TOKEN: tokens.worker,
+      ORCH_OPERATOR_TOKEN: tokens.operator,
+    });
+    await tickUntilExited(h, [w]);
+    expect(await w.exited, w.stderr()).toBe(0);
+    const env = readFileSync(envFile, 'utf8');
+    expect(env).toMatch(/^ORCH_TOKEN=/m);
+    expect(env).not.toMatch(/^ORCH_WORKER_TOKEN=/m);
+    expect(env).not.toMatch(/^ORCH_OPERATOR_TOKEN=/m);
+    expect(env).not.toContain(tokens.worker);
+    expect(env).not.toContain(tokens.operator);
+    // The agent exited without a report: the loop read the status and released the launch, both with the worker token.
+    expect(w.stderr()).not.toMatch(/\b401\b/);
+    const launch = h.store.listLaunches({ taskId: 'T1' })[0]!;
+    expect(launch.status).not.toBe('live');
+    expect(h.store.listEvents({ kinds: ['operator.release'] }).map((e) => e.launchId)).toContain(launch.launchId);
+  }, 120_000);
+});

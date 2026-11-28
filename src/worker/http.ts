@@ -16,7 +16,20 @@ export interface ApiResult {
   body: Record<string, unknown>;
 }
 
-export type ApiCall = (method: 'GET' | 'POST', route: string, body?: Record<string, unknown>, token?: string) => Promise<ApiResult>;
+/**
+ * `token`: a launch token (a string) replaces the client's credential in `Authorization: Bearer` (agent routes); a
+ * verify job token (`{ job }`) goes in `X-Orch-Job-Token` beside the credential; absent sends the credential alone.
+ */
+export type ApiCall = (method: 'GET' | 'POST', route: string, body?: Record<string, unknown>, token?: string | { job: string }) => Promise<ApiResult>;
+
+/** The header of a verify job token. See specs/verifier-pool "Verify job token". */
+export const JOB_TOKEN_HEADER = 'x-orch-job-token';
+
+/** The headers of one call: the credential or launch token in `Authorization`, a job token in its own header. */
+export function authHeaders(credential: string | undefined, token: string | { job: string } | undefined): Record<string, string> {
+  const bearer = typeof token === 'string' ? token : credential;
+  return { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(typeof token === 'object' ? { [JOB_TOKEN_HEADER]: token.job } : {}) };
+}
 
 /** The longest connection-failure retry of an API call after the termination signal, and the longest wait for a heartbeat in flight. */
 export const TERMINATION_CALL_MS = 5_000;
@@ -38,6 +51,8 @@ export interface ApiClientOptions {
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** The worker token (`ORCH_WORKER_TOKEN`), sent as `Authorization: Bearer` on every call without a launch token. */
+  credential?: string;
   /** The loop's termination request (SIGTERM or SIGINT). */
   termination?: AbortSignal;
 }
@@ -74,7 +89,7 @@ export function apiClient(o: ApiClientOptions): ApiCall {
           try {
             res = await doFetch(`${base}${route}`, {
               method,
-              headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) },
+              headers: { 'content-type': 'application/json', ...authHeaders(o.credential, token) },
               body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
               signal: ctl.signal,
             });

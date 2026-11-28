@@ -29,6 +29,8 @@ interface Call {
   route: string;
   body: Record<string, unknown> | undefined;
   auth: string | undefined;
+  /** The verify job token (`X-Orch-Job-Token`). */
+  job?: string | undefined;
 }
 type Answer = { status: number; body?: Record<string, unknown> } | 'throw';
 
@@ -43,7 +45,7 @@ function fakeDaemon(handler: (c: Call, n: number) => Answer | Promise<Answer>) {
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
     const route = String(url).replace(API, '');
     const headers = (init?.headers ?? {}) as Record<string, string>;
-    const c: Call = { method: init?.method ?? 'GET', route, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined, auth: headers['authorization'] };
+    const c: Call = { method: init?.method ?? 'GET', route, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined, auth: headers['authorization'], job: headers['x-orch-job-token'] };
     calls.push(c);
     const n = (counts.get(route) ?? 0) + 1;
     counts.set(route, n);
@@ -195,7 +197,7 @@ describe('verifier loop: sweep at start', () => {
 });
 
 describe('verifier loop: waits and exits', () => {
-  it('waits 1, 2, 4, 8, 16 and then 30 s between 404 claims, exits 0 with idle-exit, never reads /v1/status, and claims with { verifierId } and no credential', async () => {
+  it('waits 1, 2, 4, 8, 16 and then 30 s between 404 claims, exits 0 with idle-exit, never reads /v1/status, and claims with { verifierId, claimKey } (one key per loop) and no credential', async () => {
     const d = fakeDaemon(() => ({ status: 404, body: { error: 'nothing to verify' } }));
     const clock = fakeClock();
     const out: string[] = [];
@@ -205,7 +207,8 @@ describe('verifier loop: waits and exits', () => {
     expect(d.calls.filter((c) => c.route === '/v1/status')).toEqual([]);
     expect(d.claims()).toHaveLength(9);
     for (const c of d.claims()) {
-      expect(c.body).toEqual({ verifierId: 'v-1' });
+      expect(c.body).toEqual({ verifierId: 'v-1', claimKey: d.claims()[0]!.body!['claimKey'] });
+      expect(String(c.body!['claimKey'])).toMatch(/^[0-9a-f]{48}$/);
       expect(c.auth).toBeUndefined();
     }
   });
@@ -313,7 +316,8 @@ describe('verifier loop: heartbeat', () => {
     expect(d.heartbeats()).toHaveLength(3);
     for (const h of d.heartbeats()) {
       expect(h.route).toBe('/v1/verify/job-1/heartbeat');
-      expect(h.auth).toBe('Bearer tok-job-1');
+      expect(h.job).toBe('tok-job-1');
+      expect(h.auth).toBeUndefined();
     }
     // The result is the last call: no heartbeat follows its answer.
     expect(d.calls.at(-1)!.route).toBe('/v1/verify/job-1/result');
@@ -371,7 +375,7 @@ describe('verifier loop: results and releases', () => {
     const r = await oneJob([{ status: 200, body: { ok: true } }]);
     expect(r.code).toBe(0);
     expect(has(r.out, 'verified')).toEqual(['verifier v-1 verified job-1 T1']);
-    expect(r.d.results()[0]).toMatchObject({ route: '/v1/verify/job-1/result', auth: 'Bearer tok-job-1', body: VERIFIED });
+    expect(r.d.results()[0]).toMatchObject({ route: '/v1/verify/job-1/result', job: 'tok-job-1', body: VERIFIED });
     expect(r.delays).toEqual([]);
     expect(r.d.claims()).toHaveLength(2);
     expect(r.d.releases()).toEqual([]);
@@ -388,7 +392,7 @@ describe('verifier loop: results and releases', () => {
   it('a result answered 400 prints result-refused and posts one release with the job token and reason verifierError', async () => {
     const r = await oneJob([{ status: 400, body: { error: 'rebasedSha is required', field: 'rebasedSha' } }]);
     expect(has(r.out, 'result-refused')).toHaveLength(1);
-    expect(r.d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: VERIFIER_ERROR }, auth: 'Bearer tok-job-1' }]);
+    expect(r.d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: VERIFIER_ERROR }, job: 'tok-job-1' }]);
     expect(has(r.out, 'released')).toHaveLength(1);
     expect(r.delays).toEqual([1000]);
   });
@@ -410,9 +414,9 @@ describe('verifier loop: results and releases', () => {
       2,
     );
     expect(r.d.results()).toEqual([]);
-    expect(r.d.releases().map((c) => [c.route, c.body, c.auth])).toEqual([
-      ['/v1/verify/job-1/release', { reason: VERIFIER_ERROR }, 'Bearer tok-job-1'],
-      ['/v1/verify/job-2/release', { reason: VERIFIER_ERROR }, 'Bearer tok-job-2'],
+    expect(r.d.releases().map((c) => [c.route, c.body, c.job])).toEqual([
+      ['/v1/verify/job-1/release', { reason: VERIFIER_ERROR }, 'tok-job-1'],
+      ['/v1/verify/job-2/release', { reason: VERIFIER_ERROR }, 'tok-job-2'],
     ]);
     expect(r.delays).toEqual([1000, 2000]);
   });
@@ -489,7 +493,7 @@ describe('verifier loop: termination', () => {
     // The signal aborts the claim in flight and the client sends the same claim again; the loop claims no more.
     expect(d.claims()).toHaveLength(2);
     expect(d.claims()[1]).toEqual(d.claims()[0]);
-    expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, auth: 'Bearer tok-job-1' }]);
+    expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, job: 'tok-job-1' }]);
     expect(has(out, 'terminating')).toHaveLength(1);
   });
 
@@ -504,7 +508,7 @@ describe('verifier loop: termination', () => {
     expect(await loop).toBe(0);
     expect(signals[0]!.aborted).toBe(true);
     expect(d.results()).toEqual([]);
-    expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, auth: 'Bearer tok-job-1' }]);
+    expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, job: 'tok-job-1' }]);
     expect(has(out, 'released')).toEqual(['verifier v-1 released job-1 T1']);
     expect(has(out, 'terminating')).toEqual(['verifier v-1 terminating job-1 T1']);
     expect(d.claims()).toHaveLength(1);
@@ -573,13 +577,13 @@ describe('verifier loop: bounded shutdown', () => {
       held.resolve();
       expect(await loop).toBe(0);
       expect(clock.now() - signalAt).toBeLessThanOrEqual(6000);
-      expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, auth: 'Bearer tok-job-1' }]);
+      expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, job: 'tok-job-1' }]);
       expect(has(out, 'result-refused')).toHaveLength(1);
       expect(has(out, 'released')).toEqual(['verifier v-1 released job-1 T1']);
       expect(d.claims()).toHaveLength(1);
       // The signal aborts the post in flight, and the client sends it again: same route, body and job token.
       const posts = d.results();
-      expect(posts[0]).toEqual({ method: 'POST', route: '/v1/verify/job-1/result', body: VERIFIED, auth: 'Bearer tok-job-1' });
+      expect(posts[0]).toEqual({ method: 'POST', route: '/v1/verify/job-1/result', body: VERIFIED, job: 'tok-job-1' });
       for (const p of posts) expect(p).toEqual(posts[0]);
       // The post sent again is answered and not sent a third time; only a connection failure is retried, within
       // TERMINATION_CALL_MS.
@@ -595,7 +599,7 @@ describe('verifier loop: bounded shutdown', () => {
     const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const route = String(url).replace(API, '');
-      calls.push({ method: init?.method ?? 'GET', route, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined, auth: headers['authorization'] });
+      calls.push({ method: init?.method ?? 'GET', route, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined, auth: headers['authorization'], job: headers['x-orch-job-token'] });
       const signal = init!.signal!;
       const claimsSoFar = calls.filter((c) => c.route === '/v1/verify/claims').length;
       if (route === '/v1/verify/claims' && claimsSoFar === 1) {
@@ -611,7 +615,7 @@ describe('verifier loop: bounded shutdown', () => {
     term.abort();
     expect(await loop).toBe(0);
     expect(calls.filter((c) => c.route === '/v1/verify/claims')).toHaveLength(2);
-    expect(calls.filter((c) => c.route.endsWith('/release'))).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, auth: 'Bearer tok-job-1' }]);
+    expect(calls.filter((c) => c.route.endsWith('/release'))).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, job: 'tok-job-1' }]);
   });
 
   it('a signal during the pause between result posts leads to exactly one result post in total, then the release', async () => {
@@ -630,7 +634,7 @@ describe('verifier loop: bounded shutdown', () => {
     expect(code).toBe(0);
     expect(clock.delays).toEqual([RESULT_RETRY_MS]);
     expect(d.results()).toHaveLength(1);
-    expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, auth: 'Bearer tok-job-1' }]);
+    expect(d.releases()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, job: 'tok-job-1' }]);
   });
 
   /** Runs the loop on fake timers with a 60 s retry window; `handler` answers each call. Answers when and how it ended. */
@@ -639,7 +643,7 @@ describe('verifier loop: bounded shutdown', () => {
     const calls: Call[] = [];
     const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      const c: Call = { method: init?.method ?? 'GET', route: String(url).replace(API, ''), body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined, auth: headers['authorization'] };
+      const c: Call = { method: init?.method ?? 'GET', route: String(url).replace(API, ''), body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined, auth: headers['authorization'], job: headers['x-orch-job-token'] };
       calls.push(c);
       return handler(c, init);
     }) as typeof fetch;
@@ -678,7 +682,45 @@ describe('verifier loop: bounded shutdown', () => {
     expect(r.ended).toBeDefined();
     expect(r.ended!.code).toBe(0);
     expect(r.ended!.at - r.signalAt).toBeLessThanOrEqual(TERMINATION_CALL_MS + 1000);
-    expect(r.calls.filter((c) => c.route.endsWith('/release'))).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, auth: 'Bearer tok-job-1' }]);
+    expect(r.calls.filter((c) => c.route.endsWith('/release'))).toEqual([{ method: 'POST', route: '/v1/verify/job-1/release', body: { reason: 'podTerminating' }, job: 'tok-job-1' }]);
     expect(has(r.out, 'released')).toEqual(['verifier v-1 released job-1 T1']);
+  });
+});
+
+describe('verifier loop: worker token (GH-34)', () => {
+  it('criterion 3: ORCH_WORKER_TOKEN is read from the environment and sent on the claim, heartbeat, result and release, with the job token in its own header', async () => {
+    expect(verifierSettings({ ORCH_API: API, ORCH_WORKER_TOKEN: '  wtok  ' }, () => 'h').workerToken).toBe('wtok');
+    expect(verifierSettings({ ORCH_API: API, ORCH_WORKER_TOKEN: ' ' }, () => 'h').workerToken).toBeUndefined();
+    const term = new AbortController();
+    const d = fakeDaemon((c, n) => {
+      if (c.route === '/v1/verify/claims') {
+        if (n === 1) return { status: 200, body: claimBody('job-1') };
+        term.abort();
+        return { status: 404 };
+      }
+      return { status: 200, body: { ok: true } };
+    });
+    const code = await runVerifierLoop(settings({ retryWindowMs: 60_000, workerToken: 'wtok' }), {
+      fetch: d.fetchFn,
+      ...fakeClock(),
+      schedule: fakeSchedule().schedule,
+      out: () => {},
+      err: () => {},
+      claimKey: 'k'.repeat(32),
+      work: async () => VERIFIED,
+      termination: term.signal,
+    });
+    expect(code).toBe(0);
+    expect(d.claims().length).toBeGreaterThan(0);
+    for (const c of d.claims()) expect(c).toMatchObject({ auth: 'Bearer wtok', body: { verifierId: 'v-1', claimKey: 'k'.repeat(32) } });
+    expect(d.results()).toEqual([{ method: 'POST', route: '/v1/verify/job-1/result', body: VERIFIED, auth: 'Bearer wtok', job: 'tok-job-1' }]);
+  });
+
+  it('criterion 3: a claim answered 401 (no worker token, or a wrong one) prints claim-refused and exits 1', async () => {
+    const d = fakeDaemon(() => ({ status: 401, body: { error: 'unauthorized' } }));
+    const out: string[] = [];
+    expect(await runVerifierLoop(settings(), { fetch: d.fetchFn, ...fakeClock(), out: (l) => void out.push(l), err: () => {} })).toBe(1);
+    expect(out.some((l) => l.includes('claim-refused'))).toBe(true);
+    expect(d.claims()).toHaveLength(1);
   });
 });

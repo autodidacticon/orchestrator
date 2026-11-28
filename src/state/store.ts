@@ -138,7 +138,8 @@ export interface VerifierJob {
   /** The per-job bearer token of the verifier that holds the claim. See specs/verifier-pool "Verify job token". */
   token?: string;
   /** The verifier that holds the claim and its lease. See specs/verifier-pool "Verify claim" and "Verify lease". */
-  verifier?: { id: string; claimedAt: number; expiresAt: number };
+  /** `keyHash`: the SHA-256 hex of the first claim's `claimKey`, when it sent one; a repeated claim must match it. Never served. */
+  verifier?: { id: string; claimedAt: number; expiresAt: number; keyHash?: string };
   /**
    * The result a verifier posted, stored once; separate from the job's own `rebasedSha`, `output` and `conflictFiles`.
    * See specs/verifier-pool "Verify result".

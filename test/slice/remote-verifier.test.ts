@@ -19,6 +19,12 @@ import { VERIFIER_ERROR } from '../../src/verifier/loop.js';
 import { RemoteVerifierBackend } from '../../src/verify/remote.js';
 import { gitIn, makeRepo, makeSlice, single, type SliceHarness, scriptedAgent, tsxLoader } from './harness.js';
 
+/** A verify job route takes its job token in `X-Orch-Job-Token` (GH-34); any other route takes a token as its bearer. */
+function tokenHeader(route: string, token: string | undefined): Record<string, string> {
+  if (!token) return {};
+  return /^\/v1\/verify\/[^/]+\/(heartbeat|result|release)$/.test(route) ? { 'x-orch-job-token': token } : { authorization: `Bearer ${token}` };
+}
+
 const harnesses: SliceHarness[] = [];
 afterEach(async () => {
   for (const h of harnesses.splice(0)) await h.cleanup();
@@ -46,7 +52,7 @@ const remoteRun = (bare: string) => ({
 const GRAPH = single('hang', ', description: d, acceptanceCriteria: [a]');
 
 async function http(h: SliceHarness, route: string, body: Record<string, unknown>, token?: string) {
-  const res = await fetch(`${h.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  const res = await fetch(`${h.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeader(route, token) }, body: JSON.stringify(body) });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
@@ -1069,7 +1075,7 @@ async function urlOf(d: Omit<Daemon, 'bare'>): Promise<string> {
 }
 
 async function post(url: string, route: string, body: Record<string, unknown>, token?: string) {
-  const res = await fetch(`${url}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  const res = await fetch(`${url}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...tokenHeader(route, token) }, body: JSON.stringify(body) });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 

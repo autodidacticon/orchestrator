@@ -5,7 +5,9 @@
  * points inside the run's data directory and the client-side daemon variables
  * (`CLIENT_VARS`) are gone, so a client they run finds no daemon of the
  * user's. The daemon's own API stays reachable through `ORCH_API`.
- * `ORCH_RUN_ID` is always removed, on every store kind.
+ * `ORCH_RUN_ID` is always removed, on every store kind, and so are the API
+ * credentials `ORCH_OPERATOR_TOKEN` and `ORCH_WORKER_TOKEN` (src/agent/auth.ts):
+ * an agent or a check command never holds a token of the operator or the worker.
  *
  * The store's connection (`DATABASE_URL`, `DATABASE_URL_FILE`, every libpq
  * connection variable in `LIBPQ_VARS`, and any variable whose value is a
@@ -24,6 +26,7 @@
  * follows the store".
  */
 import path from 'node:path';
+import { CREDENTIAL_VARS } from '../agent/auth.js';
 
 export const CHILD_HOME = 'child-home';
 
@@ -167,18 +170,23 @@ export function isolationEnv(dataDir: string): Record<string, string> {
   const out: Record<string, string> = { ORCH_HOME: path.join(dataDir, CHILD_HOME) };
   for (const k of CLIENT_VARS) out[k] = '';
   out[ALWAYS_REMOVED] = '';
+  // The API credentials: an empty value deletes them from a claim's environment block too (pull workers merge it over their own).
+  for (const k of CREDENTIAL_VARS) out[k] = '';
   if (withholding) for (const k of PASSABLE_VARS) out[k] = '';
   return out;
 }
 
+const CREDENTIALS: ReadonlySet<string> = new Set(CREDENTIAL_VARS);
+
 /**
- * The environment without `ORCH_RUN_ID` and, while the daemon withholds, without the store's variables, the libpq
+ * The environment without `ORCH_RUN_ID`, without the API credentials (`ORCH_OPERATOR_TOKEN`, `ORCH_WORKER_TOKEN`)
+ * on every store kind, and, while the daemon withholds, without the store's variables, the libpq
  * variables, and any variable holding a withheld store URL.
  */
 export function withoutStore<T extends string | undefined>(env: Record<string, T>): Record<string, T> {
   const out: Record<string, T> = {};
   for (const [k, v] of Object.entries(env)) {
-    if (k === ALWAYS_REMOVED) continue;
+    if (k === ALWAYS_REMOVED || CREDENTIALS.has(k)) continue;
     if (withholding) {
       if (withheldNames.has(k)) continue;
       if (typeof v === 'string' && withheld.has(v.trim())) continue;

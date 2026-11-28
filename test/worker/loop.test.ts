@@ -438,3 +438,32 @@ describe('work verdict (workByKind)', () => {
     expect(line).toContain('prepared, worked or verified');
   });
 });
+
+describe('worker token (GH-34)', () => {
+  it('criterion 3: ORCH_WORKER_TOKEN is read from the environment and sent on the claim and the status read', async () => {
+    const base = { ORCH_API: 'http://daemon.test', ORCH_WORKER_AGENT: 'scripted' };
+    expect(workerSettings({ ...base, ORCH_WORKER_TOKEN: ' wtok ' }, () => 'h').workerToken).toBe('wtok');
+    expect(workerSettings({ ...base, ORCH_WORKER_TOKEN: '' }, () => 'h').workerToken).toBeUndefined();
+    const seen: Array<[string, string | undefined]> = [];
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      const route = String(url).replace('http://daemon.test', '');
+      seen.push([route, ((init?.headers ?? {}) as Record<string, string>)['authorization']]);
+      if (route === '/v1/claims') return new Response(JSON.stringify({ error: 'nothing is claimable' }), { status: 404 });
+      return new Response(JSON.stringify({ finished: true }), { status: 200 });
+    }) as typeof fetch;
+    const clock = fakeClock();
+    expect(await runWorkerLoop(settings({ workerToken: 'wtok' }), { fetch: fetchFn, sleep: clock.sleep, now: clock.now, out: () => undefined, err: () => undefined })).toBe(0);
+    expect(seen).toEqual([
+      ['/v1/claims', 'Bearer wtok'],
+      ['/v1/status', 'Bearer wtok'],
+    ]);
+  });
+
+  it('criterion 3: a claim answered 401 prints claim-refused and exits 1', async () => {
+    const fetchFn = (async () => new Response(JSON.stringify({ error: 'unauthorized' }), { status: 401 })) as unknown as typeof fetch;
+    const out: string[] = [];
+    const clock = fakeClock();
+    expect(await runWorkerLoop(settings(), { fetch: fetchFn, sleep: clock.sleep, now: clock.now, out: (l) => out.push(l), err: () => undefined })).toBe(1);
+    expect(out.some((l) => l.includes('claim-refused'))).toBe(true);
+  });
+});

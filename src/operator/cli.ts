@@ -24,6 +24,7 @@
  * The daemon URL comes from --url, ORCH_URL, or the store under --data-dir. For `config`, --data-dir shared|launch
  * is the opencode.dataDir leaf, not a store location; with --url or ORCH_URL any other value is refused.
  */
+import { clientAuthHeaders } from '../agent/auth.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -78,7 +79,8 @@ export async function call(base: string, method: 'GET' | 'POST' | 'PUT', route: 
   // Bodies are JSON documents; a result may be any JSON value.
   const res = await fetch(`${base}${route}`, {
     method,
-    headers: { 'content-type': 'application/json' },
+    // The operator token, or the worker token on a worker route, from the environment. See specs/operator-control "API authentication".
+    headers: { 'content-type': 'application/json', ...clientAuthHeaders(route) },
     body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
   });
   return { status: res.status, body: await res.json() };

@@ -90,7 +90,7 @@ const trailers = (bare: string) => gitIn(bare, 'log', '--first-parent', '--forma
 // ---- this file's helpers ----
 
 /** A remote run under `verifier.mode: remote` with a `RemoteVerifierBackend`, built as test/slice/remote-verifier.test.ts builds it. */
-async function remoteSlice(f: Fixture, graph: string, config: Record<string, unknown> = {}): Promise<SliceHarness> {
+async function remoteSlice(f: Fixture, graph: string, config: Record<string, unknown> = {}, tokens?: { operator?: string; worker?: string }): Promise<SliceHarness> {
   let h!: SliceHarness;
   const backend = new RemoteVerifierBackend({
     repo: f.repo,
@@ -100,7 +100,7 @@ async function remoteSlice(f: Fixture, graph: string, config: Record<string, unk
     checkTimeoutMs: 60_000,
   });
   const run = remoteRun(f.bare);
-  h = await makeSlice({ graph, dir: f.dir, repo: f.repo, verifier: backend, config: { ...run, verifier: { mode: 'remote' }, checkCommand: 'pwd', ...config, git: { ...run.git, pushRetryBackoffMs: 0 } } });
+  h = await makeSlice({ graph, dir: f.dir, repo: f.repo, verifier: backend, config: { ...run, verifier: { mode: 'remote' }, checkCommand: 'pwd', ...config, git: { ...run.git, pushRetryBackoffMs: 0 } }, ...(tokens ? { tokens } : {}) });
   harnesses.push(h);
   return h;
 }
@@ -225,5 +225,29 @@ describe('slice: the verifier loop', () => {
     expect(ofLine(lines(v2.stdout(), 'claimed')[0]!).jobId).toBe(jobId);
     expect(lines(v2.stdout(), 'verified')).toHaveLength(1);
     expect(h.store.getJob(jobId)).toMatchObject({ status: 'published' });
+  }, 150_000);
+});
+
+describe('slice: the verifier loop against a daemon with API tokens (GH-34)', () => {
+  it('criterion 3: worker and verifier loops with ORCH_WORKER_TOKEN take T1 to done; the check sees neither token; a verifier without the token exits 1', async () => {
+    const tokens = { operator: 'op-token-0123456789', worker: 'wk-token-0123456789' };
+    const f = fixture();
+    const h = await remoteSlice(f, `nodes:\n${node('T1')}`, { checkCommand: 'env' }, tokens);
+    await h.orch.tick();
+    const denied = startVerifier(h, verifierEnv(path.join(f.dir, 'vcache-0'), { POD_NAME: 'v-0', ORCH_WORKER_TOKEN: '' }));
+    expect(await denied.exited).toBe(1);
+    expect(lines(denied.stdout(), 'claim-refused')).toHaveLength(1);
+    const w = startLoop(h, { POD_NAME: 'w-1', ORCH_WORKER_AGENT: 'scripted', ORCH_WORKER_CACHE: path.join(f.dir, 'cache-1'), ORCH_WORKER_TOKEN: tokens.worker });
+    const v = startVerifier(h, verifierEnv(path.join(f.dir, 'vcache'), { POD_NAME: 'v-1', ORCH_VERIFIER_MAX_JOBS: '1', ORCH_WORKER_TOKEN: tokens.worker, ORCH_OPERATOR_TOKEN: tokens.operator }));
+    await tickUntilExited(h, [w, v]);
+    expect(await v.exited, v.stderr()).toBe(0);
+    expect(await w.exited, w.stderr()).toBe(0);
+    await tickUntil(h, () => h.orch.entry('T1').status.kind === 'done', 'T1 done');
+    // The check (`env`) printed its environment to the loop's stderr: no token is in it.
+    expect(v.stderr()).toMatch(/^ORCH_API=/m);
+    expect(v.stderr()).not.toMatch(/^ORCH_(WORKER|OPERATOR)_TOKEN=/m);
+    expect(v.stderr()).not.toContain(tokens.worker);
+    expect(v.stderr()).not.toContain(tokens.operator);
+    expect(lines(v.stdout(), 'verified')).toHaveLength(1);
   }, 150_000);
 });

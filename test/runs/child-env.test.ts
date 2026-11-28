@@ -67,6 +67,23 @@ describe('child environments carry no store connection', () => {
     expect(withoutStore({ DATABASE_URL: 'x', ORCH_RUN_ID: 'y', APP_DB: URL })).toEqual({ APP_DB: URL });
   });
 
+  it('GH-34: the API credentials ORCH_OPERATOR_TOKEN and ORCH_WORKER_TOKEN are removed on every store kind, by childEnv and withoutStore', () => {
+    const creds = { ORCH_OPERATOR_TOKEN: 'op-Tk-s3cret', ORCH_WORKER_TOKEN: 'wk-Tk-s3cret' };
+    Object.assign(process.env, creds);
+    try {
+      for (const withholding of [true, false]) {
+        setStoreWithholding(withholding);
+        const env = childEnv('/tmp/data');
+        expect(env['ORCH_OPERATOR_TOKEN']).toBeUndefined();
+        expect(env['ORCH_WORKER_TOKEN']).toBeUndefined();
+        expect(withoutStore({ ...creds, KEEP_ME: 'yes' })).toEqual({ KEEP_ME: 'yes' });
+      }
+    } finally {
+      setStoreWithholding(true);
+      for (const k of Object.keys(creds)) delete process.env[k];
+    }
+  });
+
   it('LIBPQ_VARS holds exactly the libpq names listed in this file, and each one is dropped by withoutStore, childEnv and isolationEnv', () => {
     expect([...LIBPQ_VARS].sort()).toEqual([...LIBPQ_NAMES].sort());
     // No store URL is withheld: the names go whatever their values (a URL built from parts matches nothing).

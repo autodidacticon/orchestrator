@@ -396,6 +396,14 @@ export function makeAdapter(kind, mod) {
   };
 }
 
+/** The API credential for a route: ORCH_WORKER_TOKEN on a worker route, else ORCH_OPERATOR_TOKEN; none when unset. Mirrors src/agent/auth.ts clientAuthHeaders. */
+function authHeaders(route) {
+  const p = String(route).split('?')[0];
+  const worker = p === '/v1/claims' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
+  const token = (process.env[worker ? 'ORCH_WORKER_TOKEN' : 'ORCH_OPERATOR_TOKEN'] ?? '').trim();
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
 export function makeClient(base, retryWindowMs = 60_000) {
   return async function http(method, route, body, headers = {}) {
     const deadline = Date.now() + retryWindowMs;
@@ -404,7 +412,7 @@ export function makeClient(base, retryWindowMs = 60_000) {
       try {
         const res = await fetch(`${base}${route}`, {
           method,
-          headers: { 'content-type': 'application/json', ...headers },
+          headers: { 'content-type': 'application/json', ...authHeaders(route), ...headers },
           body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
         });
         let json = {};

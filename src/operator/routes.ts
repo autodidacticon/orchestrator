@@ -211,13 +211,19 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
   return reasons;
 }
 
+/**
+ * Route classes (src/agent/auth.ts): every route here needs the operator token unless it names another class. Worker
+ * routes (`/v1/claims`, a launch's `release` and `usage`, and `/v1/verify/*`) need the worker token; `GET /v1/status`
+ * takes either, since a worker loop reads it; `renew` is an agent route (the launch token); the probes are open.
+ * See specs/operator-control "API authentication".
+ */
 export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): void {
   // Probes: unauthenticated, and never activity for the idle exit (the dispatch exempts them). See specs/cluster-runtime "Probes".
-  server.addRoute('GET', /^\/healthz$/, async () => ({ status: 200, body: { ok: true } }));
+  server.addRoute('GET', /^\/healthz$/, async () => ({ status: 200, body: { ok: true } }), 'open');
   server.addRoute('GET', /^\/readyz$/, async () => {
     const reasons = await readinessFailures(orch);
     return reasons.length ? { status: 503, body: { ok: false, reasons } } : { status: 200, body: { ok: true } };
-  });
+  }, 'open');
   server.addRoute('GET', /^\/v1\/status$/, async () => ({
     status: 200,
     body: orch.hasGraph()
@@ -254,7 +260,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
           trackerErrors: orch.trackerErrors(),
           error: 'graph not loaded',
         },
-  }));
+  }), ['operator', 'worker']);
   // Configuration: the resolved block with provenance, and runtime overrides. See specs/operator-control "Configuration route".
   server.addRoute('GET', /^\/v1\/config$/, async () => ({ status: 200, body: orch.configReport() as unknown as Record<string, unknown> }));
   server.addRoute('PUT', /^\/v1\/config$/, async (_req, body) => {
@@ -310,7 +316,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     if (args.attachment !== undefined) assertStorableId('attachment', args.attachment);
     orch.store.appendEvent({ kind: 'operator.claim', taskId: args.taskId, payload: { ...args } }, orch.now());
     return orch.claim(args);
-  });
+  }, 'worker');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/release$/, async (_req, body, [id]) => {
     const reason = String(body['reason'] ?? 'released by worker');
     const keep = body['keep'] === true || body['keep'] === 'true';
@@ -319,13 +325,13 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     const wipCommit = body['wipCommit'];
     orch.store.appendEvent({ kind: 'operator.release', launchId: id as string, payload: { reason, keep, ...(headSha !== undefined ? { headSha } : {}), ...(wipCommit !== undefined ? { wipCommit } : {}) } }, orch.now());
     return orch.release(id as string, reason, { keep, headSha, wipCommit });
-  });
+  }, 'worker');
   // The work loop renews a claimed launch's lease while its agent process lives; authenticated by the launch token like an agent call,
   // but not a progress signal. See specs/pull-runner "Lease renewal by the work loop".
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/renew$/, async (req, _body, [id]) => {
     const h = req.headers.authorization ?? '';
     return orch.renewClaim(id as string, h.startsWith('Bearer ') ? h.slice(7).trim() : '');
-  });
+  }, 'agent');
   // A claimed launch has no log: its worker posts the usage it read after the agent exited. See specs/pull-runner "Worker usage".
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/usage$/, async (_req, body, [id]) => {
     // A malformed body (a token count that is not a safe integer) is refused before anything is written. See specs/agent-protocol "Integer fields".
@@ -333,7 +339,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     if (bad) return bad;
     orch.store.appendEvent({ kind: 'operator.usage', launchId: id as string, payload: { ...body } }, orch.now());
     return orch.recordWorkerUsage(id as string, body);
-  });
+  }, 'worker');
   // Session attachments: a session's operator server registers, ends on close, and a session end posts its ancestry. See specs/operator-control "Session attachments".
   server.addRoute('POST', /^\/v1\/attachments$/, async (_req, body) => {
     const id = typeof body['id'] === 'string' ? body['id'].trim() : '';

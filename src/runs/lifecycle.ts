@@ -2,6 +2,7 @@
  * Daemon lifecycle a session can drive: idempotent start, stop by route or
  * signal, run listing. See specs/operator-control "Daemon lifecycle and discovery".
  */
+import { clientAuthHeaders } from '../agent/auth.js';
 import { spawn } from 'node:child_process';
 import { existsSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -18,14 +19,33 @@ export interface DaemonState {
   port?: number;
   alive: boolean;
   healthy: boolean;
+  /** The live daemon answered the probe 401: it has API tokens and this client sent none, or a wrong one. */
+  unauthorized?: boolean;
   /** Why the last daemon exited; absent while alive, and after a crash. See specs/operator-control "Exit record". */
   exit?: ExitRecord;
 }
 
-/** A liveness probe; `probe=1` keeps it from counting as activity for the idle exit. */
-export async function health(url: string, timeoutMs = 1500): Promise<Record<string, unknown> | undefined> {
+/** A daemon that is up but refused this client's credential: never a reason to start another one. See specs/operator-control "API authentication: clients". */
+export class DaemonUnauthorizedError extends Error {
+  constructor(readonly url: string) {
+    super(`the daemon at ${url} answered 401: it requires API tokens; set ORCH_OPERATOR_TOKEN (and ORCH_WORKER_TOKEN for worker calls) to its tokens`);
+    this.name = 'DaemonUnauthorizedError';
+  }
+}
+
+/**
+ * A liveness probe; `probe=1` keeps it from counting as activity for the idle exit. Undefined when the daemon does not
+ * answer or answers an error; a 401 throws `DaemonUnauthorizedError`, since the daemon is up.
+ */
+export async function health(url: string, timeoutMs = 1500, env: NodeJS.ProcessEnv = process.env): Promise<Record<string, unknown> | undefined> {
+  let res: Response;
   try {
-    const res = await fetch(`${url}/v1/status?probe=1`, { signal: AbortSignal.timeout(timeoutMs) });
+    res = await fetch(`${url}/v1/status?probe=1`, { headers: clientAuthHeaders('/v1/status', env), signal: AbortSignal.timeout(timeoutMs) });
+  } catch {
+    return undefined;
+  }
+  if (res.status === 401) throw new DaemonUnauthorizedError(url);
+  try {
     if (!res.ok) return undefined;
     return (await res.json()) as Record<string, unknown>;
   } catch {
@@ -61,7 +81,7 @@ async function refuseRemote(url: string): Promise<never> {
   throw remoteUnreachable(url);
 }
 
-export async function daemonState(runDir: string): Promise<DaemonState> {
+export async function daemonState(runDir: string, env: NodeJS.ProcessEnv = process.env): Promise<DaemonState> {
   let pid: number | undefined;
   try {
     const n = Number(readFileSync(path.join(runDir, DAEMON_PID), 'utf8').trim());
@@ -72,8 +92,17 @@ export async function daemonState(runDir: string): Promise<DaemonState> {
   const info = readDaemonJson(runDir);
   const alive = pid !== undefined && pidAlive(pid);
   const url = info?.url;
-  const healthy = alive && url !== undefined && info?.pid === pid && (await health(url)) !== undefined;
-  return { runDir, pid, url, port: info?.port, alive, healthy, ...(!alive && info?.exit ? { exit: info.exit } : {}) };
+  let healthy = false;
+  let unauthorized = false;
+  if (alive && url !== undefined && info?.pid === pid) {
+    try {
+      healthy = (await health(url, undefined, env)) !== undefined;
+    } catch (err) {
+      if (!(err instanceof DaemonUnauthorizedError)) throw err;
+      unauthorized = true;
+    }
+  }
+  return { runDir, pid, url, port: info?.port, alive, healthy, ...(unauthorized ? { unauthorized } : {}), ...(!alive && info?.exit ? { exit: info.exit } : {}) };
 }
 
 /** The daemon entrypoint: built .js next to this file's tree, else the .ts via tsx. */
@@ -122,9 +151,9 @@ export interface StartResult extends DaemonInfo {
   rejected?: Array<{ key: OverridableKey; reason: string }>;
 }
 
-async function readConfig(url: string): Promise<ConfigReport | undefined> {
+async function readConfig(url: string, env: NodeJS.ProcessEnv = process.env): Promise<ConfigReport | undefined> {
   try {
-    const res = await fetch(`${url}/v1/config`, { signal: AbortSignal.timeout(3000) });
+    const res = await fetch(`${url}/v1/config`, { headers: clientAuthHeaders('/v1/config', env), signal: AbortSignal.timeout(3000) });
     return res.ok ? ((await res.json()) as ConfigReport) : undefined;
   } catch {
     return undefined;
@@ -132,7 +161,7 @@ async function readConfig(url: string): Promise<ConfigReport | undefined> {
 }
 
 /** Runtime keys go through the route; start-only keys are refused here, so the rest still lands. */
-async function applyOverrides(url: string, overrides: Overrides): Promise<{ applied: OverridableKey[]; rejected: Array<{ key: OverridableKey; reason: string }> }> {
+async function applyOverrides(url: string, overrides: Overrides, env: NodeJS.ProcessEnv = process.env): Promise<{ applied: OverridableKey[]; rejected: Array<{ key: OverridableKey; reason: string }> }> {
   const rejected: Array<{ key: OverridableKey; reason: string }> = [];
   const runtime: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(overrides)) {
@@ -142,7 +171,7 @@ async function applyOverrides(url: string, overrides: Overrides): Promise<{ appl
   }
   let applied: OverridableKey[] = [];
   if (Object.keys(runtime).length) {
-    const res = await fetch(`${url}/v1/config`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(runtime), signal: AbortSignal.timeout(5000) });
+    const res = await fetch(`${url}/v1/config`, { method: 'PUT', headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/config', env) }, body: JSON.stringify(runtime), signal: AbortSignal.timeout(5000) });
     const body = (await res.json().catch(() => ({}))) as { applied?: OverridableKey[]; error?: string };
     if (res.ok) applied = body.applied ?? (Object.keys(runtime) as OverridableKey[]);
     else for (const k of Object.keys(runtime)) rejected.push({ key: k as OverridableKey, reason: body.error ?? `status ${res.status}` });
@@ -175,17 +204,19 @@ export async function startDaemon(opts: StartOptions = {}): Promise<StartResult>
     throw new Error(`invalid configuration argument ${String(issue?.path[0] ?? '')}: ${issue?.message ?? 'invalid value'}`);
   }
   const overrides = checked.data;
-  const state = await daemonState(paths.runDir);
+  const state = await daemonState(paths.runDir, env);
+  // A live daemon that refused our credential is never replaced by a second one.
+  if (state.unauthorized && state.url) throw new DaemonUnauthorizedError(state.url);
   if (state.healthy && state.pid && state.url) {
     const info = readDaemonJson(paths.runDir) as DaemonInfo;
     if (opts.mode) {
-      await fetch(`${state.url}/v1/runner`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: opts.mode }), signal: AbortSignal.timeout(3000) });
+      await fetch(`${state.url}/v1/runner`, { method: 'PUT', headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/runner', env) }, body: JSON.stringify({ mode: opts.mode }), signal: AbortSignal.timeout(3000) });
     }
-    const outcome = await applyOverrides(state.url, overrides);
+    const outcome = await applyOverrides(state.url, overrides, env);
     // The probe is made in every case: confirmProfile is reported also when a mode was passed.
-    const status = await health(state.url);
+    const status = await health(state.url, undefined, env);
     const mode = opts.mode ?? modeOf(status);
-    return { ...info, runDir: paths.runDir, graphPath: paths.graphPath, started: false, ...(mode ? { mode } : {}), ...confirmProfileOf(status), ...configFields(await readConfig(state.url)), applied: outcome.applied, rejected: outcome.rejected };
+    return { ...info, runDir: paths.runDir, graphPath: paths.graphPath, started: false, ...(mode ? { mode } : {}), ...confirmProfileOf(status), ...configFields(await readConfig(state.url, env)), applied: outcome.applied, rejected: outcome.rejected };
   }
   const remote = remoteDaemonUrl(env);
   if (remote) await refuseRemote(remote);
@@ -214,12 +245,12 @@ export async function startDaemon(opts: StartOptions = {}): Promise<StartResult>
   const deadline = Date.now() + (opts.timeoutMs ?? 20_000);
   while (Date.now() < deadline) {
     const info = readDaemonJson(paths.runDir);
-    const status = info && info.pid === child.pid ? await health(info.url) : undefined;
+    const status = info && info.pid === child.pid ? await health(info.url, undefined, env) : undefined;
     if (info && status) {
       const mode = modeOf(status) ?? opts.mode;
       const applied = Object.entries(overrides).filter(([, v]) => v !== undefined && v !== null).map(([k]) => k as OverridableKey);
-      const cleared = Object.keys(clears).length ? await applyOverrides(info.url, clears as Overrides) : { applied: [] as OverridableKey[], rejected: [] as Array<{ key: OverridableKey; reason: string }> };
-      return { ...info, runDir: paths.runDir, graphPath: paths.graphPath, started: true, ...(mode ? { mode } : {}), ...confirmProfileOf(status), ...configFields(await readConfig(info.url)), applied: [...applied, ...cleared.applied], rejected: cleared.rejected };
+      const cleared = Object.keys(clears).length ? await applyOverrides(info.url, clears as Overrides, env) : { applied: [] as OverridableKey[], rejected: [] as Array<{ key: OverridableKey; reason: string }> };
+      return { ...info, runDir: paths.runDir, graphPath: paths.graphPath, started: true, ...(mode ? { mode } : {}), ...confirmProfileOf(status), ...configFields(await readConfig(info.url, env)), applied: [...applied, ...cleared.applied], rejected: cleared.rejected };
     }
     if (!pidAlive(child.pid)) break;
     await new Promise((r) => setTimeout(r, 150));
@@ -246,13 +277,13 @@ export async function stopDaemon(opts: StopOptions = {}): Promise<{ stopped: boo
   const env = opts.env ?? process.env;
   const repo = await resolveRepoPath({ repo: opts.repo, cwd: opts.cwd, env });
   const paths = runPaths(repo, env);
-  const state = await daemonState(paths.runDir);
+  const state = await daemonState(paths.runDir, env);
   if (!state.alive || !state.pid) return { stopped: false, pid: state.pid };
   if (state.healthy && state.url) {
     try {
       await fetch(`${state.url}/v1/shutdown`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/shutdown', env) },
         body: JSON.stringify({ reap: Boolean(opts.reap) }),
         signal: AbortSignal.timeout(3000),
       });
@@ -301,7 +332,7 @@ export async function reviveDaemon(opts: StartOptions = {}): Promise<StartResult
   const env = opts.env ?? process.env;
   const remote = remoteDaemonUrl(env);
   if (remote) {
-    if (await health(remote)) return undefined;
+    if (await health(remote, undefined, env)) return undefined;
     throw remoteUnreachable(remote);
   }
   const repo = await resolveRepoPath({ repo: opts.repo, cwd: opts.cwd, env });
@@ -311,10 +342,13 @@ export async function reviveDaemon(opts: StartOptions = {}): Promise<StartResult
     // like any local run; one never started here is remote and is not revived from here.
     // See specs/operator-control "Revive on demand" and specs/state-backend "Store selection".
     if (runStoreKind(paths.runDir, repo) !== 'postgres') return undefined;
-    if ((await daemonState(paths.runDir)).healthy) return undefined;
+    const pg = await daemonState(paths.runDir, env);
+    if (pg.unauthorized && pg.url) throw new DaemonUnauthorizedError(pg.url);
+    if (pg.healthy) return undefined;
     if (!readDaemonJson(paths.runDir)) throw remoteRunError(`for ${repo}`);
   }
-  const state = await daemonState(paths.runDir);
+  const state = await daemonState(paths.runDir, env);
+  if (state.unauthorized && state.url) throw new DaemonUnauthorizedError(state.url);
   if (state.healthy) return undefined;
   if (state.exit && state.exit.reason !== 'idle') {
     const by = state.exit.by;
@@ -335,10 +369,10 @@ export async function listRuns(env: NodeJS.ProcessEnv = process.env): Promise<Ru
   const out: RunListing[] = [];
   for (const d of dirs.sort()) {
     const runDir = path.join(root, d);
-    const state = await daemonState(runDir);
+    const state = await daemonState(runDir, env);
     let digest: Record<string, unknown> | undefined;
     if (state.healthy && state.url) {
-      const s = await health(state.url);
+      const s = await health(state.url, undefined, env);
       if (s) digest = { finished: s['finished'], stalled: s['stalled'], paused: s['paused'], running: (s['byStatus'] as Record<string, string[]> | undefined)?.['running'] };
     }
     out.push({ runDir, repo: readRepoFile(runDir), pid: state.pid, url: state.url, alive: state.alive, healthy: state.healthy, digest, ...(state.exit ? { exit: state.exit } : {}) });

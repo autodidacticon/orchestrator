@@ -10,6 +10,7 @@ import type { AddressInfo } from 'node:net';
 import type { AgentOp, ApiResponse, Orchestrator } from '../loop/orchestrator.js';
 import { StoreFatalError, waitDurable } from '../state/gate.js';
 import { isUnstorable } from '../state/storable.js';
+import { type ApiTokens, authorized, bearerOf, type RouteClass } from './auth.js';
 
 export type RouteHandler = (req: http.IncomingMessage, body: Record<string, unknown>, params: string[]) => Promise<ApiResponse>;
 
@@ -17,6 +18,8 @@ export interface Route {
   method: 'GET' | 'POST' | 'PUT';
   pattern: RegExp;
   handler: RouteHandler;
+  /** The route classes whose credential the route accepts. See src/agent/auth.ts. */
+  classes: readonly RouteClass[];
 }
 
 export class ApiServer {
@@ -26,23 +29,45 @@ export class ApiServer {
   /** Accepted `Host` values on a loopback bind; undefined when the bind is not loopback (no `Host` check). */
   private acceptedHosts: HostEntry[] | undefined;
 
-  constructor(private readonly orch: Orchestrator) {
+  /** The static operator and worker tokens; none configured leaves every route open (laptop mode). */
+  private readonly tokens: ApiTokens;
+
+  constructor(
+    private readonly orch: Orchestrator,
+    opts: { tokens?: ApiTokens } = {},
+  ) {
+    this.tokens = { ...(opts.tokens ?? {}) };
     this.server = http.createServer((req, res) => void this.dispatch(req, res));
     this.server.keepAliveTimeout = 5_000;
-    this.addRoute('POST', /^\/v1\/launches\/([^/]+)\/(heartbeat|report|block|log)$/, async (req, body, [launchId, op]) => {
-      const token = bearer(req);
-      // A block waiting for its answer is parked: a drain does not wait for it, and the agent asks again with the same
-      // seq after the restart. See specs/operator-control "Container mode: in-flight requests drained".
-      return this.orch.agentCall(launchId as string, token, op as AgentOp, body, { onWait: () => this.park(req) });
-    });
-    this.addRoute('GET', /^\/v1\/launches\/([^/]+)\/inbox$/, async (req, _body, [launchId]) => {
-      // The inbox removes the notices it hands out only while the caller is still there to read them. See specs/agent-protocol "Inbox notices handed out once".
-      return this.orch.agentCall(launchId as string, bearer(req), 'inbox', {}, { connected: () => !req.socket.destroyed });
-    });
+    this.addRoute(
+      'POST',
+      /^\/v1\/launches\/([^/]+)\/(heartbeat|report|block|log)$/,
+      async (req, body, [launchId, op]) => {
+        const token = bearer(req);
+        // A block waiting for its answer is parked: a drain does not wait for it, and the agent asks again with the same
+        // seq after the restart. See specs/operator-control "Container mode: in-flight requests drained".
+        return this.orch.agentCall(launchId as string, token, op as AgentOp, body, { onWait: () => this.park(req) });
+      },
+      'agent',
+    );
+    this.addRoute(
+      'GET',
+      /^\/v1\/launches\/([^/]+)\/inbox$/,
+      async (req, _body, [launchId]) => {
+        // The inbox removes the notices it hands out only while the caller is still there to read them. See specs/agent-protocol "Inbox notices handed out once".
+        return this.orch.agentCall(launchId as string, bearer(req), 'inbox', {}, { connected: () => !req.socket.destroyed });
+      },
+      'agent',
+    );
   }
 
-  addRoute(method: Route['method'], pattern: RegExp, handler: RouteHandler): void {
-    this.routes.push({ method, pattern, handler });
+  /**
+   * Register a route. `classes` names the credential it accepts: `operator` by default, so a route is never open by
+   * accident; `worker` for the pull worker's and verifier's routes, `agent` for the launch-token routes, `open` for
+   * the health probes. See specs/operator-control "API authentication".
+   */
+  addRoute(method: Route['method'], pattern: RegExp, handler: RouteHandler, classes: RouteClass | readonly RouteClass[] = 'operator'): void {
+    this.routes.push({ method, pattern, handler, classes: typeof classes === 'string' ? [classes] : classes });
   }
 
   /** Binds to `bind` and returns the advertised URL: `baseUrl` when set, else `http://<bind>:<port>`. */
@@ -177,6 +202,11 @@ export class ApiServer {
       if (r.method !== req.method) continue;
       const m = r.pattern.exec(url.pathname);
       if (!m) continue;
+      // Refused before the body is read and before activity is counted: a missing or wrong class token is a 401.
+      if (!authorized(req, r.classes, this.tokens)) {
+        send(res, 401, { error: 'unauthorized' });
+        return;
+      }
       // A probe is a liveness check that must not count as activity. See specs/operator-control "Idle exit" and specs/cluster-runtime "Probes".
       const probe = req.method === 'GET' && ((url.pathname === '/v1/status' && url.searchParams.get('probe') === '1') || url.pathname === '/healthz' || url.pathname === '/readyz');
       const attachment = req.headers['x-orch-attachment'];
@@ -270,10 +300,7 @@ function refusal(req: http.IncomingMessage, accepted: HostEntry[] | undefined): 
   };
 }
 
-function bearer(req: http.IncomingMessage): string {
-  const h = req.headers.authorization ?? '';
-  return h.startsWith('Bearer ') ? h.slice(7).trim() : '';
-}
+const bearer = bearerOf;
 
 function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const text = JSON.stringify(body ?? {});

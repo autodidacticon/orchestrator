@@ -6,6 +6,7 @@
  * backoff. It exits 0 after the idle limit, after the job limit, or on SIGTERM or SIGINT, when it kills the check and
  * hands the job back. It opens no store. See specs/verifier-pool.
  */
+import { randomBytes } from 'node:crypto';
 import { readdir, rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -30,6 +31,8 @@ export interface VerifierSettings {
   api: string;
   /** `POD_NAME`, else `ORCH_VERIFIER_ID`, else the host name. */
   verifierId: string;
+  /** The worker token (`ORCH_WORKER_TOKEN`), sent on every call; never in the check's environment. */
+  workerToken?: string;
   /** Clones, job worktrees and the check's `child-home` (`ORCH_VERIFIER_CACHE`). */
   cache: string;
   /** Exit 0 after this long with no job granted; 0 never (`ORCH_VERIFIER_IDLE_EXIT_MS`). */
@@ -59,6 +62,7 @@ export function verifierSettings(env: NodeJS.ProcessEnv, host: () => string = ho
   return {
     api: api.replace(/\/+$/, ''),
     verifierId: env['POD_NAME']?.trim() || env['ORCH_VERIFIER_ID']?.trim() || host(),
+    ...(env['ORCH_WORKER_TOKEN']?.trim() ? { workerToken: env['ORCH_WORKER_TOKEN'].trim() } : {}),
     cache: env['ORCH_VERIFIER_CACHE']?.trim() || DEFAULT_VERIFIER_CACHE,
     idleExitMs: nonNegative(env, 'ORCH_VERIFIER_IDLE_EXIT_MS', 0),
     maxJobs: nonNegative(env, 'ORCH_VERIFIER_MAX_JOBS', 0),
@@ -71,6 +75,8 @@ export function verifierSettings(env: NodeJS.ProcessEnv, host: () => string = ho
 export type VerifierWork = (claim: VerifyClaim, o: WorkOptions) => Promise<VerifyResultBody | undefined>;
 
 export interface VerifierDeps {
+  /** The claim key this loop sends with every claim; a random one per loop by default (tests pin it). */
+  claimKey?: string;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -117,7 +123,7 @@ async function sweep(cache: string, err: (text: string) => void): Promise<void> 
   }
 }
 
-/** Run the loop until the idle limit, the job limit or the termination (0), or a claim refused with 400 (1). */
+/** Run the loop until the idle limit, the job limit or the termination (0), or a claim refused with 400 or 401 (1). */
 export async function runVerifierLoop(s: VerifierSettings, deps: VerifierDeps = {}): Promise<number> {
   const sleep = deps.sleep ?? realSleep;
   const now = deps.now ?? Date.now;
@@ -126,9 +132,13 @@ export async function runVerifierLoop(s: VerifierSettings, deps: VerifierDeps = 
   const work = deps.work ?? workVerifyJob;
   const term = deps.termination;
   const requested = () => term?.aborted === true;
-  // The one place the API client is built. In M5 the claim sends no credential and the job routes only the job token.
-  // The termination request aborts every call in flight and leaves it, and every later call, at most TERMINATION_CALL_MS.
-  const call: ApiCall = apiClient({ api: s.api, retryWindowMs: s.retryWindowMs, fetch: deps.fetch, sleep, now, termination: term });
+  // The one place the API client is built. Every call sends the worker token; the job routes add the job token in
+  // X-Orch-Job-Token. The termination request aborts every call in flight and leaves it, and every later call, at most
+  // TERMINATION_CALL_MS.
+  const call: ApiCall = apiClient({ api: s.api, retryWindowMs: s.retryWindowMs, credential: s.workerToken, fetch: deps.fetch, sleep, now, termination: term });
+  // The proof of ownership of this process's claims: a claim the client sends again after a lost answer carries the same
+  // key and gets its job back; another verifier with the same id does not. See specs/verifier-pool "Verify claim: repeated claims".
+  const claimKey = deps.claimKey ?? randomBytes(24).toString('hex');
   const log = (event: string, c?: Ids, detail?: string) => {
     out(`verifier ${s.verifierId} ${event} ${c?.jobId || '-'} ${c?.taskId || '-'}`);
     if (detail) err(`verifier ${s.verifierId} ${event}: ${detail}\n`);
@@ -165,7 +175,7 @@ export async function runVerifierLoop(s: VerifierSettings, deps: VerifierDeps = 
 
   const release = async (c: Ids & { jobId: string; token: string }, reason: string): Promise<void> => {
     try {
-      const r = await call('POST', `/v1/verify/${c.jobId}/release`, { reason }, c.token);
+      const r = await call('POST', `/v1/verify/${c.jobId}/release`, { reason }, { job: c.token });
       if (r.status === 200) log('released', c, reason);
       else err(`verifier ${s.verifierId} release ${c.jobId}: ${r.status} ${JSON.stringify(r.body).slice(0, 300)}\n`);
     } catch (e) {
@@ -179,7 +189,7 @@ export async function runVerifierLoop(s: VerifierSettings, deps: VerifierDeps = 
     for (;;) {
       let r: ApiResult;
       try {
-        r = await call('POST', `/v1/verify/${claim.jobId}/result`, { ...body }, claim.token);
+        r = await call('POST', `/v1/verify/${claim.jobId}/result`, { ...body }, { job: claim.token });
       } catch (e) {
         log('result-refused', claim, `no answer: ${message(e)}`);
         return 'refused';
@@ -304,7 +314,7 @@ export async function runVerifierLoop(s: VerifierSettings, deps: VerifierDeps = 
     // A claim in flight is aborted and sent again within TERMINATION_CALL_MS: a job it grants is released at once.
     let c: ApiResult | undefined;
     try {
-      c = await call('POST', '/v1/verify/claims', { verifierId: s.verifierId });
+      c = await call('POST', '/v1/verify/claims', { verifierId: s.verifierId, claimKey });
     } catch (e) {
       if (requested()) return 0;
       err(`verifier ${s.verifierId} claim: no answer: ${message(e)}\n`);
@@ -349,7 +359,8 @@ export async function runVerifierLoop(s: VerifierSettings, deps: VerifierDeps = 
       continue;
     }
     if (requested()) return 0;
-    if (c?.status === 400) {
+    // 400: a malformed claim; 401: no worker token or a wrong one (ORCH_WORKER_TOKEN). Neither changes by waiting.
+    if (c?.status === 400 || c?.status === 401) {
       log('claim-refused', undefined, `${c.status} ${JSON.stringify(c.body).slice(0, 300)}`);
       return 1;
     }
@@ -379,6 +390,8 @@ the job. Environment:
   ORCH_VERIFIER_BACKOFF_MS      first delay between claims with nothing to verify (default ${DEFAULT_BACKOFF_MS})
   ORCH_VERIFIER_BACKOFF_MAX_MS  the longest delay between claims (default ${DEFAULT_BACKOFF_MAX_MS})
   ORCH_RETRY_WINDOW_MS          how long connection failures are retried (default ${DEFAULT_RETRY_WINDOW_MS})
+  ORCH_WORKER_TOKEN             the daemon's worker token, from a Secret; required when the daemon sets one
+                                (never passed to the check)
 `;
 
 if (isEntrypoint(import.meta.url)) {

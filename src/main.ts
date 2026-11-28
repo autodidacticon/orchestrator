@@ -9,13 +9,14 @@ import { mkdir } from 'node:fs/promises';
 import { parse as parseYaml } from 'yaml';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { ApiServer } from './agent/server.js';
+import { ApiServer, isLoopbackBind } from './agent/server.js';
 import { SlotValidator } from './brief/template.js';
 import { type Config, loadConfig, redactedStore, remoteAccessError, remoteVerifierError, storeConfigError, storeSchemaOf, storeUrlSource, urlSecrets } from './config.js';
 import { FileGraphSource, StoreGraphSource } from './graph/source.js';
 import type { Logger } from './loop/core.js';
 import { Orchestrator } from './loop/orchestrator.js';
 import { registerOperatorRoutes } from './operator/routes.js';
+import { authEnabled, tokensFromEnv } from './agent/auth.js';
 import { ClaudeCodeRunner } from './runner/claude-code.js';
 import { CodexRunner } from './runner/codex.js';
 import { DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from './runner/command.js';
@@ -376,7 +377,15 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       stderrLogger.warn('could not write config.json', { err: String(err) });
     }
   };
-  const server = new ApiServer(orch);
+  // The static operator and worker tokens, supplied from Secrets through the environment. None set: every route is
+  // open, the laptop mode. See specs/operator-control "API authentication".
+  const tokens = tokensFromEnv(process.env);
+  if (!authEnabled(tokens) && !isLoopbackBind(config.apiBind)) {
+    stderrLogger.warn('the API binds a non-loopback address with no ORCH_OPERATOR_TOKEN or ORCH_WORKER_TOKEN: every route is open to whoever reaches it', { bind: config.apiBind });
+  } else if (authEnabled(tokens) && (!tokens.operator || !tokens.worker)) {
+    stderrLogger.warn('only one API token is set: the routes of the other class refuse every request', { operatorToken: Boolean(tokens.operator), workerToken: Boolean(tokens.worker) });
+  }
+  const server = new ApiServer(orch, { tokens });
   registerOperatorRoutes(server, orch);
   // Reuse the recorded port when the config does not pin one, so agents launched before a restart reconnect.
   const recorded = Number(store.getKv('apiPort') ?? 0);

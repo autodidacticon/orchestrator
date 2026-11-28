@@ -83,12 +83,20 @@ async function main() {
     targets.map((url) =>
       fetch(`${url}/v1/attachments/ended`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...authHeaders('/v1/attachments/ended') },
         body: JSON.stringify({ pids, reason }),
         signal: AbortSignal.timeout(400),
       }),
     ),
   );
+}
+
+/** The API credential for a route: ORCH_WORKER_TOKEN on a worker route, else ORCH_OPERATOR_TOKEN; none when unset. Mirrors src/agent/auth.ts clientAuthHeaders. */
+function authHeaders(route) {
+  const p = String(route).split('?')[0];
+  const worker = p === '/v1/claims' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
+  const token = (process.env[worker ? 'ORCH_WORKER_TOKEN' : 'ORCH_OPERATOR_TOKEN'] ?? '').trim();
+  return token ? { authorization: `Bearer ${token}` } : {};
 }
 
 main()

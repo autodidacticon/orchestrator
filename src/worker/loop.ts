@@ -38,6 +38,8 @@ export interface WorkerSettings {
   api: string;
   /** `POD_NAME`, else `ORCH_WORKER_ID`, else the host name. */
   workerId: string;
+  /** The worker token (`ORCH_WORKER_TOKEN`), sent on the worker routes and the status read; never in the agent's environment. */
+  workerToken?: string;
   /** The clone cache (`ORCH_WORKER_CACHE`). */
   cache: string;
   agent: WorkerAgent;
@@ -97,9 +99,11 @@ export function workerSettings(env: NodeJS.ProcessEnv, host: () => string = host
   const stopRaw = env['ORCH_WORKER_AGENT_STOP_MS'];
   const agentStopMs = stopRaw !== undefined && stopRaw.trim() !== '' ? nonNegative(env, 'ORCH_WORKER_AGENT_STOP_MS', DEFAULT_AGENT_STOP_MS) : undefined;
   const runnerKinds = runnerKindsOf(env['ORCH_WORKER_RUNNER']);
+  const workerToken = env['ORCH_WORKER_TOKEN']?.trim() || undefined;
   return {
     api: api.replace(/\/+$/, ''),
     workerId,
+    ...(workerToken ? { workerToken } : {}),
     cache: env['ORCH_WORKER_CACHE']?.trim() || DEFAULT_WORKER_CACHE,
     agent: agentRaw,
     ...(command ? { command } : {}),
@@ -391,7 +395,7 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
   const err = deps.err ?? ((text: string) => void process.stderr.write(text));
   // The termination request aborts every call in flight and leaves it, and every later call, a short retry window,
   // so the hand-back fits the grace period.
-  const call: ApiCall = apiClient({ api: s.api, retryWindowMs: s.retryWindowMs, fetch: deps.fetch, sleep, now, termination: deps.termination });
+  const call: ApiCall = apiClient({ api: s.api, retryWindowMs: s.retryWindowMs, credential: s.workerToken, fetch: deps.fetch, sleep, now, termination: deps.termination });
   const term = terminationOf(deps.termination);
   const log = (event: string, c?: Pick<RemoteClaim, 'launchId' | 'taskId'>, detail?: string) => {
     out(`worker ${s.workerId} ${event} ${c?.launchId || '-'} ${c?.taskId || '-'}`);
@@ -443,7 +447,8 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
       continue;
     }
     if (term.requested()) return 0;
-    if (c.status === 400) {
+    // 400: a malformed claim; 401: no worker token or a wrong one (ORCH_WORKER_TOKEN). Neither changes by waiting.
+    if (c.status === 400 || c.status === 401) {
       log('claim-refused', undefined, `${c.status} ${JSON.stringify(c.body).slice(0, 300)}`);
       return 1;
     }
@@ -848,6 +853,8 @@ finished. Environment:
                              of kinds (claude-code, codex, opencode); default: every runner kind
   ORCH_WORKER_MAX_LAUNCHES   exit 0 after this many launches (default 0, never)
   ORCH_RETRY_WINDOW_MS       how long connection failures are retried (default ${DEFAULT_RETRY_WINDOW_MS})
+  ORCH_WORKER_TOKEN          the daemon's worker token, from a Secret; required when the daemon sets one
+                             (never passed to the agent)
   ORCH_WORKER_BACKOFF_MS     first poll delay with nothing claimable (default ${DEFAULT_BACKOFF_MS})
   ORCH_WORKER_BACKOFF_MAX_MS the longest poll delay (default ${DEFAULT_BACKOFF_MAX_MS})
   ORCH_WORKER_AGENT_STOP_MS  on SIGTERM or SIGINT, how long the agent has to exit before SIGKILL

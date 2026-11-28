@@ -6,6 +6,7 @@
  * `Orchestrator` is imported as a type only: src/loop/orchestrator.ts imports `renewVerifyLeases` from here.
  */
 import { randomBytes } from 'node:crypto';
+import { secretEquals, secretHash, secretMatchesHash } from '../agent/auth.js';
 import { renewEveryMsOf } from '../brief/compose.js';
 import { optionalFullSha } from '../agent/seal.js';
 import type { ApiResponse, Orchestrator } from '../loop/orchestrator.js';
@@ -33,6 +34,10 @@ export const VERIFY_CONFLICT_FILE_LIMIT = 4096;
 
 /** The longest `verifierId` a claim accepts: the longest pod name. See specs/verifier-pool "Verify claim: refusals". */
 export const VERIFIER_ID_LIMIT = 253;
+
+/** The shortest and longest `claimKey` a verify claim accepts. See specs/verifier-pool "Verify claim: repeated claims". */
+export const CLAIM_KEY_MIN = 16;
+export const CLAIM_KEY_MAX = 256;
 
 /** The lease expiries and `verifierError` releases after which a job ends `failed` with `verifierLost`. */
 export const VERIFIER_LOSS_LIMIT = 3;
@@ -145,7 +150,8 @@ function claimAnswer(o: Orchestrator, job: VerifierJob, repeated: boolean, repoU
 function authenticateJob(o: Orchestrator, jobId: string, token: string): VerifierJob | undefined {
   const job = o.store.getJob(jobId);
   if (!job || job.applied || job.status !== 'checking') return undefined;
-  if (typeof job.token !== 'string' || job.token === '' || job.token !== token) return undefined;
+  // Constant time: the answer must not tell how much of a guessed token was right.
+  if (typeof job.token !== 'string' || !secretEquals(token, job.token)) return undefined;
   return job;
 }
 
@@ -161,12 +167,22 @@ export async function claimVerifyJob(o: Orchestrator, body: Record<string, unkno
   if (verifierId.length > VERIFIER_ID_LIMIT) return { status: 400, body: { error: `verifierId is longer than ${VERIFIER_ID_LIMIT} characters`, field: 'verifierId' } };
   // An id the store would rewrite would never match the verifier's next claim: refused before anything is written.
   assertStorableId('verifierId', verifierId);
-  if (!heldBy(o, verifierId) && !oldestClaimable(o)) return { status: 404, body: { error: 'nothing to verify' } };
+  const rawKey = body['claimKey'];
+  if (rawKey !== undefined && (typeof rawKey !== 'string' || rawKey.length < CLAIM_KEY_MIN || rawKey.length > CLAIM_KEY_MAX)) {
+    return { status: 400, body: { error: `claimKey must be a string of ${CLAIM_KEY_MIN} to ${CLAIM_KEY_MAX} characters`, field: 'claimKey' } };
+  }
+  const claimKey = rawKey as string | undefined;
+  // A repeated claim returns the held job and its token only to the verifier that made the first claim: it must send
+  // the same claimKey. The public verifierId alone gets a refusal that carries no token and changes nothing.
+  const firstHeld = heldBy(o, verifierId);
+  if (firstHeld && !ownsClaim(firstHeld, claimKey)) return notOwner(firstHeld, verifierId);
+  if (!firstHeld && !oldestClaimable(o)) return { status: 404, body: { error: 'nothing to verify' } };
   const repoUrl = await o.workerRepoUrl();
   if (repoUrl === undefined) return { status: 409, body: { ok: false, reason: 'no repository URL: set git.workerOriginUrl or git.originUrl' } };
   // Look again: another claim may have taken the job while the URL resolved. Nothing is awaited from here to the grant.
   const held = heldBy(o, verifierId);
   const now = o.now();
+  if (held && !ownsClaim(held, claimKey)) return notOwner(held, verifierId);
   if (held) {
     const verifier = { ...held.verifier!, expiresAt: now + o.config.leaseTtlMs };
     o.store.updateJob(held.jobId, { verifier });
@@ -176,13 +192,26 @@ export async function claimVerifyJob(o: Orchestrator, body: Record<string, unkno
   const job = oldestClaimable(o);
   if (!job) return { status: 404, body: { error: 'nothing to verify' } };
   const token = randomBytes(24).toString('hex');
-  const verifier = { id: verifierId, claimedAt: now, expiresAt: now + o.config.leaseTtlMs };
+  const verifier = { id: verifierId, claimedAt: now, expiresAt: now + o.config.leaseTtlMs, ...(claimKey !== undefined ? { keyHash: secretHash(claimKey) } : {}) };
   o.store.transaction(() => {
     o.store.updateJob(job.jobId, { token, verifier, updatedAt: now });
     o.store.appendEvent({ kind: 'verify.claimed', taskId: job.taskId, launchId: job.launchId, payload: { jobId: job.jobId, verifierId, expectedHead: job.expectedHead } }, now);
   });
   notifyJob(o, job.jobId);
   return claimAnswer(o, { ...job, token, verifier }, false, repoUrl);
+}
+
+/** True when a repeated claim proves it comes from the claim's owner: the job stores a key hash and the claim sends its key. */
+function ownsClaim(job: VerifierJob, claimKey: string | undefined): boolean {
+  return secretMatchesHash(claimKey, job.verifier?.keyHash);
+}
+
+/** The refusal of a repeated claim that does not prove ownership: no token, no lease renewal, nothing written. */
+function notOwner(job: VerifierJob, verifierId: string): ApiResponse {
+  return {
+    status: 409,
+    body: { ok: false, code: 'claimNotOwned', reason: `verifier ${verifierId} holds verify job ${job.jobId}; a repeated claim must send the claimKey of the first claim`, jobId: job.jobId },
+  };
 }
 
 /** `POST /v1/verify/:jobId/heartbeat`: renew the verify lease; no event. See specs/verifier-pool "Verify lease". */

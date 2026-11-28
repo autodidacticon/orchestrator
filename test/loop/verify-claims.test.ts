@@ -74,7 +74,9 @@ function extraJob(h: Harness, base: VerifierJob, jobId: string, createdAt = h.no
   return job(h, jobId);
 }
 
-const claim = (h: Harness, verifierId: unknown) => claimVerifyJob(h.orch, verifierId === undefined ? {} : { verifierId });
+/** The claim key a verifier process sends with every claim; each verifier id in these tests stands for one process. */
+const keyOf = (verifierId: unknown) => `claim-key-of-${String(verifierId).slice(0, 200)}-0123456789`;
+const claim = (h: Harness, verifierId: unknown) => claimVerifyJob(h.orch, verifierId === undefined ? {} : { verifierId, claimKey: keyOf(verifierId) });
 const tokenOf = (r: ApiResponse) => String(r.body['token']);
 
 async function settled(p: Promise<void>): Promise<boolean> {
@@ -576,5 +578,54 @@ describe('verify size limits (GH-190)', () => {
     const long = 'p'.repeat(10_000);
     expect(postVerifyResult(h.orch, j.jobId, token, { outcome: 'conflict', conflictFiles: [long, 'short.txt'] }).status).toBe(200);
     expect(job(h, j.jobId).result?.conflictFiles).toEqual(['p'.repeat(4096), 'short.txt']);
+  });
+});
+
+describe('verify claim: repeated claims need the claim key (GH-34)', () => {
+  it('criterion 4: a repeated claim with the verifierId alone, or with a wrong key, gets 409 with no token and changes nothing; the right key gets the job back', async () => {
+    const h = harness();
+    const j = await offered(h);
+    const first = await claim(h, 'v1');
+    expect(first.status).toBe(200);
+    const token = tokenOf(first);
+    h.advance(1000);
+    const seq = h.store.latestEventSeq();
+    const row = job(h, j.jobId);
+    expect(row.verifier!.keyHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(row.verifier)).not.toContain(keyOf('v1'));
+    for (const body of [{ verifierId: 'v1' }, { verifierId: 'v1', claimKey: keyOf('attacker') }, { verifierId: 'v1', claimKey: `${keyOf('v1')}x` }]) {
+      const r = await claimVerifyJob(h.orch, body);
+      expect(r.status).toBe(409);
+      expect(r.body).toMatchObject({ ok: false, code: 'claimNotOwned', jobId: j.jobId });
+      expect(r.body['token']).toBeUndefined();
+      expect(JSON.stringify(r.body)).not.toContain(token);
+      // No lease renewal, no event, no second grant.
+      expect(job(h, j.jobId)).toEqual(row);
+      expect(h.store.latestEventSeq()).toBe(seq);
+    }
+    // The refused caller holds no token, so it cannot heartbeat, post a result or release the job either.
+    expect(verifyHeartbeat(h.orch, j.jobId, '').status).toBe(401);
+    const again = await claim(h, 'v1');
+    expect(again).toMatchObject({ status: 200, body: { repeated: true, jobId: j.jobId, token } });
+    expect(events(h, 'verify.claimed')).toHaveLength(1);
+    expect(JSON.stringify(h.store.listEvents())).not.toContain(keyOf('v1'));
+  });
+
+  it('criterion 4: a claim granted without a key cannot be repeated; a malformed claimKey is a 400 that writes nothing', async () => {
+    const h = harness();
+    const j = await offered(h);
+    const seq0 = h.store.latestEventSeq();
+    for (const claimKey of [12, 'short', 'x'.repeat(257)]) {
+      expect(await claimVerifyJob(h.orch, { verifierId: 'v1', claimKey })).toMatchObject({ status: 400, body: { field: 'claimKey' } });
+    }
+    expect(h.store.latestEventSeq()).toBe(seq0);
+    const first = await claimVerifyJob(h.orch, { verifierId: 'v1' });
+    expect(first.status).toBe(200);
+    expect(job(h, j.jobId).verifier!.keyHash).toBeUndefined();
+    for (const body of [{ verifierId: 'v1' }, { verifierId: 'v1', claimKey: keyOf('v1') }]) {
+      const r = await claimVerifyJob(h.orch, body);
+      expect(r).toMatchObject({ status: 409, body: { code: 'claimNotOwned' } });
+      expect(JSON.stringify(r.body)).not.toContain(tokenOf(first));
+    }
   });
 });

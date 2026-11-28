@@ -25,9 +25,17 @@ function alive(pid) {
   }
 }
 
+/** The API credential for a route: ORCH_WORKER_TOKEN on a worker route, else ORCH_OPERATOR_TOKEN; none when unset. Mirrors src/agent/auth.ts clientAuthHeaders. */
+function authHeaders(route) {
+  const p = String(route).split('?')[0];
+  const worker = p === '/v1/claims' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
+  const token = (process.env[worker ? 'ORCH_WORKER_TOKEN' : 'ORCH_OPERATOR_TOKEN'] ?? '').trim();
+  return token ? { authorization: `Bearer ${token}` } : {};
+}
+
 async function probe(url) {
   try {
-    const res = await fetch(`${url}/v1/status?probe=1`, { signal: AbortSignal.timeout(1000) });
+    const res = await fetch(`${url}/v1/status?probe=1`, { headers: authHeaders('/v1/status'), signal: AbortSignal.timeout(1000) });
     if (!res.ok) return undefined;
     return await res.json();
   } catch {

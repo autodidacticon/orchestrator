@@ -2,6 +2,7 @@
  * Operator MCP server. See specs/operator-mcp. A stdio server a host session
  * runs; every tool forwards to the daemon's HTTP routes. Never opens the store.
  */
+import { clientAuthHeaders } from '../agent/auth.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
@@ -201,7 +202,7 @@ export class OperatorClient {
     }
     const repo = await this.repo(bound);
     const paths = runPaths(repo, this.ctx.env);
-    const state = await daemonState(paths.runDir);
+    const state = await daemonState(paths.runDir, this.ctx.env);
     if (state.healthy && state.url) {
       await this.ensureAttached(state.url, state.pid);
       return state.url;
@@ -226,7 +227,7 @@ export class OperatorClient {
     this.pids ??= await ancestorPids(process.pid);
     await fetch(`${url}/v1/attachments`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/attachments', this.ctx.env) },
       body: JSON.stringify({ id: this.attachmentId, pids: this.pids }),
       signal: AbortSignal.timeout(3000),
     }).catch(() => undefined);
@@ -238,7 +239,7 @@ export class OperatorClient {
       [...this.attachedToPid.keys()].map((base) =>
         fetch(`${base}/v1/attachments/${encodeURIComponent(this.attachmentId)}/end`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/attachments', this.ctx.env) },
           body: JSON.stringify({ reason }),
           signal: AbortSignal.timeout(500),
         }).catch(() => undefined /* best effort */),
@@ -250,7 +251,8 @@ export class OperatorClient {
     const base = await this.url(bound);
     const res = await fetch(`${base}${route}`, {
       method,
-      headers: { 'content-type': 'application/json', 'x-orch-attachment': this.attachmentId, ...headers },
+      // The class token from the environment; an agent call's own launch token in `headers` replaces it. See specs/operator-mcp "Credentials".
+      headers: { 'content-type': 'application/json', 'x-orch-attachment': this.attachmentId, ...clientAuthHeaders(route, this.ctx.env), ...headers },
       body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
       signal: AbortSignal.timeout(timeoutMs),
     });

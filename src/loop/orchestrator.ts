@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { secretEquals } from '../agent/auth.js';
 import { alwaysValid, type BriefValidator, noRemediation, type Remediator } from '../brief/validate.js';
 import { renewEveryMsOf } from '../brief/compose.js';
 import { scrubCarry } from '../brief/lost.js';
@@ -1192,7 +1193,8 @@ export class Orchestrator implements OrchestratorCore {
 
   private authenticate(launchId: string, token: string): Launch | undefined {
     const launch = this.store.getLaunch(launchId);
-    if (!launch || launch.token !== token) return undefined;
+    // Constant time: the answer must not tell how much of a guessed launch token was right. See specs/operator-control "API authentication".
+    if (!launch || !secretEquals(token, launch.token)) return undefined;
     if (launch.status !== 'live' && launch.status !== 'launching') return undefined;
     return launch;
   }

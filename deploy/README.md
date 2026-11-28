@@ -6,13 +6,45 @@ Everything for running the orchestrator in a cluster lives here. The specificati
 
 `deploy/base` and the kind overlay are a preview for one user on a kind cluster. They are not a layout for a shared cluster.
 
-The API reads two credentials. The launch token is read by the six routes a worker calls: `heartbeat`, `report`, `block`, `log`, `inbox` and `renew`. The verify job token, which a verify claim answers, is read by the three verify job routes under `/v1/verify/`: `heartbeat`, `result` and `release`. `POST /v1/verify/claims` reads no credential, so until the hardening milestone any pod that reaches the API, a worker's agent included, can claim a verify job and post its result. Every other route, the operator routes and the two probes included, answers any caller. A caller of port 8080 can therefore set `runnerCommand` and `checkCommand`. Under `verifier.mode: local` (the base) the check command runs as the daemon's user, beside the store URL file and the clone that pushes to origin; under `remote` (the kind overlay) it runs in a verifier pod, which mounts no Secret.
+The launch token is read by the six routes a worker's agent calls: `heartbeat`, `report`, `block`, `log`, `inbox` and `renew`. The verify job token, which a verify claim answers, is read from `X-Orch-Job-Token` by the three verify job routes under `/v1/verify/`: `heartbeat`, `result` and `release`. The reference manifests set neither `ORCH_OPERATOR_TOKEN` nor `ORCH_WORKER_TOKEN`, so the daemon runs in laptop mode: every operator and worker route, and the two probes, answers any caller. Until a deployment adds the tokens (see "API authentication"), any pod that reaches the API, a worker's agent included, can operate the run, claim a verify job and post its result, and a caller of port 8080 can set `runnerCommand` and `checkCommand`. Under `verifier.mode: local` (the base) the check command runs as the daemon's user, beside the store URL file and the clone that pushes to origin; under `remote` (the kind overlay) it runs in a verifier pod, which mounts no Secret.
 
 The Service is a ClusterIP behind a NetworkPolicy that admits only pods labelled `app.kubernetes.io/name: orchestrator-worker` or `orchestrator-verifier` (see "Network policies"). A label is not a credential: anyone who may create pods with such a label in namespace `orch` reaches the API, and so does every user who may run `kubectl port-forward` into it. The policy holds only where the cluster's network plugin enforces NetworkPolicy; elsewhere every pod in the cluster reaches the API. Do not expose the Service through an Ingress, a NodePort or a LoadBalancer. The kind overlay's git origin accepts pushes from any pod without authentication.
 
 The daemon answers 403 to any request that carries an `Origin` header, on every bind. It checks the `Host` header only on a loopback bind; this manifest binds `0.0.0.0`, so the probes and a port-forward are not affected. This keeps a browser page from calling the API and is not authentication.
 
-Authentication comes with the hardening milestone (#34).
+Authentication is off while neither token is supplied, and a deployment should supply both; "API authentication" below shows how.
+
+## API authentication
+
+The daemon reads two static tokens from its environment, supplied from Kubernetes Secrets (specs/operator-control "API authentication"):
+
+- `ORCH_OPERATOR_TOKEN` guards the operator routes: everything except the worker routes, the agent routes and the probes. `orchestrator-ctl`, the operator MCP server and the session hooks send it from their own environment.
+- `ORCH_WORKER_TOKEN` guards the worker routes: `POST /v1/claims`, `POST /v1/launches/:id/release`, `POST /v1/launches/:id/usage` and every route under `/v1/verify/`. `orchestrator-worker` and `orchestrator-verifier` send it on every call that carries no launch token. `GET /v1/status` takes either token, since a worker loop reads it.
+
+Both travel as `Authorization: Bearer <token>`. A missing or wrong token, or the other class's token, answers 401 before the request is read. The agent routes keep the per-launch token and `/healthz` and `/readyz` stay open, so the probes need no change. With neither variable set every route is open (laptop mode, the default for a loopback daemon); with only one set, the routes of the other class refuse every request and the daemon logs a warning at start. Tokens are compared in constant time. No agent and no check command inherits either variable: the daemon and the loops remove both from every child environment, so an agent does not inherit them and its own API calls carry only its launch token. A child running as the same user can still read its parent's environment, as "Store credentials" says of the store URL.
+
+To turn authentication on, create one Secret and read it into each Deployment's environment with `valueFrom.secretKeyRef` (a strategic merge patch in an overlay; the base manifests stay token-free):
+
+```sh
+kubectl -n orch create secret generic orchestrator-api-tokens \
+  --from-literal=operator="$(openssl rand -hex 32)" \
+  --from-literal=worker="$(openssl rand -hex 32)"
+```
+
+```yaml
+# daemon (Deployment orchestrator, container orchestrator): both tokens
+env:
+  - name: ORCH_OPERATOR_TOKEN
+    valueFrom: { secretKeyRef: { name: orchestrator-api-tokens, key: operator } }
+  - name: ORCH_WORKER_TOKEN
+    valueFrom: { secretKeyRef: { name: orchestrator-api-tokens, key: worker } }
+# workers (orchestrator-worker) and verifiers (orchestrator-verifier): the worker token only
+env:
+  - name: ORCH_WORKER_TOKEN
+    valueFrom: { secretKeyRef: { name: orchestrator-api-tokens, key: worker } }
+```
+
+An operator's client gets the operator token the same way, or from `kubectl -n orch get secret orchestrator-api-tokens -o jsonpath='{.data.operator}' | base64 -d` into `ORCH_OPERATOR_TOKEN` before `orchestrator-ctl` or the MCP server runs; a pull worker session on a laptop also needs `ORCH_WORKER_TOKEN` for its claims and releases. Never put a token in `orchestrator.yaml`: the ConfigMap is not a Secret. A repeated verify claim returns the job token only with the `claimKey` its first claim sent (specs/verifier-pool "Verify claim: repeated claim"), so a verifier id, which is a pod name, is not enough to take over a claim.
 
 ## Daemon image
 
@@ -41,7 +73,7 @@ The image runs as the unprivileged `node` user.
 
 ## Probes
 
-The daemon answers two probes on its API port. Like the operator routes they take no credential (see "Who this layout is for"). Neither one counts as activity for the idle exit.
+The daemon answers two probes on its API port. They take no credential, also when the API tokens are set (see "API authentication"). Neither one counts as activity for the idle exit.
 
 - `GET /healthz`: 200 `{ ok: true }` whenever the process is serving. Use it for liveness.
 - `GET /readyz`: 200 `{ ok: true }` when the store answers a query, the repository path is readable, and the integration branch resolves to a commit. Under a Postgres store it is also not ready while the store's flush lag has been above zero for longer than one flush retry, and once the session holding the run lock is lost. Otherwise it answers 503 `{ ok: false, reasons: [...] }`, with one entry per failed check. Use it for readiness.
@@ -221,7 +253,7 @@ The `orchestrator-verifier` Deployment (`deploy/base/verifier.yaml`) is the veri
 
 The daemon offers verify jobs only under `verifier.mode: remote` in `orchestrator.yaml`, which needs `runner.access: remote`: a daemon with `remote` and any other access refuses to start. Under `local`, the default and the base's setting, the daemon checks each submission in its own container and offers nothing, so a verifier pod only idles and asks again; the base therefore sets `replicas: 0`. The daemon offers one job at a time, so one replica is enough, and the kind overlay runs one. A project whose check needs a toolchain builds an image `FROM orchestrator:dev` that installs it and sets that image on this Deployment.
 
-The pods mount no Secret and no volume claim, and their environment holds no database variable, no `envFrom` and no variable read from a Secret: a verifier reaches the daemon's API and origin, never the store. The claim reads no credential until the hardening milestone (see "Who this layout is for").
+The pods mount no Secret and no volume claim, and their environment holds no database variable, no `envFrom` and no variable read from a Secret: a verifier reaches the daemon's API and origin, never the store. With authentication on, the container also needs `ORCH_WORKER_TOKEN` from a Secret (see "API authentication"); the base sets none.
 
 On SIGTERM (a deletion, a rollout or a scale-down) the loop kills the check, releases its job with reason `podTerminating`, and exits 0; the daemon offers the job again. SIGINT does the same. The signal aborts any call in flight, which is then sent again with about 6 seconds left at most (5000 ms, plus the 1000 ms floor a fetch started near that limit still gets), and no result post starts after it; a result post refused after the signal is also followed by that release (specs/verifier-pool "Verifier termination: refused result post" and "Verifier termination: bounded calls"). The Deployment keeps Kubernetes' default grace of 30 seconds, which covers this, and has no preStop hook: the container's command is the loop itself.
 
@@ -271,7 +303,7 @@ Allowances a deployment adds as policies of its own, in namespace `orch`:
 - **An origin inside a private network, or on another port** (a self-hosted git server at `10.1.2.3`, `git://` on 9418): one more egress policy selecting `app.kubernetes.io/name: orchestrator-worker`, with an `ipBlock` or `podSelector` for the origin and its port. The kind overlay's `networkpolicy.yaml` does this for git-origin (`podSelector` `app.kubernetes.io/name: git-origin`, TCP 9418).
 - **A model API behind a proxy or a private endpoint** (an HTTP proxy, a VPC endpoint): one more egress policy for its address and port, the same way.
 - **The project's own commands** that a worker's agent runs (a package registry, a test database): they reach public addresses on 443 only; anything else needs a policy.
-- **Another client of the API** (`orchestrator-ctl` in a pod, an ingress controller once authentication exists): one more ingress policy selecting `app.kubernetes.io/name: orchestrator` with that client's pods. The kind overlay's `networkpolicy.yaml` does this for the smoke script's one-shot worker pods (`app.kubernetes.io/name: orchestrator-smoke-worker`).
+- **Another client of the API** (`orchestrator-ctl` in a pod, an ingress controller, which also needs a token once authentication is on): one more ingress policy selecting `app.kubernetes.io/name: orchestrator` with that client's pods. The kind overlay's `networkpolicy.yaml` does this for the smoke script's one-shot worker pods (`app.kubernetes.io/name: orchestrator-smoke-worker`).
 - **A node-local DNS cache** (NodeLocal DNSCache answers on a link-local address such as `169.254.20.10`): the DNS rule names the `kube-dns` pods, so a cluster that serves DNS this way adds an egress policy for that address on UDP and TCP 53.
 - **The verifiers' egress** is not restricted, because a check command may need a toolchain registry. A deployment that restricts it allows DNS, the daemon on 8080 and origin, as for the workers, plus what its check needs.
 

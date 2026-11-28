@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import type { ApiTokens } from '../../src/agent/auth.js';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -81,7 +82,7 @@ export function harnessStore(file: string, journal?: { sink?: JournalSink; optio
   return new JournaledStore(image, sink, journal?.options);
 }
 
-export async function makeSlice(opts: { graph: string; config?: ConfigInput; verifier?: VerifierBackend; realVerifier?: boolean; fileGraph?: boolean; dir?: string; repo?: string; unobserved?: boolean; kind?: 'codex'; journal?: { sink?: JournalSink; options?: JournalOptions }; clock?: () => number }): Promise<SliceHarness> {
+export async function makeSlice(opts: { graph: string; config?: ConfigInput; verifier?: VerifierBackend; realVerifier?: boolean; fileGraph?: boolean; dir?: string; repo?: string; unobserved?: boolean; kind?: 'codex'; journal?: { sink?: JournalSink; options?: JournalOptions }; clock?: () => number; tokens?: ApiTokens }): Promise<SliceHarness> {
   const dir = opts.dir ?? mkdtempSync(path.join(tmpdir(), 'orch-slice-'));
   const repo = opts.repo ?? makeRepo(dir);
   const dataDir = path.join(dir, 'run');
@@ -142,7 +143,7 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
   const port = config.apiPort || (await freePort());
   const boot = async () => {
     orch = new Orchestrator({ store, config, graphSource: source, runner, workspace, verifier, ...(opts.clock ? { clock: opts.clock } : {}) });
-    server = new ApiServer(orch);
+    server = new ApiServer(orch, { tokens: opts.tokens });
     registerOperatorRoutes(server, orch);
     await server.listen(port);
     await orch.loadGraph();

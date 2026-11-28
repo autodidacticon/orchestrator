@@ -1,6 +1,6 @@
 /**
  * The verify-job routes over HTTP on a remote run with a bare origin: claim, heartbeat, release, result, the job token
- * read from `Authorization: Bearer`, and the token kept out of status and events. The job is offered by hand, before
+ * read from `X-Orch-Job-Token`, and the token kept out of status and events. The job is offered by hand, before
  * any tick, since the passthrough verifier would publish a queued job. See specs/verifier-pool.
  */
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -35,8 +35,11 @@ const remoteRun = (bare: string) => ({
 });
 const GRAPH = single('hang', ', description: d, acceptanceCriteria: [a]');
 
+/** A POST; a verify route under `/v1/verify/<jobId>/` gets the token as its job token, any other route as its bearer. */
 async function http(h: SliceHarness, route: string, body: Record<string, unknown>, token?: string) {
-  const res = await fetch(`${h.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
+  const header = /^\/v1\/verify\/[^/]+\/(heartbeat|result|release)$/.test(route) ? 'x-orch-job-token' : 'authorization';
+  const value = header === 'authorization' ? `Bearer ${token}` : String(token);
+  const res = await fetch(`${h.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { [header]: value } : {}) }, body: JSON.stringify(body) });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 

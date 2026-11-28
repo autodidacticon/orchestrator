@@ -95,6 +95,34 @@ describe('run directory and daemon lifecycle', () => {
     expect(pidAlive(first.pid)).toBe(false);
   });
 
+  // See specs/operator-control "API authentication: clients" (GH-34).
+  it('criterion 3: a daemon with API tokens is started, probed and stopped with them; a client without them gets DaemonUnauthorizedError and no second daemon', async () => {
+    home = fresh();
+    const tokens = { ORCH_OPERATOR_TOKEN: 'op-token-0123456789', ORCH_WORKER_TOKEN: 'wk-token-0123456789' };
+    env = { ...process.env, ORCH_HOME: home, ...tokens };
+    const bare = { ...env, ORCH_OPERATOR_TOKEN: '', ORCH_WORKER_TOKEN: '' };
+    const wrong = { ...env, ORCH_OPERATOR_TOKEN: 'nope-0123456789' };
+    const repo = realpathSync(makeRepo(fresh()));
+    configFor(repo);
+    const paths = runPaths(repo, env);
+    const first = await startDaemon({ repo, env });
+    expect(first.started).toBe(true);
+    expect(await daemonState(paths.runDir, env)).toMatchObject({ alive: true, healthy: true });
+    for (const other of [bare, wrong]) {
+      expect(await daemonState(paths.runDir, other)).toMatchObject({ alive: true, healthy: false, unauthorized: true });
+      await expect(startDaemon({ repo, env: other })).rejects.toThrow(/answered 401.*ORCH_OPERATOR_TOKEN/);
+      await expect(reviveDaemon({ repo, env: other })).rejects.toThrow(/answered 401.*ORCH_OPERATOR_TOKEN/);
+      await expect(health(first.url, 1500, other)).rejects.toThrow(/answered 401/);
+    }
+    // No second daemon was started: the pid file still names the first.
+    expect(readFileSync(paths.daemonPid, 'utf8').trim()).toBe(String(first.pid));
+    const again = await startDaemon({ repo, env });
+    expect(again).toMatchObject({ started: false, pid: first.pid });
+    const stopped = await stopDaemon({ repo, env });
+    expect(stopped.stopped).toBe(true);
+    expect(readDaemonJson(paths.runDir)?.exit?.reason).toBe('stop');
+  });
+
   // See specs/operator-control "Shutdown" (caller recorded) and "Exit record".
   it('a shutdown through the route records its caller in the event log and the exit record, and the revival refusal names it', async () => {
     home = fresh();
