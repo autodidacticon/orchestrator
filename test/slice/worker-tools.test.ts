@@ -53,7 +53,7 @@ describe('worker tools on the operator MCP server', () => {
     await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, entry], env, stderr: 'pipe' }));
     const tools = await client.listTools();
     expect(tools.tools.map((t) => t.name).sort()).toEqual([...TOOL_NAMES].sort());
-    expect(tools.tools).toHaveLength(31);
+    expect(tools.tools).toHaveLength(34);
     // GH-188: the claim description says brief: false leaves out only the parsed brief, and a remote answer keeps briefMarkdown. See specs/operator-mcp "Worker tools: brief false on a remote claim".
     const claimDesc = String(tools.tools.find((t) => t.name === 'claim')!.description);
     expect(claimDesc).toContain('brief: false leaves out only the parsed brief');

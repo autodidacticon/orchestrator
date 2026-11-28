@@ -1,9 +1,8 @@
 #!/usr/bin/env node
-// SessionEnd hook: tell every alive daemon this session's process ancestry so
+// SessionEnd hook: tell every alive daemon this session's thread identity so
 // the attachments of its operator server end and their claimed launches are
 // handed back with keep. Best effort, within the SessionEnd budget; no package
 // code. See specs/host-integration "Session end hook".
-import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -27,25 +26,6 @@ function alive(pid) {
   }
 }
 
-/** The hook's own pid and its ancestors, up to six levels, within 300 ms. */
-function ancestry() {
-  const chain = [process.pid];
-  const deadline = Date.now() + 300;
-  let current = process.ppid;
-  for (let i = 0; i < 6 && current > 1 && Date.now() < deadline; i++) {
-    if (chain.includes(current)) break;
-    chain.push(current);
-    try {
-      const out = execFileSync('ps', ['-o', 'ppid=', '-p', String(current)], { timeout: Math.max(10, deadline - Date.now()), encoding: 'utf8' });
-      current = Number(out.trim());
-      if (!Number.isInteger(current) || current <= 0) break;
-    } catch {
-      break;
-    }
-  }
-  return chain;
-}
-
 async function readStdin() {
   const chunks = [];
   for await (const c of process.stdin) chunks.push(c);
@@ -58,6 +38,9 @@ async function readStdin() {
 
 async function main() {
   const stdin = process.stdin.isTTY ? {} : await Promise.race([readStdin(), new Promise((r) => setTimeout(() => r({}), 200))]);
+  // Missing identity must never fall back to ancestry: siblings share the desktop process.
+  if (typeof stdin.session_id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(stdin.session_id)) return;
+  const session = { host: 'codex', id: stdin.session_id };
   const reason = typeof stdin.reason === 'string' ? stdin.reason : 'sessionEnded';
   let dirs = [];
   try {
@@ -78,13 +61,12 @@ async function main() {
     if (info && info.url && Number.isInteger(pid) && pid > 0 && info.pid === pid && alive(pid)) targets.push(info.url);
   }
   if (!targets.length) return;
-  const pids = ancestry();
   await Promise.allSettled(
     targets.map((url) =>
       fetch(`${url}/v1/attachments/ended`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ pids, reason }),
+        body: JSON.stringify({ session, reason }),
         signal: AbortSignal.timeout(400),
       }),
     ),

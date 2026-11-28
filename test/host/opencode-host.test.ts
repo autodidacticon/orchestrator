@@ -54,6 +54,8 @@ const EDITION_BLOCKS: Record<string, Record<string, string>> = {
     '`runner:<kind>` (`claude-code`, `codex`, or `opencode`)': '65ad61fb7c4633d1',
   },
   run: {
+    "- Call `status` first. When it reports no running daemon, call `start` with `mod": "d63adf4c99096afd",
+    "The daemon does the work. You are its operator: you keep it running, relay quest": "ee143ad3cf2ebcb3",
     'OpenCode runs the operator tools without asking unless the `permission` block': '8be101265e0b3cbb',
     "`spawn` is the OpenCode host's default. In pull mode the work loop (`orchestrator-work --runner opencode`": '24ddb5d0b33a95db',
     'When the run holds `opencode` launches, also offer the work loop the `modeNote` names': '5ef6baa4c8cdd998',
@@ -67,6 +69,34 @@ const EDITION_BLOCKS: Record<string, Record<string, string>> = {
     'for an `opencode` launch, whose `permission: derived` rejects': '3d450fb87ad5a46a',
   },
   review: { "when this session's `permission` rejects the command": 'ae86c3f9912bcb88' },
+};
+
+// Codex-only native workflow blocks may be added without shifting shared paragraphs.
+const CODEX_EDITION_HASHES: Record<string, string[]> = {
+  "import": [
+    "0c4116d09bb92dfd",
+    "14e8bcf7a84fccfa",
+    "f4c35887de9b43f5"
+  ],
+  "review": [
+    "ba354e24b7e4f365"
+  ],
+  "run": [
+    "0783537d09ca32a4",
+    "273e92a086acd972",
+    "44bee05e1dee4e45",
+    "4f8e5347702fccb1",
+    "544806045bd228cc",
+    "57e267c3a0c01024",
+    "6153bf9ca14f3600",
+    "636160aa5b7c5c70",
+    "64d7748696f87f21",
+    "6e45d63a5dcf3179",
+    "716ad7ab0a0b74a5",
+    "bc729d2a99361204",
+    "bff118bb975ab62d",
+    "ebdd988fd8c4227b"
+  ]
 };
 
 const blockHash = (block: string) => createHash('sha256').update(block).digest('hex').slice(0, 16);
@@ -244,8 +274,8 @@ describe('opencode host', () => {
       const opencode = readFileSync(path.join(host, 'skills', name, 'SKILL.md'), 'utf8');
       const a = blocks(codex);
       const b = blocks(opencode);
-      expect(b.length, name).toBe(a.length);
-      const differ = b.filter((block, i) => block !== a[i]);
+      const differ = b.filter((block) => !a.includes(block));
+      expect(a.filter((block) => !b.includes(block)).map(blockHash).sort(), `${name}: Codex-specific blocks changed`).toEqual(CODEX_EDITION_HASHES[name]);
       const pinned = EDITION_BLOCKS[name]!;
       const anchors = Object.keys(pinned);
       // Every differing block holds exactly one anchor and has that anchor's pinned hash, and every anchor names a differing block.

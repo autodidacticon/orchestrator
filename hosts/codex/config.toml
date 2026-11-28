@@ -29,8 +29,8 @@ type = "command"
 command = "node \"<hosts/codex>/hooks/session-start.mjs\""
 timeout = 10
 
-# SessionEnd posts the hook's process ancestry to every alive daemon, which ends the operator
-# server's attachment and releases its claimed launches with keep. Codex's reason is "other".
+# SessionEnd posts stdin session_id to every alive daemon, ending only this Codex thread's
+# identified attachment and releasing its claims with keep. Missing identity does nothing.
 [[hooks.SessionEnd]]
 
 [[hooks.SessionEnd.hooks]]

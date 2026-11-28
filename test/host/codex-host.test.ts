@@ -272,10 +272,22 @@ describe('codex host', () => {
     for (const word of ['features.hooks', '--dangerously-bypass-hook-trust', '"other"', '.agents/skills', 'skills.config']) expect(readme, word).toContain(word);
   });
 
-  it('the hook scripts are the Claude Code plugin\'s, byte for byte', () => {
-    for (const name of ['session-start.mjs', 'session-end.mjs']) {
+  it('the start hook is shared; Codex end uses thread identity instead of process ancestry', () => {
+    for (const name of ['session-start.mjs']) {
       expect(readFileSync(path.join(host, 'hooks', name)).equals(readFileSync(path.join(root, 'hosts/claude-code/hooks', name))), name).toBe(true);
     }
+  });
+
+  it('missing session identity leaves even a matching legacy attachment live', async () => {
+    const h = await makeSlice({ graph: 'nodes: []' });
+    const home = mkdtempSync(path.join(tmpdir(), 'orch-hook-home-'));
+    try {
+      liveRun(home, h.repo, h.orch.apiBaseUrl);
+      h.orch.attach({ id: 'legacy', pids: [process.pid] });
+      await sessionEnd(home, { reason: 'other' });
+      expect(h.orch.isLiveAttachment('legacy')).toBe(true);
+      expect(h.store.listEvents({ kind: 'operator.attachmentEnd' })).toHaveLength(0);
+    } finally { rmSync(home, { recursive: true, force: true }); await h.cleanup(); }
   });
 
   it('the session end script exits 0 within one second when no daemon is alive', async () => {
@@ -295,7 +307,7 @@ describe('codex host', () => {
     }
   });
 
-  it('the session end script, given Codex\'s hook input, ends the attachment whose chain holds its ancestor and releases its launch with keep', async () => {
+  it('the session end script, given Codex\'s hook input, ends only the attachment with its thread identity and releases its launch with keep', async () => {
     const h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }', config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
     const home = mkdtempSync(path.join(tmpdir(), 'orch-hook-home-'));
     // Stands in for the operator server; the test process stands in for the codex process, the parent of both the server and the hook.
@@ -304,7 +316,7 @@ describe('codex host', () => {
       await h.orch.tick();
       liveRun(home, h.repo, h.orch.apiBaseUrl);
       const post = (route: string, body: Record<string, unknown>) => fetch(`${h.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json() as Promise<Record<string, unknown>>);
-      await post('/v1/attachments', { id: 'codex', pids: [server.pid!, process.pid] });
+      await post('/v1/attachments', { id: 'codex', pids: [server.pid!, process.pid], session: { host: 'codex', id: 's1' } });
       const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1', attachment: 'codex' });
       expect(claim['launchId']).toBeDefined();
       // Codex's session-end.command.input: its reason is always "other".
@@ -325,7 +337,7 @@ describe('codex host', () => {
   });
 
   // Codex itself runs the template's SessionEnd hook: its stdin and its ancestry (codex is the hook's parent) reach the daemon.
-  it.skipIf(!CODEX_HOST)('codex runs the template\'s SessionEnd hook, whose ancestry and reason end the attachment (ORCH_E2E_CODEX_HOST=1)', async () => {
+  it.skipIf(!CODEX_HOST)('codex runs the template\'s SessionEnd hook, which forwards identity and spares unrelated attachments (ORCH_E2E_CODEX_HOST=1)', async () => {
     const h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }', config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
     const home = mkdtempSync(path.join(tmpdir(), 'orch-hook-home-'));
     const codexHome = mkdtempSync(path.join(tmpdir(), 'orch-codex-home-'));
@@ -335,11 +347,13 @@ describe('codex host', () => {
       liveRun(home, h.repo, h.orch.apiBaseUrl);
       // The hooks only: the operator server is not needed to watch the hook.
       writeFileSync(path.join(codexHome, 'config.toml'), template.slice(template.indexOf('\n[features]\n')).replaceAll('<hosts/codex>', host));
-      await fetch(`${h.orch.apiBaseUrl}/v1/attachments`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'codex', pids: [server.pid!, process.pid] }) });
+      await fetch(`${h.orch.apiBaseUrl}/v1/attachments`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: 'codex', pids: [server.pid!, process.pid], session: { host: 'codex', id: 's1' } }) });
       await execFileP('codex', ['--dangerously-bypass-hook-trust', 'debug', 'prompt-input', 'hi'], { cwd: h.repo, env: { ...process.env, CODEX_HOME: codexHome, ORCH_HOME: home }, timeout: 60_000 });
-      expect(h.orch.isLiveAttachment('codex')).toBe(false);
+      expect(h.orch.isLiveAttachment('codex')).toBe(true);
+      const events = h.store.listEvents({ kind: 'operator.attachmentEnd' });
+      expect(events.at(-1)?.payload).toMatchObject({ session: { host: 'codex', id: expect.any(String) }, reason: 'other' });
       await h.orch.tick();
-      expect(h.store.listEvents({ kind: 'attachment.ended' }).map((e) => e.payload)).toEqual([expect.objectContaining({ id: 'codex', reason: 'other' })]);
+      expect(h.store.listEvents({ kind: 'attachment.ended' })).toHaveLength(0);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
       console.warn('codex CLI not installed; SessionEnd hook check through codex skipped');
@@ -393,9 +407,9 @@ describe('codex host', () => {
   });
 
   // See specs/host-integration "Codex host" and "Skills report the toolchain".
-  it('the skill edition is Codex-specific: no plugin root, no workflow or subagents, no Claude model names, AGENTS.md first', () => {
+  it('the skill edition is Codex-specific: no plugin root, no Claude workflow, native work, no Claude model names, AGENTS.md first', () => {
     const skills = readdirSync(path.join(host, 'skills')).sort();
-    expect(skills).toEqual(['import', 'review', 'run']);
+    expect(skills).toEqual(['import', 'review', 'run', 'work']);
     const files: string[] = [];
     const walk = (dir: string) => {
       for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -415,8 +429,8 @@ describe('codex host', () => {
       const text = readFileSync(path.join(host, 'skills', name, 'SKILL.md'), 'utf8');
       expect(text, name).toMatch(new RegExp(`^---\\nname: orchestrator-${name}\\ndescription: .+\\n---\\n`));
       expect(text, name).not.toContain('${CLAUDE_PLUGIN_ROOT}');
-      expect(text, name).not.toMatch(/Workflow|subagents? (work|run)|work\.js|claimModel|session subagents/);
-      expect(text, name).not.toMatch(/^#+ .*(Workflow|subagent)/im);
+      expect(text, name).not.toMatch(/Workflow|work\.js|claimModel/);
+      expect(text, name).not.toMatch(/^#+ .*Workflow/im);
       expect(text, name).not.toMatch(/claude-(opus|sonnet|haiku)-/);
       expect(text, name).not.toMatch(/\bwith Bash\b/);
       expect(text, name).toContain('mcp__orchestrator_operator__');
@@ -452,7 +466,8 @@ describe('codex host', () => {
     const run = readFileSync(path.join(host, 'skills/run/SKILL.md'), 'utf8');
     const flat = run.replace(/\s+/g, ' ');
     expect(flat).not.toMatch(/(has|have) no subagents/);
-    expect(flat).toContain('A Codex session can start subagents (hosts/codex/README.md, "Workers in a Codex session"), but no orchestrator work loop uses them yet');
+    expect(flat).toContain('visible native workers through the `orchestrator-work` skill');
+    expect(flat).toContain('fresh child');
     const blocks = run.split(/\n\s*\n/).map((b) => b.replace(/\s+/g, ' ').trim());
     const keep = blocks.filter((b) => b.includes('runner.codex.ephemeral: false'));
     expect(keep).toHaveLength(1);
@@ -519,3 +534,19 @@ function expectProfileBlocks(run: string, imp: string): void {
   const held = cutBlock(imp, '**Held tasks.**');
   for (const word of ['status.profiles', 'held', 'missing', 'configure', 'model of this session']) expect(held, word).toContain(word);
 }
+
+describe('Codex native work skill contract', () => {
+  it('coordinates fresh claimed profiles with explicit permissions, durable binding and human intervention', () => {
+    const work = readFileSync(path.join(host, 'skills/work/SKILL.md'), 'utf8');
+    const flat = work.replace(/^> ?/gm, '').replace(/\s+/g, ' ');
+    for (const field of ['attach_session', 'CODEX_THREAD_ID', 'nativeWorkers: 1', 'runner: "codex"', 'access: "local"', 'native: true', 'fork_turns: "none"', 'model: claim.model', 'reasoning_effort: claim.effort', 'launch_bind_child', 'launch_usage', 'keep: true', 'workByKind.codex.verdict', 'launch_report', 'launch_block', 'launch_inbox', 'seq 1', 'seq 2', 'daemon commits', 'openQuestions', 'awaitingReview', 'orchestrator-review']) expect(flat, field).toContain(field);
+    expect(flat).toContain('exactly one fresh native child');
+    expect(flat).toContain('must never call `claim`');
+    expect(flat).toContain('currently free native collaboration slots');
+    expect(flat).toContain('create then remove a uniquely named empty probe file');
+    expect(flat).toContain('Do not widen permissions');
+    expect(flat).toContain('A final message is not a submission');
+    expect(flat).toContain('Do not promise unattended operation');
+    expect(flat).not.toContain('danger-full-access');
+  });
+});

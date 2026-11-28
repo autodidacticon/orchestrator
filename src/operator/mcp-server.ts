@@ -7,6 +7,8 @@ import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { readCodexUsage, threadIdSchema } from './codex-usage.js';
+import type { CodexSession } from '../state/store.js';
 import { ancestorPids } from '../runs/ancestry.js';
 import { daemonState, listRuns, remoteDaemonUrl, reviveDaemon, startDaemon, stopDaemon } from '../runs/lifecycle.js';
 import { CODEX_SANDBOXES, COMMIT_POLICIES, EFFORT_LEVELS_ALL, EFFORT_LEVELS_BY_KIND, isRunnerKind, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS, type RunnerKind } from '../runner/selection.js';
@@ -28,11 +30,11 @@ export const TOOL_NAMES = [
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
   'outbox', 'ack', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal',
   'claim', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
-  'configure',
+  'configure', 'attach_session', 'launch_bind_child', 'launch_usage',
 ] as const;
 
 /** The worker tools: a `repo` they are passed binds that call only and never moves the session repository. See specs/operator-mcp "Operator MCP server". */
-export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['claim', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
+export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['launch_bind_child', 'launch_usage', 'claim', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
 
 export function clampWait(ms: number | undefined): number {
   if (ms === undefined || !Number.isFinite(ms)) return WAIT_DEFAULT_MS;
@@ -107,11 +109,12 @@ export function modeNoteFor(kind: RunnerKind, r: { mode?: string; started?: bool
   if (kind === 'claude-code') return undefined;
   // Named with --runner for every kind, codex too, though codex is the loop's default.
   const workLoop = `orchestrator-work --runner ${kind}`;
+  const nativeNote = kind === 'codex' ? ' Interactive Codex chats can instead use the native orchestrator-work skill after attach_session.' : '';
   if (r.mode === 'pull') {
-    return `runner kind ${kind} in pull mode: ${kind} launches park until a ${kind} worker claims them (pull-mode workers for ${kind} come from \`${workLoop}\`), and this session's workers claim only claude-code launches; call start with mode spawn or mixed to have the daemon run them`;
+    return `runner kind ${kind} in pull mode: ${kind} launches park until a ${kind} worker claims them (pull-mode workers for ${kind} come from \`${workLoop}\`), use the matching host workflow or shell worker; call start with mode spawn or mixed to have the daemon run them${nativeNote}`;
   }
   if (!modeGiven && r.started && r.mode === 'spawn') {
-    return `runner kind ${kind}: the run is in spawn (the plugin's default for a ${kind} run, unless orchestrator.yaml or the run chose a mode), because pull-mode workers are this session's Claude subagents; the daemon runs the ${kind} agents, and pull-mode workers for ${kind} come from \`${workLoop}\``;
+    return `runner kind ${kind}: the run is in spawn (the plugin's default for a ${kind} run, unless orchestrator.yaml or the run chose a mode), the daemon runs the ${kind} agents, and pull-mode workers for ${kind} come from \`${workLoop}\`${nativeNote}`;
   }
   return undefined;
 }
@@ -137,12 +140,18 @@ export interface RepoClient {
   call(method: 'GET' | 'POST' | 'PUT', route: string, body?: Record<string, unknown>, timeoutMs?: number, headers?: Record<string, string>): Promise<Reply>;
   wait(opts: { afterSeq?: number; timeoutMs?: number; until?: Until }): Promise<Reply>;
   register(): Promise<void>;
+  attachSession(threadId: string): Promise<Reply>;
+  renewNative(claim: Record<string, unknown>): Promise<void>;
 }
 
 export class OperatorClient {
   /** This session's attachment: registered with the daemon on first contact, carried on claims, ended on close. See specs/operator-mcp "Operator MCP server". */
   readonly attachmentId = randomUUID();
   private pids: number[] | undefined;
+  private session: CodexSession | undefined;
+  private readonly nativeDaemons = new Set<string>();
+  private readonly renewals = new Map<string, { stopped: boolean; timer?: ReturnType<typeof setTimeout> }>();
+  private detached = false;
   /** The daemons this attachment is registered with, by URL, each with the pid it was registered under; a session that passes several repos holds one per daemon. */
   private readonly attachedToPid = new Map<string, number | undefined>();
 
@@ -178,6 +187,15 @@ export class OperatorClient {
       call: (...a) => this.call(bound, ...a),
       wait: (opts) => this.wait(bound, opts),
       register: async () => this.register(await this.url(bound)),
+      attachSession: async (threadId) => {
+        if (remoteDaemonUrl(this.ctx.env)) return { status: 409, body: { error: 'native workers require a local daemon' } };
+        if (this.session && this.session.id !== threadId) return { status: 409, body: { error: 'this operator server is already bound to another Codex thread; start a server for this thread' } };
+        this.session = { host: 'codex', id: threadId };
+        const base = await this.url(bound);
+        await this.register(base);
+        return { status: 200, body: { attachment: this.attachmentId, session: this.session, nativeWorkers: 1 } };
+      },
+      renewNative: async (claim) => this.renewNative(await this.url(bound), claim),
     };
   }
 
@@ -224,16 +242,54 @@ export class OperatorClient {
 
   async register(url: string): Promise<void> {
     this.pids ??= await ancestorPids(process.pid);
-    await fetch(`${url}/v1/attachments`, {
+    const res = await fetch(`${url}/v1/attachments`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id: this.attachmentId, pids: this.pids }),
+      body: JSON.stringify({ id: this.attachmentId, pids: this.pids, ...(this.session ? { session: this.session } : {}) }),
       signal: AbortSignal.timeout(3000),
-    }).catch(() => undefined);
+    });
+    if (!res.ok) throw new Error(`attachment registration refused (${res.status}); ${await res.text()}`);
+    if (this.session) {
+      const body = await res.json() as { session?: CodexSession; nativeWorkers?: number };
+      if (body.nativeWorkers !== 1 || body.session?.host !== 'codex' || body.session.id !== this.session.id) {
+        this.nativeDaemons.delete(url);
+        throw new Error('daemon lacks thread-scoped native workers; upgrade the daemon, operator tools and Codex hook together before claiming');
+      }
+      this.nativeDaemons.add(url);
+    } else await res.body?.cancel();
+  }
+
+  /** Renewal never registers or revives a daemon and never counts as progress. */
+  private async renewNative(base: string, claim: Record<string, unknown>): Promise<void> {
+    if (this.detached || !this.session || !this.nativeDaemons.has(base)) throw new Error('call attach_session with this Codex thread ID before a native claim');
+    const lease = claim['lease'] as { renewEveryMs?: number } | undefined;
+    const interval = lease?.renewEveryMs;
+    if (typeof claim['launchId'] !== 'string' || typeof claim['token'] !== 'string' || typeof interval !== 'number' || !Number.isSafeInteger(interval) || interval < 1) throw new Error('native claim returned no lease or token');
+    const key = `${base}/${claim['launchId']}`;
+    if (this.renewals.has(key)) return;
+    const state: { stopped: boolean; timer?: ReturnType<typeof setTimeout> } = { stopped: false };
+    this.renewals.set(key, state);
+    const tick = async () => {
+      if (state.stopped) return;
+      try {
+        const r = await fetch(`${base}/v1/launches/${encodeURIComponent(String(claim['launchId']))}/renew`, {
+          method: 'POST', headers: { authorization: `Bearer ${claim['token']}`, 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(Math.min(3000, interval)),
+        });
+        // Terminal token/state responses are final. Transient failures retry, never reclaim.
+        if ([400, 401, 403, 404, 409, 410].includes(r.status)) { state.stopped = true; this.renewals.delete(key); }
+        await r.body?.cancel();
+      } catch { /* a later tick retries within the daemon's lease policy */ }
+      if (!state.stopped) { state.timer = setTimeout(() => void tick(), interval); state.timer.unref(); }
+    };
+    state.timer = setTimeout(() => void tick(), interval);
+    state.timer.unref();
   }
 
   /** Tell the daemon this session is gone; best effort, half a second at most. */
   async detach(reason = 'sessionEnded'): Promise<void> {
+    this.detached = true;
+    for (const state of this.renewals.values()) { state.stopped = true; clearTimeout(state.timer); }
+    this.renewals.clear();
     await Promise.all(
       [...this.attachedToPid.keys()].map((base) =>
         fetch(`${base}/v1/attachments/${encodeURIComponent(this.attachmentId)}/end`, {
@@ -256,7 +312,7 @@ export class OperatorClient {
     });
     const out = { status: res.status, body: (await res.json()) as Record<string, unknown> };
     // The operation stands; a session that survived its SessionEnd (for example /clear) registers again for the next call.
-    if (res.headers.get('x-orch-attachment') === 'unknown') await this.register(base);
+    if (res.headers.get('x-orch-attachment') === 'unknown') await this.register(base).catch(() => undefined); // Never hide an already-applied operation.
     return out;
   }
 
@@ -333,7 +389,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     'start',
     {
       description:
-        'Start the daemon for this repository (idempotent): the repository named by repo, else the one this session last passed, else the server\'s --repo, ORCH_REPO, or working directory. Returns url, pid, run directory, graph path, the runner mode in force, and the resolved configuration: config (every key as { value, source }: argument, file, pinned, detected, default, or unresolved; runnerKind and the claude, codex, and opencode leaves included), toolchain (what detection found in the repository root), needsConfig (keys no layer supplied; checkCommand there means submitted work is held until it is set), and applied / rejected for the configuration arguments. mode: spawn (the daemon runs headless agents), pull (workers claim launches; this session works them through the run skill), or mixed; applied to a daemon already running too. Without mode, a run started from this plugin defaults to pull, or to spawn when the runner kind is codex or opencode (runnerKind here, or already in force for the run), because pull-mode workers are this session\'s Claude subagents and never claim codex or opencode launches (pull-mode workers for those kinds come from orchestrator-work --runner <kind>); orchestrator.yaml runner.mode, or a mode the run chose before, wins, and a running daemon keeps its mode. modeNote in the result says when the spawn default applied, or warns that a codex or opencode run is in pull mode, naming the kind. budgets { maxLaunchMs } and health { stuckAfterMs, stuckFailAfterMs } set the limits in milliseconds (0 disables one). Configuration arguments become durable overrides for the run: passed to a daemon this call spawns, applied through the configuration route to one already running; integrationBranch is start-only and lands under rejected on a running daemon. A run started from this plugin holds every task whose model or effort comes from a built-in default until the value is set (configure, or the claude, codex, or opencode object): the profile hold, runner.confirmProfile, which a daemon this tool spawns turns on when neither orchestrator.yaml nor the run chose; orchestrator.yaml wins, and confirmProfile in the result says whether the hold is on. After an idle exit or a crash every other tool revives the daemon by itself.',
+        'Start the daemon for this repository (idempotent): the repository named by repo, else the one this session last passed, else the server\'s --repo, ORCH_REPO, or working directory. Returns url, pid, run directory, graph path, the runner mode in force, and the resolved configuration: config (every key as { value, source }: argument, file, pinned, detected, default, or unresolved; runnerKind and the claude, codex, and opencode leaves included), toolchain (what detection found in the repository root), needsConfig (keys no layer supplied; checkCommand there means submitted work is held until it is set), and applied / rejected for the configuration arguments. mode: spawn (the daemon runs headless agents), pull (workers claim launches; this session works them through the run skill), or mixed; applied to a daemon already running too. Without mode, a run started from this plugin defaults to pull, or to spawn when the runner kind is codex or opencode (runnerKind here, or already in force for the run), Codex native workers use the orchestrator-work skill with attach_session; shell workers use orchestrator-work --runner <kind>; orchestrator.yaml runner.mode, or a mode the run chose before, wins, and a running daemon keeps its mode. modeNote in the result says when the spawn default applied, or warns that a codex or opencode run is in pull mode, naming the kind. budgets { maxLaunchMs } and health { stuckAfterMs, stuckFailAfterMs } set the limits in milliseconds (0 disables one). Configuration arguments become durable overrides for the run: passed to a daemon this call spawns, applied through the configuration route to one already running; integrationBranch is start-only and lands under rejected on a running daemon. A run started from this plugin holds every task whose model or effort comes from a built-in default until the value is set (configure, or the claude, codex, or opencode object): the profile hold, runner.confirmProfile, which a daemon this tool spawns turns on when neither orchestrator.yaml nor the run chose; orchestrator.yaml wins, and confirmProfile in the result says whether the hold is on. After an idle exit or a crash every other tool revives the daemon by itself.',
       inputSchema: {
         mode: z.enum(['spawn', 'pull', 'mixed']).optional(),
         checkCommand: z.string().optional().describe('The command the verifier runs on every rebased submission, e.g. "npm test".'),
@@ -556,17 +612,40 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
       }),
   );
 
+  tool('attach_session', {
+    description: 'Bind this operator server to the current Codex thread before native work. Read CODEX_THREAD_ID in this chat, pass that exact ID (never a parent or child ID). Verifies thread-scoped cleanup support. Immutable for this server; no process-ancestry fallback.',
+    inputSchema: { threadId: threadIdSchema },
+  }, async ({ threadId }, c) => guarded(() => c.attachSession(threadId)));
+  tool('launch_bind_child', {
+    description: 'Coordinator: bind a fresh native Codex child to its claimed launch, once per launch and once per child. Call immediately after spawn. Same binding is idempotent; another worker or coordinator is refused. Never reuse a child for another launch.',
+    inputSchema: { launchId: z.string(), workerId: z.string(), childId: threadIdSchema },
+  }, async ({ launchId, ...body }, c) => guarded(() => c.call('POST', `/v1/launches/${encodeURIComponent(launchId)}/child`, body)));
+  tool('launch_usage', {
+    description: 'Coordinator: collect local Codex runtime usage for a bound, completed native child. Reads runtime records, verifies child/parent/model and single completed turn, deduplicates responses, posts usage once. Pending/unmetered returns a reason and never records fabricated zero counts. No model-supplied counts or transcript path.',
+    inputSchema: { launchId: z.string(), workerId: z.string() },
+  }, async ({ launchId, workerId }, c) => guarded(async () => {
+    const r = await c.call('GET', `/v1/launches/${encodeURIComponent(launchId)}/child?workerId=${encodeURIComponent(workerId)}`);
+    if (r.status !== 200) return r;
+    const native = r.body['native'] as { coordinator: string; child?: string };
+    if (!native.child) return { status: 409, body: { error: 'bind the child before collecting its usage' } };
+    const usage = await readCodexUsage(env, native.child, native.coordinator, String(r.body['model']));
+    if (usage.state !== 'ready') return { status: 200, body: { recorded: false, ...usage } };
+    const recorded = await c.call('POST', `/v1/launches/${encodeURIComponent(launchId)}/usage`, { workerId, usage: { tokens: usage.tokens } });
+    return { ...recorded, body: { ...recorded.body, state: 'ready', responses: usage.responses } };
+  }));
+
   // Pull runner: a session subagent claims a prepared launch and acts as its agent through token-scoped tools. See specs/operator-mcp "Worker tools".
   tool(
     'claim',
     {
       description: 'Claim the oldest parked launch (or a named task\'s) for a worker id. Returns launchId, taskId, token, worktree, briefPath, brief, baseSha, apiUrl, runner (the CLI the launch was prepared for), model, effort, the lease (leaseTtlMs, leaseExpiresAt, and lease { ttlMs, expiresAt, renewEveryMs }: the worker must call a launch tool at least every renewEveryMs, a third of the TTL, and run longer commands in the background), and pending when a question is open. brief: false leaves out only the parsed brief (every other field is kept): a local answer still carries briefPath, the brief file to read instead, and a remote answer, which has no briefPath, still carries briefMarkdown, the whole brief text. It is for a claimer that only passes the claim on. runner filters by the kinds this worker can run (one or a list); a named task of another kind is 409. Idempotent: the same worker id gets its launch back. 404 when nothing is claimable (for the runner filter) or the run is paused.',
-      inputSchema: { workerId: z.string(), taskId: z.string().optional(), access: z.enum(['local', 'remote']).optional(), runner: z.union([z.enum(RUNNER_KINDS), z.array(z.enum(RUNNER_KINDS))]).optional(), brief: z.boolean().optional() },
+      inputSchema: { workerId: z.string(), taskId: z.string().optional(), access: z.enum(['local', 'remote']).optional(), runner: z.union([z.enum(RUNNER_KINDS), z.array(z.enum(RUNNER_KINDS))]).optional(), brief: z.boolean().optional(), native: z.boolean().optional().describe('Coordinator-owned Codex claim. Call attach_session first; use local access and runner codex. Its MCP server renews the lease automatically; heartbeat still reports progress.') },
     },
     async (a, c) =>
       guarded(async () => {
         await c.register();
-        const r = await c.call('POST', '/v1/claims', { workerId: a.workerId, taskId: a.taskId, access: a.access, runner: a.runner, attachment: client.attachmentId });
+        const r = await c.call('POST', '/v1/claims', { workerId: a.workerId, taskId: a.taskId, access: a.access, runner: a.runner, native: a.native, attachment: client.attachmentId });
+        if (a.native && r.status === 200) await c.renewNative(r.body);
         // The daemon's route is unchanged; the tool drops the brief so a large one cannot push the answer over the tool-output limit. See specs/operator-mcp "Worker tools".
         if (a.brief === false && r.body && typeof r.body === 'object' && !Array.isArray(r.body)) {
           const { brief: _brief, ...rest } = r.body as Record<string, unknown>;
