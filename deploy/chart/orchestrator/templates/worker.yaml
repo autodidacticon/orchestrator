@@ -1,0 +1,102 @@
+# The remote worker pool: each pod runs orchestrator-worker, which claims remote launches over the daemon's API, works
+# each in its own clone (an emptyDir clone cache), and pushes the launch branch to origin. Needs runner.access remote.
+# See deploy/README.md "The workers".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orchestrator.workerName" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+    {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-worker") | nindent 4 }}
+spec:
+  replicas: {{ .Values.worker.replicas }}
+  selector:
+    matchLabels:
+      {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-worker") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-worker") | nindent 8 }}
+        app.kubernetes.io/part-of: orchestrator
+      {{- with .Values.worker.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # On SIGTERM the loop stops its agent, commits and pushes the work, and releases the launch with keep (reason
+      # podTerminating). No preStop hook: the container's command is orchestrator-worker itself.
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      containers:
+        - name: worker
+          image: {{ include "orchestrator.image" (dict "root" . "img" .Values.worker.image) }}
+          imagePullPolicy: {{ include "orchestrator.pullPolicy" (dict "root" . "img" .Values.worker.image) }}
+          command: ["orchestrator-worker"]
+          env:
+            # The worker id the daemon records for each claim: the pod's own name.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: ORCH_API
+              value: {{ include "orchestrator.apiUrl" . }}
+            - name: ORCH_WORKER_CACHE
+              value: /var/cache/orchestrator
+            {{- with include "orchestrator.workerTokenEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- with .Values.worker.agent }}
+            - name: ORCH_WORKER_AGENT
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.worker.command }}
+            - name: ORCH_WORKER_COMMAND
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.worker.runnerKinds }}
+            - name: ORCH_WORKER_RUNNER
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.runner.env }}
+            - name: ORCH_RUNNER_ENV
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with include "orchestrator.loopGitEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- with .Values.worker.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: clone-cache
+              mountPath: /var/cache/orchestrator
+            {{- if .Values.git.ssh.enabled }}
+            - name: git-worker-key
+              mountPath: {{ .Values.git.ssh.mountPath }}
+              readOnly: true
+            {{- end }}
+      {{- with .Values.worker.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.worker.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        # One clone per repository, kept for the pod's life; a new pod clones again.
+        - name: clone-cache
+          emptyDir: {}
+        {{- if .Values.git.ssh.enabled }}
+        - name: git-worker-key
+          secret:
+            secretName: {{ .Values.git.ssh.secrets.worker }}
+            defaultMode: 256 # 0400 in decimal
+        {{- end }}

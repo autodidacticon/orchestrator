@@ -1,0 +1,11 @@
+# Mounted into the clone as <repo>/orchestrator.yaml, which `orchestrator --repo` reads. The daemon pod carries a
+# checksum of it, so a change rolls the daemon (a subPath mount does not see ConfigMap updates).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "orchestrator.configName" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+data:
+  orchestrator.yaml: |
+    {{- include "orchestrator.config" . | nindent 4 }}

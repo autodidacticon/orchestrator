@@ -1,0 +1,9 @@
+# The least a deployment sets: the repository and the Secret holding the API tokens. Postgres is a CloudNativePG Cluster
+# the chart renders; one verifier pod checks every submission; workers stay at 0 until an agent is configured.
+#   helm lint deploy/chart/orchestrator -f deploy/chart/orchestrator/examples/minimal.yaml
+#   helm template orchestrator deploy/chart/orchestrator -n orch -f deploy/chart/orchestrator/examples/minimal.yaml
+# Placeholders only: no value here is a credential.
+origin:
+  url: https://git.example.com/set-owner/set-repo.git
+auth:
+  existingSecret: orchestrator-api-tokens

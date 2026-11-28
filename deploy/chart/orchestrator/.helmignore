@@ -1,0 +1,4 @@
+# The example values files are for `helm lint`/`helm template` and docs/kubernetes.md, not part of a packaged chart.
+examples/
+*.tgz
+.DS_Store

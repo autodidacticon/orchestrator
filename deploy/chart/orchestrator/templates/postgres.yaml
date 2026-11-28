@@ -1,0 +1,21 @@
+{{- if .Values.postgres.cnpg.create }}
+# The run's state: a CloudNativePG cluster (the operator must be installed first). CloudNativePG creates the Secret
+# <name>-app with the key uri, which the daemon mounts as a file (store.urlFile).
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ include "orchestrator.postgresName" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+spec:
+  instances: {{ .Values.postgres.cnpg.instances }}
+  bootstrap:
+    initdb:
+      database: {{ .Values.postgres.cnpg.database }}
+      owner: {{ .Values.postgres.cnpg.owner }}
+  storage:
+    size: {{ .Values.postgres.cnpg.storage.size }}
+    {{- with .Values.postgres.cnpg.storage.storageClass }}
+    storageClass: {{ . }}
+    {{- end }}
+{{- end }}

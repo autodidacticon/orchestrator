@@ -1,0 +1,168 @@
+# One daemon per run: Recreate, and the Postgres run lock refuses a second writer even if two ever overlap. No volume
+# claim: the clone and the run directory are on an emptyDir; the state is in Postgres and the integration branch on
+# origin, so a new pod starts from a fresh clone. See deploy/README.md "The daemon".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orchestrator.fullname" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+    {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 8 }}
+        app.kubernetes.io/part-of: orchestrator
+      annotations:
+        checksum/config: {{ include "orchestrator.config" . | sha256sum }}
+        {{- with .Values.daemon.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      initContainers:
+        # Clones origin.url into the pod's emptyDir: every pod starts from a fresh clone.
+        - name: clone
+          image: {{ include "orchestrator.image" (dict "root" . "img" .Values.daemon.image) }}
+          imagePullPolicy: {{ include "orchestrator.pullPolicy" (dict "root" . "img" .Values.daemon.image) }}
+          env:
+            - name: REPO_URL
+              value: {{ required "origin.url: the repository's URL" .Values.origin.url | quote }}
+            {{- if .Values.git.ssh.enabled }}
+            - name: GIT_SSH_COMMAND
+              value: {{ include "orchestrator.gitSshCommand" . }}
+            {{- end }}
+          command:
+            - sh
+            - -ec
+            - |
+              rm -rf /data/repo
+              git clone "$REPO_URL" /data/repo
+              # The mounted orchestrator.yaml is not part of the project.
+              grep -qxF /orchestrator.yaml /data/repo/.git/info/exclude 2>/dev/null || echo /orchestrator.yaml >> /data/repo/.git/info/exclude
+          resources:
+            {{- toYaml .Values.daemon.cloneResources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            {{- if .Values.git.ssh.enabled }}
+            - name: git-daemon-key
+              mountPath: {{ .Values.git.ssh.mountPath }}
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: orchestrator
+          image: {{ include "orchestrator.image" (dict "root" . "img" .Values.daemon.image) }}
+          imagePullPolicy: {{ include "orchestrator.pullPolicy" (dict "root" . "img" .Values.daemon.image) }}
+          command: ["orchestrator", "--repo", "/data/repo"]
+          env:
+            # The run directory on the emptyDir; the store is in Postgres. No DATABASE_URL and no PG* variable: the
+            # store URL is read from the mounted Secret file (store.urlFile).
+            - name: ORCH_HOME
+              value: /data/home
+            - name: ORCH_LOG_FORMAT
+              value: json
+            - name: GIT_AUTHOR_NAME
+              value: {{ .Values.git.name | quote }}
+            - name: GIT_AUTHOR_EMAIL
+              value: {{ .Values.git.email | quote }}
+            - name: GIT_COMMITTER_NAME
+              value: {{ .Values.git.name | quote }}
+            - name: GIT_COMMITTER_EMAIL
+              value: {{ .Values.git.email | quote }}
+            {{- if .Values.auth.enabled }}
+            # Both API tokens; the daemon removes them from every child's environment.
+            - name: ORCH_OPERATOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "orchestrator.authSecret" . }}
+                  key: {{ .Values.auth.operatorKey }}
+            {{- end }}
+            {{- with include "orchestrator.workerTokenEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- if .Values.git.ssh.enabled }}
+            # The daemon's git subprocesses take GIT_SSH_COMMAND through the git allowlist; agents and checks never get it.
+            - name: GIT_SSH_COMMAND
+              value: {{ include "orchestrator.gitSshCommand" . }}
+            {{- end }}
+            {{- with .Values.daemon.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: api
+              containerPort: {{ .Values.service.port }}
+          resources:
+            {{- toYaml .Values.daemon.resources | nindent 12 }}
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: api
+            {{- toYaml .Values.daemon.startupProbe | nindent 12 }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: api
+            {{- toYaml .Values.daemon.livenessProbe | nindent 12 }}
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: api
+            {{- toYaml .Values.daemon.readinessProbe | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: config
+              mountPath: /data/repo/orchestrator.yaml
+              subPath: orchestrator.yaml
+              readOnly: true
+            - name: store-url
+              mountPath: /var/run/secrets/orchestrator/postgres
+              readOnly: true
+            {{- if .Values.git.ssh.enabled }}
+            - name: git-daemon-key
+              mountPath: {{ .Values.git.ssh.mountPath }}
+              readOnly: true
+            {{- end }}
+      {{- with .Values.daemon.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.daemon.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.daemon.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        - name: data
+          emptyDir: {}
+        # Only the URI key, readable by the owner and the pod's fsGroup (the daemon's group).
+        - name: store-url
+          secret:
+            secretName: {{ include "orchestrator.postgresSecret" . }}
+            defaultMode: 288 # 0440 in decimal: a YAML 1.2 reader takes 0440 as 440
+            items:
+              - key: {{ include "orchestrator.postgresKey" . }}
+                path: uri
+        - name: config
+          configMap:
+            name: {{ include "orchestrator.configName" . }}
+        {{- if .Values.git.ssh.enabled }}
+        - name: git-daemon-key
+          secret:
+            secretName: {{ .Values.git.ssh.secrets.daemon }}
+            defaultMode: 256 # 0400 in decimal
+        {{- end }}

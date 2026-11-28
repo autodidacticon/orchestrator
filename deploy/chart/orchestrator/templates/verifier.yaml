@@ -1,0 +1,89 @@
+# The verifier pool: each pod runs orchestrator-verifier, which claims verify jobs over the daemon's API, rebases the
+# sealed commit onto the integration head in its own clone, runs the check command there, and posts the result.
+# The daemon offers jobs only under verifierMode remote. See deploy/README.md "The verifiers".
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "orchestrator.verifierName" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+    {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-verifier") | nindent 4 }}
+spec:
+  replicas: {{ .Values.verifier.replicas }}
+  selector:
+    matchLabels:
+      {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-verifier") | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-verifier") | nindent 8 }}
+        app.kubernetes.io/part-of: orchestrator
+      {{- with .Values.verifier.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      # On SIGTERM the loop kills the check, releases its job (reason podTerminating) and exits 0; the default 30 s grace
+      # covers it.
+      containers:
+        - name: verifier
+          image: {{ include "orchestrator.image" (dict "root" . "img" .Values.verifier.image) }}
+          imagePullPolicy: {{ include "orchestrator.pullPolicy" (dict "root" . "img" .Values.verifier.image) }}
+          command: ["orchestrator-verifier"]
+          env:
+            # The verifier id the daemon records for each claim: the pod's own name.
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: ORCH_API
+              value: {{ include "orchestrator.apiUrl" . }}
+            - name: ORCH_VERIFIER_CACHE
+              value: /var/cache/orchestrator
+            {{- with include "orchestrator.workerTokenEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- with .Values.verifier.env }}
+            - name: ORCH_VERIFIER_ENV
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with include "orchestrator.loopGitEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- with .Values.verifier.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          resources:
+            {{- toYaml .Values.verifier.resources | nindent 12 }}
+          volumeMounts:
+            - name: clone-cache
+              mountPath: /var/cache/orchestrator
+            {{- if .Values.git.ssh.enabled }}
+            - name: git-verifier-key
+              mountPath: {{ .Values.git.ssh.mountPath }}
+              readOnly: true
+            {{- end }}
+      {{- with .Values.verifier.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.verifier.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.verifier.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      volumes:
+        # One clone per repository, with each job's worktree under verify/; a new pod clones again.
+        - name: clone-cache
+          emptyDir: {}
+        {{- if .Values.git.ssh.enabled }}
+        - name: git-verifier-key
+          secret:
+            secretName: {{ .Values.git.ssh.secrets.verifier }}
+            defaultMode: 256 # 0400 in decimal
+        {{- end }}

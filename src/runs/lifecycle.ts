@@ -65,10 +65,19 @@ export function isLoopbackUrl(url: string): boolean {
   return host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
 }
 
-/** `ORCH_URL` when it names a non-loopback host: a daemon this machine did not spawn and must not spawn. */
+/** `ORCH_REMOTE` set to `1` or `true`: the client's `ORCH_URL` is remote even on a loopback host (a `kubectl port-forward`). */
+export function remoteForced(env: NodeJS.ProcessEnv = process.env): boolean {
+  const v = env['ORCH_REMOTE']?.trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
+/**
+ * `ORCH_URL` when it names a non-loopback host, or any host with `ORCH_REMOTE=1`: a daemon this machine did not spawn
+ * and must not spawn. See specs/operator-control "Container mode: remote daemon URL" and "Container mode: port-forwarded daemon".
+ */
 export function remoteDaemonUrl(env: NodeJS.ProcessEnv = process.env): string | undefined {
   const url = env['ORCH_URL']?.trim();
-  return url && !isLoopbackUrl(url) ? url.replace(/\/+$/, '') : undefined;
+  return url && (remoteForced(env) || !isLoopbackUrl(url)) ? url.replace(/\/+$/, '') : undefined;
 }
 
 function remoteUnreachable(url: string): Error {

@@ -1,0 +1,15 @@
+# ClusterIP only: the API is reached by the pools in the cluster and by operators through kubectl port-forward.
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "orchestrator.fullname" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 4 }}
+  ports:
+    - name: api
+      port: {{ .Values.service.port }}
+      targetPort: api

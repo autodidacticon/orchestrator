@@ -1,0 +1,19 @@
+# Chart values equivalent to deploy/overlays/github (kustomize), for the parity test in test/host/chart.test.ts:
+# the same origin, git-ssh identities, CloudNativePG cluster name, replicas and laptop-mode auth.
+origin:
+  url: git@github.com:set-owner/set-repo.git
+auth:
+  enabled: false
+image:
+  repository: orchestrator
+  tag: dev
+git:
+  ssh:
+    enabled: true
+postgres:
+  cnpg:
+    name: postgres
+worker:
+  replicas: 0
+verifier:
+  replicas: 0

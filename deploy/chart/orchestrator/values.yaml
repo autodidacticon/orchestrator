@@ -1,0 +1,179 @@
+# The orchestrator chart: one daemon (Recreate, no volume claim), the worker pool, the verifier pool, the run's state in
+# Postgres, a PodDisruptionBudget and two NetworkPolicies. docs/kubernetes.md is the runbook; deploy/README.md explains
+# each piece. The chart renders no Secret and takes no credential as a value: every credential is a Secret you create,
+# named here by its name and key.
+
+# Resource names: <fullname>, <fullname>-worker, <fullname>-verifier. The default fullname is the release name when it
+# contains "orchestrator", else "<release>-orchestrator".
+nameOverride: ""
+fullnameOverride: ""
+
+# One image serves the daemon, the workers and the verifiers (docker build -t <repository>:<tag> . at the repository
+# root). worker.image and verifier.image override it per pool, for an agent image or a check toolchain.
+image:
+  repository: orchestrator
+  # Empty: the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# The repository the run works on. url is required: the daemon's clone init container clones it (REPO_URL) and the
+# daemon's git.originUrl is set to it, so the two can never differ; the run id is a hash of it.
+origin:
+  url: ""
+  # git.workerOriginUrl: the URL workers and verifiers clone, when they reach origin at another URL than the daemon.
+  workerUrl: ""
+# The branch the daemon publishes to (integrationBranch). Empty: the daemon's default, main. The clone holds only the
+# repository's default branch, so another branch must be origin's default branch (deploy/README.md "A GitHub origin").
+integrationBranch: ""
+
+# API authentication (specs/operator-control "API authentication"). The daemon gets ORCH_OPERATOR_TOKEN and
+# ORCH_WORKER_TOKEN, the workers and verifiers ORCH_WORKER_TOKEN, all read from existingSecret. Rendering fails while
+# enabled and existingSecret is empty. enabled: false gives the open laptop mode: every route answers any caller that
+# reaches the Service; use it only for a one-user preview cluster.
+auth:
+  enabled: true
+  existingSecret: ""
+  operatorKey: operator
+  workerKey: worker
+
+# The run's state. With cnpg.create the chart renders a CloudNativePG Cluster (the operator must be installed first)
+# and mounts its application Secret <cnpg name>-app, key uri. Without it, existingSecret names a Secret whose key holds
+# the connection URI (postgresql://user:password@host:5432/db). Either way the URI is mounted as a file and read
+# through store.urlFile: it is never in an environment variable or in the ConfigMap.
+postgres:
+  cnpg:
+    create: true
+    # Empty: <fullname>-postgres.
+    name: ""
+    instances: 1
+    database: orchestrator
+    owner: orchestrator
+    storage:
+      size: 1Gi
+      # Empty: the cluster's default StorageClass.
+      storageClass: ""
+  existingSecret: ""
+  key: uri
+  # store.schema; empty: the default schema, orchestrator.
+  schema: ""
+  # store.runId; empty: a hash of origin.url. Pin it when two deployments of one repository share a database.
+  runId: ""
+  flushDeadlineMs: 120000
+
+# runner.access remote: every launch is claimed by a worker pod, which clones origin and pushes its launch branch.
+# verifier.mode remote: every check runs in a verifier pod. local keeps launches and checks in the daemon's container.
+runner:
+  access: remote
+  # runner.env: names (or NAME_* patterns) agents get from the environment, added to the built-in allowlist.
+  env: []
+verifierMode: remote
+
+# Git identity and environment (deploy/README.md "Git credentials").
+git:
+  # The daemon's commit identity (GIT_AUTHOR_* and GIT_COMMITTER_*).
+  name: orchestrator
+  email: orchestrator@orch.svc
+  # git.env (the daemon) and ORCH_GIT_ENV (the loops): names added to the git subprocesses' allowlist.
+  env: []
+  # One deploy key per identity, each a Secret of type kubernetes.io/ssh-auth with ssh-privatekey and known_hosts,
+  # mounted as files; git authenticates through GIT_SSH_COMMAND naming them. Origin, not the orchestrator, restricts
+  # what each key may push (deploy/README.md "Git credentials", "Check it").
+  ssh:
+    enabled: false
+    mountPath: /var/run/secrets/orchestrator/git
+    secrets:
+      daemon: orchestrator-git-daemon
+      worker: orchestrator-git-worker
+      verifier: orchestrator-git-verifier
+
+# More orchestrator.yaml keys (capacity, budgets, runner.claude.model, ...), merged over the keys the chart sets. Never
+# put a credential here: the ConfigMap is not a Secret. git.originUrl, git.workerOriginUrl, store.url, store.urlFile and
+# store.kind are the chart's own and are refused here (use origin.* and postgres.*).
+config: {}
+
+service:
+  port: 8080
+
+daemon:
+  # Empty repository or tag: image.*.
+  image: {}
+  podAnnotations: {}
+  # More container env entries (name/value or valueFrom).
+  extraEnv: []
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "2", memory: 2Gi }
+  cloneResources:
+    requests: { cpu: 100m, memory: 128Mi }
+    limits: { cpu: "1", memory: 1Gi }
+  # deploy/README.md "Probes": up to 5 minutes for the first answer, a restart after a minute of not serving, out of the
+  # Service's endpoints within about 15 seconds of a failed readiness check. Liveness never reads /readyz.
+  startupProbe: { periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 60 }
+  livenessProbe: { periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 }
+  readinessProbe: { periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 3 }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+worker:
+  # Scale with helm upgrade --set worker.replicas=N; a kubectl scale is undone by the next upgrade.
+  replicas: 0
+  image: {}
+  # ORCH_WORKER_AGENT (scripted or command), ORCH_WORKER_COMMAND (the command template), ORCH_WORKER_RUNNER (the
+  # runner kinds it claims). Empty: unset, so an image's own value (deploy/worker-claude) applies.
+  agent: ""
+  command: ""
+  runnerKinds: ""
+  # A model key or other agent settings, e.g. ANTHROPIC_API_KEY from a Secret with valueFrom.secretKeyRef.
+  extraEnv: []
+  podAnnotations: {}
+  # On SIGTERM the loop stops its agent, pushes the work and releases the launch with keep: 95 s at most.
+  terminationGracePeriodSeconds: 120
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "2", memory: 4Gi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+verifier:
+  # One is enough: the daemon offers one job at a time. Under verifierMode local a verifier only idles; set 0.
+  replicas: 1
+  image: {}
+  # ORCH_VERIFIER_ENV: names the check command gets from the verifier's environment (never a credential).
+  env: []
+  extraEnv: []
+  podAnnotations: {}
+  resources:
+    requests: { cpu: 250m, memory: 512Mi }
+    limits: { cpu: "2", memory: 2Gi }
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Every pod runs as uid/gid 1000 (the image's node user); fsGroup makes the mounted Secrets readable by the group.
+podSecurityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+
+# A voluntary eviction of a ready daemon is refused; an unready one may go (deploy/README.md "Disruption budget").
+pdb:
+  enabled: true
+
+# deploy/README.md "Network policies". Enforced only by a network plugin that implements NetworkPolicy.
+networkPolicy:
+  enabled: true
+  # Pods that resolve names for the workers.
+  dns:
+    namespace: kube-system
+    podLabels: { k8s-app: kube-dns }
+  # Public addresses (outside these ranges) on these ports: origin over HTTPS or SSH, the model API over HTTPS.
+  publicPorts: [443, 22]
+  privateCidrs: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10]
+  privateCidrsV6: [fc00::/7, fe80::/10]
+  # More egress rules for the workers (an in-cluster origin, a proxy), as NetworkPolicy egress rules.
+  extraWorkerEgress: []
+  # More peers admitted to the daemon's API port (another client of the API), as NetworkPolicy peers.
+  extraIngressFrom: []

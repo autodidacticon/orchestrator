@@ -43,6 +43,23 @@ describe('remote ORCH_URL', () => {
     expect(remoteDaemonUrl({ ORCH_URL: 'http://orchestrator.orch.svc:8080/' })).toBe('http://orchestrator.orch.svc:8080');
   });
 
+  // A kubectl port-forward puts a cluster's daemon on a loopback address; ORCH_REMOTE=1 says it is still not ours.
+  // See specs/operator-control "Container mode: port-forwarded daemon".
+  it('takes a loopback ORCH_URL as remote under ORCH_REMOTE=1 or true, and only then', () => {
+    for (const v of ['1', 'true', 'TRUE', ' 1 ']) expect(remoteDaemonUrl({ ORCH_URL: 'http://127.0.0.1:18080/', ORCH_REMOTE: v }), v).toBe('http://127.0.0.1:18080');
+    for (const v of ['', '0', 'false', 'yes']) expect(remoteDaemonUrl({ ORCH_URL: 'http://127.0.0.1:18080', ORCH_REMOTE: v }), v).toBeUndefined();
+    expect(remoteDaemonUrl({ ORCH_REMOTE: '1' })).toBeUndefined();
+  });
+
+  it('reports a port-forwarded URL under ORCH_REMOTE=1 as unreachable and spawns nothing', async () => {
+    env = { ...process.env, ORCH_HOME: fresh(), ORCH_URL: 'http://127.0.0.1:9', ORCH_REMOTE: '1' };
+    const { repo, runDir } = crashedRun();
+    await expect(reviveDaemon({ repo, env, timeoutMs: 5000 })).rejects.toThrow(/127\.0\.0\.1:9 \(ORCH_URL\) is unreachable/);
+    await expect(startDaemon({ repo, env, timeoutMs: 5000 })).rejects.toThrow(/unreachable/);
+    expect(existsSync(path.join(runDir, 'daemon.pid'))).toBe(false);
+    expect((await listRuns(env)).filter((r) => r.alive)).toEqual([]);
+  });
+
   it('reports a remote URL as unreachable and spawns nothing', async () => {
     env = { ...process.env, ORCH_HOME: fresh(), ORCH_URL: 'http://orchestrator.orch.invalid:8080' };
     const { repo, runDir } = crashedRun();

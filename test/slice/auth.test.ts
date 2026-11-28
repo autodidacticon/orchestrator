@@ -2,6 +2,9 @@
  * API authentication over HTTP (GH-34): route classes, the operator and worker tokens, the open probes, the agent routes'
  * launch token, laptop mode with no token, and one token set alone. See specs/operator-control "API authentication".
  */
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { authorized, clientAuthHeaders, isWorkerRoute, secretEquals, secretHash, secretMatchesHash, tokensFromEnv } from '../../src/agent/auth.js';
 import { call as ctlCall } from '../../src/operator/cli.js';
@@ -150,6 +153,36 @@ describe('API authentication: clients (GH-34)', () => {
     const bare = new OperatorClient({ env: {} });
     (bare as unknown as { url: () => Promise<string> }).url = async () => h.orch.apiBaseUrl!;
     expect((await bare.at(undefined).call('GET', '/v1/status')).status).toBe(401);
+  });
+
+  // GH-40: a kubectl port-forward puts the cluster's daemon on a loopback URL. With ORCH_REMOTE=1 the MCP server's own
+  // daemon discovery (not overridden here) uses that URL as is: no attachment, nothing spawned under its ORCH_HOME.
+  // See specs/operator-control "Container mode: port-forwarded daemon".
+  it('the operator MCP client reaches a loopback ORCH_URL under ORCH_REMOTE=1 with the operator token, registers no attachment, and spawns nothing', async () => {
+    const h = await slice({ operator: OP, worker: WK });
+    await h.orch.tick();
+    const home = mkdtempSync(path.join(tmpdir(), 'orch-pf-home-'));
+    const elsewhere = mkdtempSync(path.join(tmpdir(), 'orch-pf-cwd-'));
+    try {
+      expect(h.orch.apiBaseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const env = { ORCH_URL: h.orch.apiBaseUrl!, ORCH_REMOTE: '1', ORCH_OPERATOR_TOKEN: OP, ORCH_HOME: home, ORCH_REPO: elsewhere };
+      const res = await new OperatorClient({ env }).at(undefined).call('GET', '/v1/status');
+      expect(res.status).toBe(200);
+      expect(res.body['attachments']).toEqual([]);
+      expect(readdirSync(home)).toEqual([]);
+      // Without the token the same path is refused, and still nothing is spawned.
+      const { ORCH_OPERATOR_TOKEN: _t, ...noToken } = env;
+      const refused = await new OperatorClient({ env: noToken }).at(undefined).call('GET', '/v1/status').then((r) => r.status, (e: Error) => e.message);
+      expect(String(refused)).toMatch(/401|unauthorized|requires API tokens/);
+      expect(readdirSync(home)).toEqual([]);
+      // Control: without ORCH_REMOTE the loopback URL is taken as a local daemon's, so the port-forward is ignored and the
+      // client looks for a daemon of the current repository instead (the gap ORCH_REMOTE closes).
+      const { ORCH_REMOTE: _r, ...local } = env;
+      await expect(new OperatorClient({ env: local }).at(undefined).call('GET', '/v1/status')).rejects.toThrow(/no running daemon for/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(elsewhere, { recursive: true, force: true });
+    }
   });
 
   it('criterion 3: orchestrator-ctl sends ORCH_OPERATOR_TOKEN on operator routes and ORCH_WORKER_TOKEN on worker routes', async () => {

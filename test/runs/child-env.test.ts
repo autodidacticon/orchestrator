@@ -187,7 +187,7 @@ describe('withholding follows the store (ORC-115)', () => {
     expect(iso).not.toHaveProperty('DATABASE_URL_FILE');
     for (const k of LIBPQ_VARS) expect(iso, k).not.toHaveProperty(k);
     expect(iso['ORCH_RUN_ID']).toBe('');
-    for (const k of ['ORCH_URL', 'ORCH_REPO', 'ORCH_DATA_DIR']) expect(iso[k], k).toBe('');
+    for (const k of ['ORCH_URL', 'ORCH_REPO', 'ORCH_DATA_DIR', 'ORCH_REMOTE']) expect(iso[k], k).toBe('');
 
     // The reset turns withholding back on: all three behave as before.
     clearWithheldStoreUrls();

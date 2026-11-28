@@ -30,11 +30,14 @@ and `orchestrator-codex:orchestrator-review`.
 Codex gives a plugin's server only the variables its `env_vars` lists, plus its own baseline:
 `HOME`, `LANG`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `TMPDIR` and `USER` (and
 `__CF_USER_TEXT_ENCODING` on macOS). The plugin forwards
-`PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`, `CODEX_HOME` and
-`CODEX_API_KEY`. The server starts the daemon with its own environment, and a spawn-mode daemon
-passes that environment to the codex workers it spawns. So:
+`PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`, `ORCH_REMOTE`,
+`ORCH_OPERATOR_TOKEN`, `CODEX_HOME` and `CODEX_API_KEY`. The server starts the daemon with its
+own environment, and a spawn-mode daemon passes that environment to the codex workers it spawns. So:
 
-- `ORCH_URL` points the server at a remote daemon.
+- `ORCH_URL` points the server at a remote daemon. `ORCH_REMOTE=1` marks a loopback `ORCH_URL`
+  (a `kubectl port-forward`) as remote too, and `ORCH_OPERATOR_TOKEN` is the token such a daemon
+  asks for (docs/kubernetes.md "Operate the run"). Set the token only for a remote daemon: a daemon
+  the server starts locally inherits it and then refuses the worker routes, since its worker token is unset.
 - `CODEX_HOME` keeps the workers on the session's Codex home. Without it they would use
   `~/.codex` and its `auth.json`, whatever `CODEX_HOME` the session has.
 - `CODEX_API_KEY` is the key variable `codex exec` reads, for a user who authenticates by key

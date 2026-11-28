@@ -35,7 +35,7 @@ import { CREDENTIAL_VARS } from '../agent/auth.js';
 export const CHILD_HOME = 'child-home';
 
 /** Variables a child must not inherit: a client it runs would otherwise reach the user's runs. Empty means delete. */
-export const CLIENT_VARS = ['ORCH_URL', 'ORCH_REPO', 'ORCH_DATA_DIR'] as const;
+export const CLIENT_VARS = ['ORCH_URL', 'ORCH_REPO', 'ORCH_DATA_DIR', 'ORCH_REMOTE'] as const;
 
 /**
  * The store's inputs: a child that read them would reach the orchestrator's state database. Removed while the daemon

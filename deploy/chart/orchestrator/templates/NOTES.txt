@@ -1,0 +1,18 @@
+The orchestrator daemon {{ include "orchestrator.fullname" . }} runs in namespace {{ .Release.Namespace }} on {{ .Values.origin.url }}.
+Workers: {{ .Values.worker.replicas }} replica(s); verifiers: {{ .Values.verifier.replicas }}. Scale with helm upgrade, not kubectl scale:
+
+  helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values --set worker.replicas=2
+
+Reach the API from your machine (docs/kubernetes.md "Operate the run"):
+
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "orchestrator.fullname" . }} 18080:{{ .Values.service.port }}
+  export ORCH_URL=http://127.0.0.1:18080 ORCH_REMOTE=1
+{{- if .Values.auth.enabled }}
+  export ORCH_OPERATOR_TOKEN="$(kubectl -n {{ .Release.Namespace }} get secret {{ .Values.auth.existingSecret }} -o jsonpath='{.data.{{ .Values.auth.operatorKey }}}' | base64 -d)"
+{{- else }}
+
+WARNING: auth.enabled is false. Every route answers any caller that reaches the Service.
+{{- end }}
+  orchestrator-ctl status
+
+Then load the graph with PUT /v1/graph (an import, or curl with the operator token).

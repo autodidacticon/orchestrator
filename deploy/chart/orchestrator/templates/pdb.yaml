@@ -1,0 +1,16 @@
+{{- if .Values.pdb.enabled }}
+# The daemon is one pod: refuse a voluntary eviction while it is ready, allow it while it is not. To move a ready daemon
+# on purpose, delete its pod. See deploy/README.md "Disruption budget".
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "orchestrator.fullname" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 6 }}
+{{- end }}

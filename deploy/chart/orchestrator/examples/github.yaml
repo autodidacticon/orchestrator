@@ -1,0 +1,32 @@
+# A GitHub repository over SSH with Claude workers (docs/kubernetes.md). Every credential is a Secret created by hand
+# and only named here: orchestrator-api-tokens (operator, worker), orchestrator-git-{daemon,worker,verifier}
+# (ssh-privatekey, known_hosts) and anthropic-api-key (ANTHROPIC_API_KEY). Replace the set-owner placeholders.
+#   helm lint deploy/chart/orchestrator -f deploy/chart/orchestrator/examples/github.yaml
+#   helm template orchestrator deploy/chart/orchestrator -n orch -f deploy/chart/orchestrator/examples/github.yaml
+image:
+  repository: ghcr.io/set-owner/orchestrator
+  tag: "0.7.0"
+  pullPolicy: IfNotPresent
+origin:
+  url: git@github.com:set-owner/set-repo.git
+auth:
+  existingSecret: orchestrator-api-tokens
+git:
+  ssh:
+    enabled: true
+config:
+  capacity: 2
+worker:
+  replicas: 2
+  # deploy/worker-claude/Dockerfile: sets ORCH_WORKER_COMMAND and ORCH_WORKER_RUNNER=claude-code.
+  image:
+    repository: ghcr.io/set-owner/orchestrator-worker-claude
+  agent: command
+  extraEnv:
+    - name: ANTHROPIC_API_KEY
+      valueFrom:
+        secretKeyRef:
+          name: anthropic-api-key
+          key: ANTHROPIC_API_KEY
+verifier:
+  replicas: 1

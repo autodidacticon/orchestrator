@@ -1,0 +1,14 @@
+apiVersion: v2
+name: orchestrator
+description: The orchestrator daemon with its worker and verifier pools, its state in Postgres, on Kubernetes.
+type: application
+# The chart's own version; appVersion is the npm package the image is built from.
+version: 0.1.0
+appVersion: "0.7.0"
+kubeVersion: ">=1.27.0-0"
+home: https://github.com/autodidacticon/orchestrator
+sources:
+  - https://github.com/autodidacticon/orchestrator
+keywords:
+  - orchestrator
+  - agents

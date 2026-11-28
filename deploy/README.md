@@ -2,6 +2,8 @@
 
 Everything for running the orchestrator in a cluster lives here. The specification is `openspec/specs/cluster-runtime/spec.md`, with the process-level behaviour (signalled shutdown, JSON logs, the remote `ORCH_URL`) under the "Container mode" requirement of `openspec/specs/operator-control/spec.md`.
 
+To install, use the Helm chart in `chart/orchestrator`. `docs/kubernetes.md` is its runbook: images, Secrets, install, scaling, operating through a port-forward, and the smoke script. The chart turns API authentication on by default and renders the same pods, probes, resources, disruption budget and network policies as the kustomize layouts described below. Those layouts remain as the fixtures of `smoke.sh` on kind. `test/host/chart.test.ts` checks the chart against `overlays/github`.
+
 ## Who this layout is for
 
 `deploy/base` and the kind overlay are a preview for one user on a kind cluster. They are not a layout for a shared cluster.
@@ -102,6 +104,7 @@ kubectl kustomize deploy/overlays/kind-claude
 
 ```
 deploy/
+  chart/orchestrator/   the Helm chart (see docs/kubernetes.md); examples/ holds the documented values files
   base/                 the daemon and the worker and verifier pools, in namespace orch
     kustomization.yaml
     namespace.yaml      Namespace orch

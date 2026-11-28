@@ -1,0 +1,86 @@
+{{- if .Values.networkPolicy.enabled }}
+# The daemon's API takes connections only from this release's worker and verifier pods (and extraIngressFrom). The
+# kubelet's probes and kubectl port-forward are not pod-to-pod traffic and still reach it. See deploy/README.md
+# "Network policies".
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "orchestrator.fullname" . }}-ingress
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - orchestrator-worker
+                  - orchestrator-verifier
+        {{- with .Values.networkPolicy.extraIngressFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.port }}
+---
+# The workers reach only the cluster DNS, the daemon's API, and public addresses on the ports of a git origin and the
+# model API (and extraWorkerEgress).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "orchestrator.workerName" . }}-egress
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-worker") | nindent 6 }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.dns.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.dns.podLabels | nindent 14 }}
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.port }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              {{- toYaml .Values.networkPolicy.privateCidrs | nindent 14 }}
+        - ipBlock:
+            cidr: ::/0
+            except:
+              {{- toYaml .Values.networkPolicy.privateCidrsV6 | nindent 14 }}
+      ports:
+        {{- range .Values.networkPolicy.publicPorts }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- with .Values.networkPolicy.extraWorkerEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
