@@ -1,0 +1,305 @@
+{
+  "version": "codex-cli 0.171.0",
+  "elapsedMs": 343273,
+  "exitCode": 0,
+  "maxConcurrentNative": 2,
+  "finished": true,
+  "finalMarker": true,
+  "launches": [
+    {
+      "task": "A",
+      "launch": "8d64beda-001b-4693-944f-d2f9bebe55e7",
+      "worker": "slice-nh5w5j-1",
+      "native": {
+        "coordinator": "01a22085-6f0d-7443-88d9-c8e1177f42a1",
+        "child": "01a22085-d25b-7d21-8e37-af868a41a9a9"
+      },
+      "model": "gpt-6-sol",
+      "effort": "low",
+      "status": "ended",
+      "reason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 456548,
+        "cachedInput": 420992,
+        "cacheWriteInput": 0,
+        "output": 1897,
+        "reasoningOutput": 109
+      }
+    },
+    {
+      "task": "B",
+      "launch": "ed8b1f9e-8698-4247-8946-800f334072d3",
+      "worker": "slice-nh5w5j-2",
+      "native": {
+        "coordinator": "01a22085-6f0d-7443-88d9-c8e1177f42a1",
+        "child": "01a22086-40e9-7a91-9316-a6db8fba66d4"
+      },
+      "model": "gpt-6-astra",
+      "effort": "medium",
+      "status": "ended",
+      "reason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 341448,
+        "cachedInput": 312704,
+        "cacheWriteInput": 0,
+        "output": 1720,
+        "reasoningOutput": 33
+      }
+    },
+    {
+      "task": "C",
+      "launch": "f68d6d08-bd79-4189-8de1-83836b580fff",
+      "worker": "slice-nh5w5j-3",
+      "native": {
+        "coordinator": "01a22085-6f0d-7443-88d9-c8e1177f42a1",
+        "child": "01a22087-efc7-7a90-8c72-150d5f316810"
+      },
+      "model": "gpt-6-sol",
+      "effort": "low",
+      "status": "ended",
+      "reason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 270611,
+        "cachedInput": 261248,
+        "cacheWriteInput": 0,
+        "output": 1470,
+        "reasoningOutput": 69
+      }
+    },
+    {
+      "task": "R",
+      "launch": "69dd1f66-3408-4914-8207-acbb0aff6461",
+      "worker": "slice-nh5w5j-4",
+      "native": {
+        "coordinator": "01a22085-6f0d-7443-88d9-c8e1177f42a1",
+        "child": "01a22089-11a4-7ef1-8eb9-75a2baa17aec"
+      },
+      "model": "gpt-6-sol",
+      "effort": "low",
+      "status": "ended",
+      "reason": "released"
+    },
+    {
+      "task": "R",
+      "launch": "7e501de4-d545-49f7-b34d-7754f05721e0",
+      "worker": "slice-nh5w5j-5",
+      "native": {
+        "coordinator": "01a22085-6f0d-7443-88d9-c8e1177f42a1",
+        "child": "01a22089-a434-7703-a7b3-c8f1fd8fa9b0"
+      },
+      "model": "gpt-6-sol",
+      "effort": "low",
+      "status": "ended",
+      "reason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 209929,
+        "cachedInput": 202880,
+        "cacheWriteInput": 0,
+        "output": 1249,
+        "reasoningOutput": 41
+      }
+    }
+  ],
+  "events": [
+    {
+      "seq": 11,
+      "kind": "launch.claimed",
+      "task": "A",
+      "launch": "8d64beda-001b-4693-944f-d2f9bebe55e7"
+    },
+    {
+      "seq": 13,
+      "kind": "launch.claimed",
+      "task": "B",
+      "launch": "ed8b1f9e-8698-4247-8946-800f334072d3"
+    },
+    {
+      "seq": 17,
+      "kind": "launch.childBound",
+      "task": "A",
+      "launch": "8d64beda-001b-4693-944f-d2f9bebe55e7"
+    },
+    {
+      "seq": 27,
+      "kind": "launch.childBound",
+      "task": "B",
+      "launch": "ed8b1f9e-8698-4247-8946-800f334072d3"
+    },
+    {
+      "seq": 39,
+      "kind": "launch.usage",
+      "task": "A",
+      "launch": "8d64beda-001b-4693-944f-d2f9bebe55e7"
+    },
+    {
+      "seq": 40,
+      "kind": "operator.answer",
+      "task": "B"
+    },
+    {
+      "seq": 50,
+      "kind": "launch.usage",
+      "task": "B",
+      "launch": "ed8b1f9e-8698-4247-8946-800f334072d3"
+    },
+    {
+      "seq": 51,
+      "kind": "operator.accept",
+      "task": "GATE"
+    },
+    {
+      "seq": 57,
+      "kind": "launch.claimed",
+      "task": "C",
+      "launch": "f68d6d08-bd79-4189-8de1-83836b580fff"
+    },
+    {
+      "seq": 60,
+      "kind": "launch.childBound",
+      "task": "C",
+      "launch": "f68d6d08-bd79-4189-8de1-83836b580fff"
+    },
+    {
+      "seq": 70,
+      "kind": "launch.usage",
+      "task": "C",
+      "launch": "f68d6d08-bd79-4189-8de1-83836b580fff"
+    },
+    {
+      "seq": 72,
+      "kind": "launch.claimed",
+      "task": "R",
+      "launch": "69dd1f66-3408-4914-8207-acbb0aff6461"
+    },
+    {
+      "seq": 73,
+      "kind": "operator.attachmentEnd"
+    },
+    {
+      "seq": 75,
+      "kind": "launch.childBound",
+      "task": "R",
+      "launch": "69dd1f66-3408-4914-8207-acbb0aff6461"
+    },
+    {
+      "seq": 77,
+      "kind": "launch.released",
+      "task": "R",
+      "launch": "69dd1f66-3408-4914-8207-acbb0aff6461"
+    },
+    {
+      "seq": 84,
+      "kind": "launch.claimed",
+      "task": "R",
+      "launch": "7e501de4-d545-49f7-b34d-7754f05721e0"
+    },
+    {
+      "seq": 85,
+      "kind": "operator.attachmentEnd"
+    },
+    {
+      "seq": 89,
+      "kind": "launch.childBound",
+      "task": "R",
+      "launch": "7e501de4-d545-49f7-b34d-7754f05721e0"
+    },
+    {
+      "seq": 96,
+      "kind": "launch.usage",
+      "task": "R",
+      "launch": "7e501de4-d545-49f7-b34d-7754f05721e0"
+    },
+    {
+      "seq": 97,
+      "kind": "operator.attachmentEnd"
+    },
+    {
+      "seq": 98,
+      "kind": "operator.attachmentEnd"
+    },
+    {
+      "seq": 99,
+      "kind": "operator.attachmentEnd"
+    },
+    {
+      "seq": 103,
+      "kind": "operator.attachmentEnd"
+    }
+  ],
+  "finalAdapterCollection": [
+    {
+      "launch": "8d64beda-001b-4693-944f-d2f9bebe55e7",
+      "state": "ready",
+      "responses": 14,
+      "tokens": {
+        "input": 456548,
+        "cachedInput": 420992,
+        "cacheWriteInput": 0,
+        "output": 1788,
+        "reasoningOutput": 109
+      }
+    },
+    {
+      "launch": "ed8b1f9e-8698-4247-8946-800f334072d3",
+      "state": "ready",
+      "responses": 14,
+      "tokens": {
+        "input": 341448,
+        "cachedInput": 312704,
+        "cacheWriteInput": 0,
+        "output": 1687,
+        "reasoningOutput": 33
+      }
+    },
+    {
+      "launch": "f68d6d08-bd79-4189-8de1-83836b580fff",
+      "state": "ready",
+      "responses": 11,
+      "tokens": {
+        "input": 270611,
+        "cachedInput": 261248,
+        "cacheWriteInput": 0,
+        "output": 1401,
+        "reasoningOutput": 69
+      }
+    },
+    {
+      "launch": "7e501de4-d545-49f7-b34d-7754f05721e0",
+      "state": "ready",
+      "responses": 9,
+      "tokens": {
+        "input": 209929,
+        "cachedInput": 202880,
+        "cacheWriteInput": 0,
+        "output": 1208,
+        "reasoningOutput": 41
+      }
+    }
+  ],
+  "runtimeProfiles": [
+    {
+      "child": "01a22085-d25b-7d21-8e37-af868a41a9a9",
+      "model": "gpt-6-sol",
+      "effort": "low"
+    },
+    {
+      "child": "01a22086-40e9-7a91-9316-a6db8fba66d4",
+      "model": "gpt-6-astra",
+      "effort": "medium"
+    },
+    {
+      "child": "01a22087-efc7-7a90-8c72-150d5f316810",
+      "model": "gpt-6-sol",
+      "effort": "low"
+    },
+    {
+      "child": "01a22089-a434-7703-a7b3-c8f1fd8fa9b0",
+      "model": "gpt-6-sol",
+      "effort": "low"
+    }
+  ]
+}

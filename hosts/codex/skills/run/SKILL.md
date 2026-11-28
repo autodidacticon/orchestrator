@@ -5,7 +5,7 @@ description: Start the orchestrator for this repository from a Codex session and
 
 # Run and monitor (Codex host)
 
-The daemon does the work. You are its operator: you keep it running, relay questions to the
+The daemon owns task state and integration. You are its operator: you keep it running, relay questions to the
 user, and hand milestones to the `orchestrator-review` skill. Keep the conversation small:
 report digests, never raw event lists. Every tool named here belongs to the orchestrator's
 operator MCP server (`mcp__orchestrator_operator__<tool>`); see hosts/codex/README.md for its
@@ -26,15 +26,14 @@ approval, tell the user which of the two applies and stop.
 
 ## 1. Start
 
-A Codex session can start subagents (hosts/codex/README.md, "Workers in a Codex session"),
-but no orchestrator work loop uses them yet, so this session does not work launches: by
-default the daemon spawns the agents headless and you only monitor; `spawn` is the Codex
-host's default. Pull mode is worked by the
-Codex work loop (`orchestrator-work`, below), which the user starts from a shell. An
-explicit `mode` overrides `runner.mode` in `orchestrator.yaml` and is applied to a daemon
-that is already running, so choose it before calling `start`:
+A Codex session can run visible native workers through the `orchestrator-work` skill
+(hosts/codex/README.md, "Workers in a Codex session"). Each launch gets a fresh child with
+its resolved model and effort. `spawn` remains the default for a new run unless native
+pull work is requested. An explicit `mode` overrides `runner.mode` in `orchestrator.yaml`
+and is applied to a running daemon, so choose it before calling `start`:
 
-- Call `status` first. When it reports no running daemon, call `start` with `mode: "spawn"`,
+- Call `status` first. When the user requested native pull work, follow `orchestrator-work`.
+  Otherwise, when it reports no running daemon, call `start` with `mode: "spawn"`,
   unless the repository's `orchestrator.yaml` sets `runner.mode`; then call `start` without
   `mode` and respect the file.
 - When a daemon is running, call `start` without `mode`, which leaves its mode alone. If the
@@ -47,11 +46,13 @@ URL, the runner `mode` in force, and the resolved configuration: `config` (every
 `unresolved`), `toolchain` (what detection found in the repository root), `needsConfig` (keys
 no layer supplied), and `modeNote`. It is safe to repeat.
 
-When the mode in force is `pull` (or `mixed`), launches are parked for workers, and nothing
-progresses until a worker claims them or a `mixed` claim window ends. Say so and show
-`modeNote` when it is set. Then offer two choices, unless another session is working the run:
-`start` with `mode: "spawn"`, or the Codex work loop, which the user starts from a shell in
-the repository:
+When the mode in force is `pull` (or `mixed`), launches are parked until claimed or the
+mixed claim window ends. Use the `orchestrator-work` skill in this chat when native tools,
+thread-scoped attachment support and worktree permissions are available. It claims only
+Codex launches, names visible children and keeps one fresh child per launch. Honor another
+session's held claims; add workers only within the requested count and available capacity.
+Show `modeNote` if present. If native prerequisites are missing, explain which one failed
+and offer `start` with `mode: "spawn"` or the existing shell worker:
 
     node <hosts/codex>/bin/work.mjs --workers <n> --run-tag <tag> --capacity <config.capacity>
 
@@ -332,6 +333,10 @@ daemon down gracefully: agents keep running and are adopted on the next `start`.
 `reap: true` when the user explicitly wants agents killed.
 
 ## 4. When the session ends
+
+Native workers are session-owned: follow the work skill's interrupt/release procedure before
+ending the coordinator. They are not guaranteed to survive host shutdown. The scoped end
+hook releases this coordinator's claims with keep and leaves unrelated chats alone.
 
 The run's state is durable. The spawned agents keep working without this session. The daemon
 exits on its own after `daemon.idleExitMs` (ten minutes by default) with no session attached

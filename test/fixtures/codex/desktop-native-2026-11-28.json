@@ -1,0 +1,344 @@
+{
+  "date": "2026-11-28",
+  "timezone": "America/Chicago",
+  "implementationBase": "63f74bd",
+  "fixtureRepo": "/private/tmp/orchestrator-167-desktop-preview/fixture/repo",
+  "coordinator": "01a22055-0bf7-7161-8370-f5e0f23d66ba",
+  "plugin": {
+    "id": "orchestrator-codex@orchestrator",
+    "version": "0.7.0",
+    "source": "local preview including compiled package",
+    "installedSkillMatchesSource": true
+  },
+  "visual": {
+    "source": "user-supplied screenshot at 08:40:35 America/Chicago",
+    "file": "desktop-native-2026-11-28.png",
+    "visibleFixtureChildren": [
+      "Desktop167 a launch1",
+      "Desktop167 b launch1",
+      "Desktop167 c launch1"
+    ],
+    "activeAtCapture": 0,
+    "totalDoneAtCapture": 5,
+    "olderProbeEntries": 2,
+    "liveConcurrentScreenshot": false,
+    "detailNavigationObserved": false
+  },
+  "launches": [
+    {
+      "task": "A",
+      "launch": "4d449d3f-71a4-4192-a8b0-61de9ba3b31c",
+      "worker": "desktop167-A-1",
+      "native": {
+        "coordinator": "01a22055-0bf7-7161-8370-f5e0f23d66ba",
+        "child": "01a22295-ad04-70c0-a9f4-d97be307ac34"
+      },
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "claimedAt": 1795876544109,
+      "status": "ended",
+      "endReason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 456692,
+        "cachedInput": 409728,
+        "cacheWriteInput": 0,
+        "output": 1618,
+        "reasoningOutput": 0
+      }
+    },
+    {
+      "task": "B",
+      "launch": "c5d41fef-a0cd-4da8-824b-8689a0c7e49b",
+      "worker": "desktop167-B-1",
+      "native": {
+        "coordinator": "01a22055-0bf7-7161-8370-f5e0f23d66ba",
+        "child": "01a22295-e91a-7352-aefc-bf24d3952918"
+      },
+      "model": "gpt-6.2-astra",
+      "effort": "medium",
+      "claimedAt": 1795876546356,
+      "status": "ended",
+      "endReason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 304025,
+        "cachedInput": 253824,
+        "cacheWriteInput": 0,
+        "output": 1009,
+        "reasoningOutput": 0
+      }
+    },
+    {
+      "task": "C",
+      "launch": "019421ff-479e-4b50-bc73-a9859907cbb1",
+      "worker": "desktop167-C-1",
+      "native": {
+        "coordinator": "01a22055-0bf7-7161-8370-f5e0f23d66ba",
+        "child": "01a22298-98a4-7d70-b9f5-31eb1c232fe8"
+      },
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "claimedAt": 1795876741637,
+      "status": "ended",
+      "endReason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 396053,
+        "cachedInput": 385536,
+        "cacheWriteInput": 0,
+        "output": 1047,
+        "reasoningOutput": 0
+      }
+    }
+  ],
+  "runtimeProfiles": [
+    {
+      "child": "01a22295-ad04-70c0-a9f4-d97be307ac34",
+      "cliVersion": "0.171.0-alpha.13.2",
+      "parent": "01a22055-0bf7-7161-8370-f5e0f23d66ba",
+      "turnStarts": 1,
+      "turnCompletions": 1,
+      "contexts": [
+        {
+          "model": "gpt-6.2-sol",
+          "effort": "low"
+        }
+      ]
+    },
+    {
+      "child": "01a22295-e91a-7352-aefc-bf24d3952918",
+      "cliVersion": "0.171.0-alpha.13.2",
+      "parent": "01a22055-0bf7-7161-8370-f5e0f23d66ba",
+      "turnStarts": 1,
+      "turnCompletions": 1,
+      "contexts": [
+        {
+          "model": "gpt-6.2-astra",
+          "effort": "medium"
+        }
+      ]
+    },
+    {
+      "child": "01a22298-98a4-7d70-b9f5-31eb1c232fe8",
+      "cliVersion": "0.171.0-alpha.13.2",
+      "parent": "01a22055-0bf7-7161-8370-f5e0f23d66ba",
+      "turnStarts": 1,
+      "turnCompletions": 1,
+      "contexts": [
+        {
+          "model": "gpt-6.2-sol",
+          "effort": "low"
+        }
+      ]
+    }
+  ],
+  "integrationFiles": {
+    "A.txt": "a\n",
+    "B.txt": "b\n",
+    "C.txt": "c\n"
+  },
+  "events": [
+    {
+      "seq": 3,
+      "ts": 1795876505733,
+      "kind": "transition",
+      "task": "A",
+      "launch": null,
+      "transition": {
+        "from": "unstarted",
+        "to": "running"
+      }
+    },
+    {
+      "seq": 6,
+      "ts": 1795876505766,
+      "kind": "transition",
+      "task": "B",
+      "launch": null,
+      "transition": {
+        "from": "unstarted",
+        "to": "running"
+      }
+    },
+    {
+      "seq": 11,
+      "ts": 1795876544109,
+      "kind": "launch.claimed",
+      "task": "A",
+      "launch": "4d449d3f-71a4-4192-a8b0-61de9ba3b31c"
+    },
+    {
+      "seq": 13,
+      "ts": 1795876546356,
+      "kind": "launch.claimed",
+      "task": "B",
+      "launch": "c5d41fef-a0cd-4da8-824b-8689a0c7e49b"
+    },
+    {
+      "seq": 15,
+      "ts": 1795876588167,
+      "kind": "launch.childBound",
+      "task": "A",
+      "launch": "4d449d3f-71a4-4192-a8b0-61de9ba3b31c",
+      "child": "01a22295-ad04-70c0-a9f4-d97be307ac34"
+    },
+    {
+      "seq": 17,
+      "ts": 1795876603761,
+      "kind": "launch.childBound",
+      "task": "B",
+      "launch": "c5d41fef-a0cd-4da8-824b-8689a0c7e49b",
+      "child": "01a22295-e91a-7352-aefc-bf24d3952918"
+    },
+    {
+      "seq": 27,
+      "ts": 1795876648511,
+      "kind": "transition",
+      "task": "B",
+      "launch": null,
+      "transition": {
+        "from": "running",
+        "to": "submitted"
+      }
+    },
+    {
+      "seq": 28,
+      "ts": 1795876648529,
+      "kind": "launch.ended",
+      "task": "B",
+      "launch": "c5d41fef-a0cd-4da8-824b-8689a0c7e49b"
+    },
+    {
+      "seq": 29,
+      "ts": 1795876648695,
+      "kind": "transition",
+      "task": "B",
+      "launch": null,
+      "transition": {
+        "from": "submitted",
+        "to": "done"
+      }
+    },
+    {
+      "seq": 35,
+      "ts": 1795876678199,
+      "kind": "launch.usage",
+      "task": "B",
+      "launch": "c5d41fef-a0cd-4da8-824b-8689a0c7e49b"
+    },
+    {
+      "seq": 41,
+      "ts": 1795876722669,
+      "kind": "transition",
+      "task": "A",
+      "launch": null,
+      "transition": {
+        "from": "running",
+        "to": "submitted"
+      }
+    },
+    {
+      "seq": 42,
+      "ts": 1795876722670,
+      "kind": "launch.ended",
+      "task": "A",
+      "launch": "4d449d3f-71a4-4192-a8b0-61de9ba3b31c"
+    },
+    {
+      "seq": 43,
+      "ts": 1795876722821,
+      "kind": "transition",
+      "task": "A",
+      "launch": null,
+      "transition": {
+        "from": "submitted",
+        "to": "done"
+      }
+    },
+    {
+      "seq": 44,
+      "ts": 1795876722849,
+      "kind": "transition",
+      "task": "C",
+      "launch": null,
+      "transition": {
+        "from": "unstarted",
+        "to": "running"
+      }
+    },
+    {
+      "seq": 48,
+      "ts": 1795876739335,
+      "kind": "launch.usage",
+      "task": "A",
+      "launch": "4d449d3f-71a4-4192-a8b0-61de9ba3b31c"
+    },
+    {
+      "seq": 50,
+      "ts": 1795876741637,
+      "kind": "launch.claimed",
+      "task": "C",
+      "launch": "019421ff-479e-4b50-bc73-a9859907cbb1"
+    },
+    {
+      "seq": 51,
+      "ts": 1795876787961,
+      "kind": "launch.childBound",
+      "task": "C",
+      "launch": "019421ff-479e-4b50-bc73-a9859907cbb1",
+      "child": "01a22298-98a4-7d70-b9f5-31eb1c232fe8"
+    },
+    {
+      "seq": 56,
+      "ts": 1795876829297,
+      "kind": "transition",
+      "task": "C",
+      "launch": null,
+      "transition": {
+        "from": "running",
+        "to": "submitted"
+      }
+    },
+    {
+      "seq": 57,
+      "ts": 1795876829501,
+      "kind": "launch.ended",
+      "task": "C",
+      "launch": "019421ff-479e-4b50-bc73-a9859907cbb1"
+    },
+    {
+      "seq": 58,
+      "ts": 1795876829685,
+      "kind": "transition",
+      "task": "C",
+      "launch": null,
+      "transition": {
+        "from": "submitted",
+        "to": "done"
+      }
+    },
+    {
+      "seq": 60,
+      "ts": 1795876879331,
+      "kind": "launch.usage",
+      "task": "C",
+      "launch": "019421ff-479e-4b50-bc73-a9859907cbb1"
+    }
+  ],
+  "checks": {
+    "oneFreshChildPerLaunch": true,
+    "allSubmitted": true,
+    "allMetered": true,
+    "oneTurnPerChild": true,
+    "cUsageRepeatRecorded": false,
+    "maxConcurrentLaunches": 2,
+    "dependentAfterVerifiedParents": true,
+    "profilesMatchRuntime": true
+  },
+  "cleanup": {
+    "daemonStopped": true,
+    "fixtureRegistryRemoved": true,
+    "claimCredentialFilesRemoved": true
+  }
+}

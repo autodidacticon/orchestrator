@@ -105,3 +105,38 @@ describe('sessionEndMatches', () => {
     expect(sessionEndMatches([], chain)).toBe(false);
   });
 });
+
+describe('Codex session identity under a shared desktop process', () => {
+  it('ends only the named thread, rejects resurrection before sweep, and keeps live siblings through delayed hooks', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    await h.orch.tick();
+    const launches: string[] = [];
+    for (const [index, id] of ['coordinator', 'child-a', 'child-b'].entries()) {
+      const a = await post(h, '/v1/attachments', { id, pids: chain, session: { host: 'codex', id } });
+      expect(a).toMatchObject({ status: 200, body: { session: { host: 'codex', id }, nativeWorkers: 1 } });
+      const c = await post(h, '/v1/claims', { workerId: id, taskId: `T${index + 1}`, attachment: id });
+      expect(c.status).toBe(200);
+      launches.push(String(c.body['launchId']));
+    }
+    expect(h.orch.status().attachments.map((a) => a.session?.id)).toEqual(['child-a', 'child-b', 'coordinator']);
+    // Neither an old ancestry-only hook nor a foreign session can revoke typed attachments.
+    for (const body of [{ pids: [H, C, T] }, { session: { host: 'codex', id: 'unrelated' }, pids: [H, C, T] }]) {
+      expect((await post(h, '/v1/attachments/ended', body)).body).toMatchObject({ ended: [] });
+    }
+    for (const session of [undefined, { host: 'codex', id: 'other' }]) {
+      expect((await post(h, '/v1/attachments', { id: 'child-a', pids: chain, session })).status).toBe(409);
+    }
+    expect((await post(h, '/v1/attachments/ended', { session: { host: 'codex', id: 'child-a' }, reason: 'other' })).body).toMatchObject({ ended: ['child-a'] });
+    expect((await post(h, '/v1/attachments', { id: 'child-a', pids: chain, session: { host: 'codex', id: 'child-a' } })).status).toBe(409);
+    await h.orch.tick();
+    expect(h.store.getLaunch(launches[1]!)?.status).toBe('ended');
+    expect(h.orch.entry('T2').attempts).toBe(0);
+    expect((await post(h, '/v1/attachments/ended', { session: { host: 'codex', id: 'child-a' }, pids: [H, C, T] })).body).toMatchObject({ ended: [] });
+    await h.orch.tick();
+    for (const id of [launches[0]!, launches[2]!]) expect(h.store.getLaunch(id)?.status).toBe('live');
+    // The same server can register again only after old claims were released.
+    expect((await post(h, '/v1/attachments', { id: 'child-a', pids: chain, session: { host: 'codex', id: 'child-a' } })).status).toBe(200);
+    expect((await post(h, '/v1/attachments/ended', { session: { host: 'codex', id: '' }, pids: [H, C] })).status).toBe(400);
+    expect(h.orch.isLiveAttachment('coordinator')).toBe(true);
+  });
+});

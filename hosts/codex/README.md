@@ -3,7 +3,7 @@
 The orchestrator's operator session can be a Codex session. This directory holds what Codex
 needs for it: the dependency-free launcher `bin/orchestrator.mjs`, a private `package.json`
 that pins the published `@autodidacticon/orchestrator` package at the version the Claude Code
-plugin pins, the `orchestrator-import`, `orchestrator-run`, and `orchestrator-review` skills
+plugin pins, the `orchestrator-import`, `orchestrator-run`, `orchestrator-review`, and `orchestrator-work` skills
 under `skills/`, and two ways to install them: the Codex plugin `orchestrator-codex`
 (`.codex-plugin/plugin.json`, `.mcp.json`, `hooks/hooks.json`), or the manual registration
 template `config.toml`.
@@ -25,14 +25,15 @@ command `node` with args `./bin/orchestrator.mjs mcp`, its `cwd` the installed p
 (`~/.codex/plugins/cache/orchestrator/orchestrator-codex/<version>`), `startup_timeout_sec` 60
 (the first start may fetch the package through npx), and `tool_timeout_sec` 180. The skills
 are installed as `orchestrator-codex:orchestrator-import`, `orchestrator-codex:orchestrator-run`,
-and `orchestrator-codex:orchestrator-review`.
+`orchestrator-codex:orchestrator-review`, and `orchestrator-codex:orchestrator-work`.
 
 Codex gives a plugin's server only the variables its `env_vars` lists, plus its own baseline:
 `HOME`, `LANG`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `TMPDIR` and `USER` (and
 `__CF_USER_TEXT_ENCODING` on macOS). The plugin forwards
-`PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`, `CODEX_HOME` and
-`CODEX_API_KEY`. The server starts the daemon with its own environment, and a spawn-mode daemon
-passes that environment to the codex workers it spawns. So:
+`PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`,
+`CODEX_HOME` and `CODEX_API_KEY`. The manual
+registration forwards the same variables. The server starts the daemon with its own
+environment, which its workers inherit. So:
 
 - `ORCH_URL` points the server at a remote daemon.
 - `CODEX_HOME` keeps the workers on the session's Codex home. Without it they would use
@@ -61,8 +62,8 @@ The plugin's `hooks/hooks.json` runs the two session hooks (section 3) through
   plugin root before the shell runs. The hook also gets `PLUGIN_ROOT`, `CLAUDE_PLUGIN_ROOT` and
   `PLUGIN_DATA` in its environment, plus all of codex's own environment. It runs in the
   session's working directory.
-- The codex process is the parent of each hook and of the operator server, which the session
-  end hook's ancestry match needs.
+- The codex process can be shared by several chats. The current end hook uses stdin
+  `session_id`, never ancestry, to avoid revoking a sibling's claims.
 - The SessionStart line reaches the session's context as hook context. `codex exec` does not
   print it, but the session's rollout under `$CODEX_HOME/sessions` records it.
 - A SessionEnd hook gets one second unless it declares a timeout, and Codex caps a declared
@@ -160,6 +161,7 @@ repository's `.agents/skills/<name>/SKILL.md`. Link or copy each skill under its
 ln -s /path/to/orchestrator/hosts/codex/skills/import ~/.codex/skills/orchestrator-import
 ln -s /path/to/orchestrator/hosts/codex/skills/run ~/.codex/skills/orchestrator-run
 ln -s /path/to/orchestrator/hosts/codex/skills/review ~/.codex/skills/orchestrator-review
+ln -s /path/to/orchestrator/hosts/codex/skills/work ~/.codex/skills/orchestrator-work
 ```
 
 A target repository that vendors the skills can put them in its own `.agents/skills/` instead,
@@ -169,29 +171,27 @@ so that they are found whenever Codex works in that repository.
 already discovered, for example `enabled = false` to hide one, and a `path` outside the
 discovery directories loads nothing.
 
-The skills differ from the Claude Code plugin's. A Codex session can start subagents
-("Workers in a Codex session"), but no orchestrator work loop uses them yet, so there is no
-work workflow and no `work` skill. A fresh run is started with `mode: "spawn"` (unless
-`orchestrator.yaml` sets `runner.mode`), and the daemon runs the agents headless while the
-session monitors. To work a `pull` or `mixed` run, start the Codex work loop from a shell
-(section 4). The test command is looked up in
+The native `orchestrator-work` skill uses Codex collaboration tools to create a fresh visible
+child for each pull-mode launch; it does not require Claude Code's workflow runtime. A fresh
+run defaults to `spawn` unless native pull work is requested or `orchestrator.yaml` chooses
+a mode. Existing running modes are preserved. The shell worker remains the explicit
+fallback for unavailable native tools or independent operation (section 4). The test command is looked up in
 `AGENTS.md`, with `CLAUDE.md` as the fallback when a repository has no `AGENTS.md`. The
 toolchain line always names the runner kind.
 
 ## 3. Session hooks (optional)
 
 `config.toml` also holds `[[hooks.SessionStart]]` and `[[hooks.SessionEnd]]` blocks that run
-`hooks/session-start.mjs` and `hooks/session-end.mjs` with `node`. These are the Claude Code
-plugin's scripts, copied byte for byte. They need `features.hooks = true`, which is on by
+`hooks/session-start.mjs` and `hooks/session-end.mjs` with `node`. SessionStart is shared with Claude Code; Codex SessionEnd uses thread identity. They need `features.hooks = true`, which is on by
 default in Codex 0.163; the template's `[features]` table sets it. If your config already has
 a `[features]` table, add `hooks = true` to it instead.
 
 - SessionStart (`startup|resume|clear`) prints one line naming the runs under `ORCH_HOME` that
   need a session or a human. Codex adds the line to the session's context.
-- SessionEnd posts the hook's process ancestry to every alive daemon. The codex process is
-  the parent of both the hook and the operator MCP server, so the daemon ends that server's
-  attachment and releases its claimed launches with keep. Codex's SessionEnd input always has
-  `reason` `"other"`, and that is the reason recorded.
+- SessionEnd posts stdin `session_id` and the reason to every alive daemon. Only attachments
+  bound to that Codex thread end; their claims are released with keep. Missing identity
+  does nothing, and no ancestry fallback can revoke sibling threads. The observed Codex
+  SessionEnd reason is `"other"`.
 
 Without the hooks, nothing is lost but the startup notice: the operator server ends its own
 attachment when Codex closes its stdio, and the daemon ends any attachment whose process is
@@ -232,10 +232,59 @@ node /path/to/orchestrator/hosts/codex/bin/work.mjs --workers 2 --run-tag cx --c
   `cx-1: T3 codex session <thread_id> (kept: codex exec resume <thread_id>)`, or
   `(ephemeral: not kept)` under the default `runner.codex.ephemeral: true`.
 
-The shell is the primary path because nobody has verified that a background process started
-from a Codex session outlives the turn. A Codex session can start subagents (next section),
-but no orchestrator work loop uses them yet; the OpenSpec change `codex-visible-workers` holds
-the design for one.
+The shell path supports independent CLI workers. For visible workers in the current chat,
+use the native skill below. Neither path implies that a native child survives host shutdown.
+
+## Native pull workers
+
+Invoke the `orchestrator-work` skill in an interactive Codex chat to work a pull/mixed run
+with visible children. The coordinator claims each Codex launch, creates a fresh named child
+with the claim's model/effort, and binds task/launch/worker/child IDs durably. It handles
+questions and milestone reviews in the same chat. The shell executable with the same name
+remains the fallback; the skill does not run it for native work.
+
+Desktop may return a native task handle instead of a thread UUID when spawning. The child
+reports its own `CODEX_THREAD_ID`; the coordinator binds it and acknowledges success before
+the child edits or submits. Keep the task handle for native messages and the UUID for daemon
+mapping and usage. A missing identity or acknowledgement ends the attempt safely with keep.
+
+Prerequisites: native collaboration tools, local daemon, per-chat operator server, readable
+persisted Codex history for accounting, and write permission for the run's worktree directory.
+Call `attach_session` with this chat's `CODEX_THREAD_ID`; native claims require the daemon to
+echo that identity and `nativeWorkers: 1`. Update daemon, operator server and hook together.
+Missing `session_id` in a Codex end hook is a no-op; own transport/process cleanup remains.
+The attachment identity is immutable for an operator server. An older daemon cannot pass
+the native handshake, so an upgrade cannot silently reintroduce ancestry cleanup.
+
+Native children inherit the current chat's permissions. `runner.codex.sandbox` and
+`networkAccess` configure CLI workers, not an already running native host. Grant only the
+run's worktree directory when necessary (CLI `--add-dir <run>/worktrees`, or the host's
+workspace permission control). Each child tests a disposable file there before edits. A
+denial releases with keep and names the exact path. Use daemon commits for protected Git
+metadata. The workflow never enables full access to work around a denial.
+
+The coordinator's MCP server renews native leases during long commands and human waits;
+renewal does not count as progress and does not defeat silence/time limits. Closing that
+server or ending its identified chat releases its claims with keep. A child's end cannot
+release its siblings or parent's claims. Workers are not guaranteed to survive app shutdown.
+
+`launch_usage` reads only the bound child's runtime history under `CODEX_HOME` (default
+`~/.codex`), validates direct parent, child, model and a single completed turn, deduplicates
+response IDs and checks final cumulative totals. It posts through existing once-only usage
+accounting and pricing. Missing/incompatible/unfinished records stay pending or unmetered,
+never zero; parent tokens are separate. Do not reuse or resume a finished child for another
+launch. The adapter's observed formats are Codex `0.171.0-alpha.13.2` and CLI `0.171.0`; newer formats fail closed
+when required evidence differs. Existing shell/spawn accounting remains available.
+
+The real CLI implementation acceptance run is recorded in
+`test/fixtures/codex/native-pull-2026-11-27.md`: concurrent workers, distinct profiles, a
+lease-length command, a question, gated review, dependency, interruption and fresh-child
+recovery all passed. The installed preview was then exercised in Desktop on 2026-11-28:
+three launches mapped to three fresh children, all submitted and integrated, and the user's
+screenshot shows each as a separate completed Subagents entry. See
+`test/fixtures/codex/desktop-native-2026-11-28.md` for the screenshot and runtime evidence.
+The screenshot captures the completed list; live-state rendering and opening each child's
+detail view were not captured.
 
 ## Workers in a Codex session
 
@@ -346,9 +395,11 @@ codex exec ... --enable multi_agent_v2 "<prompt>"   # "pong"; the same six tools
 codex exec ... -c agents.enabled=false "<prompt>"   # "none"; no collaboration tool; "multi_agent_version":"disabled"
 ```
 
-Not shown: whether a subagent can call the orchestrator's MCP tools, and whether it can work in
-a cwd other than its parent's (`subagent_thread_environments` is off). The design in
-`openspec/changes/codex-visible-workers` lists them as open questions.
+The later investigation in `test/fixtures/codex/visible-workers-2026-11-27.md` verified
+native child MCP calls, external worktree permissions with a narrow CLI `--add-dir`, and
+bounded child activity after the parent turn. It reproduced shared-process attachment
+revocation, which the scoped hook above addresses. The older probe here describes CLI/TUI
+visibility only; it does not establish a Desktop UI acceptance run for this implementation.
 
 ## Approvals
 

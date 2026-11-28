@@ -19,6 +19,7 @@ import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport } from '../tracker/policy.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
+import { codexSessionSchema } from '../runs/session.js';
 import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
 
@@ -302,6 +303,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
       // One kind or a list of the kinds the worker can run, passed through as given so that claim() refuses
       // anything outside the kinds, null included; only an absent key means no filter. See specs/pull-runner "Claim".
       runner: body['runner'],
+      native: body['native'] === true,
     };
     // Ids the store would rewrite are refused before anything is written, the event included: a worker id kept rewritten
     // would never match its own next claim. The server answers 400 naming the field. See specs/state-backend "Storable ids".
@@ -334,6 +336,14 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     orch.store.appendEvent({ kind: 'operator.usage', launchId: id as string, payload: { ...body } }, orch.now());
     return orch.recordWorkerUsage(id as string, body);
   });
+  server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/child$/, async (req, body, [id]) => {
+    const child = body['childId'];
+    if (typeof child !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(child)) return { status: 400, body: { error: 'childId must be a Codex thread UUID' } };
+    return orch.bindNativeChild(id as string, String(req.headers['x-orch-attachment'] ?? ''), String(body['workerId'] ?? ''), child);
+  });
+  server.addRoute('GET', /^\/v1\/launches\/([^/]+)\/child$/, async (req, query, [id]) =>
+    orch.nativeLaunch(id as string, String(req.headers['x-orch-attachment'] ?? ''), String(query['workerId'] ?? '')),
+  );
   // Session attachments: a session's operator server registers, ends on close, and a session end posts its ancestry. See specs/operator-control "Session attachments".
   server.addRoute('POST', /^\/v1\/attachments$/, async (_req, body) => {
     const id = typeof body['id'] === 'string' ? body['id'].trim() : '';
@@ -341,8 +351,9 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     if (!id || !pids.length) return { status: 400, body: { error: 'id and a non-empty pids list are required' } };
     // The id is the kv key attachment:<id>; one the store would rewrite is refused. See specs/state-backend "Storable ids".
     assertStorableId('id', id);
-    orch.attach({ id, pids });
-    return { status: 200, body: { ok: true, id, pids } };
+    const parsed = codexSessionSchema.optional().safeParse(body['session']);
+    if (!parsed.success) return { status: 400, body: { error: 'session must be { host: "codex", id: <thread ID> }' } };
+    return orch.attach({ id, pids, ...(parsed.data ? { session: parsed.data } : {}) });
   });
   server.addRoute('POST', /^\/v1\/attachments\/([^/]+)\/end$/, async (_req, body, [id]) => {
     const reason = String(body['reason'] ?? 'sessionEnded');
@@ -353,9 +364,12 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
   server.addRoute('POST', /^\/v1\/attachments\/ended$/, async (_req, body) => {
     const pids = Array.isArray(body['pids']) ? (body['pids'] as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
     const reason = String(body['reason'] ?? 'sessionEnded');
-    if (!pids.length) return { status: 400, body: { error: 'pids is required' } };
-    orch.store.appendEvent({ kind: 'operator.attachmentEnd', payload: { pids, reason } }, orch.now());
-    const ended = orch.endAttachmentsByPids(pids, reason);
+    const parsed = codexSessionSchema.optional().safeParse(body['session']);
+    if (!parsed.success) return { status: 400, body: { error: 'invalid session identity' } };
+    const session = parsed.data;
+    if (!session && !pids.length) return { status: 400, body: { error: 'session or pids is required' } };
+    orch.store.appendEvent({ kind: 'operator.attachmentEnd', payload: { ...(session ? { session } : { pids }), reason } }, orch.now());
+    const ended = session ? orch.endAttachmentsBySession(session, reason) : orch.endAttachmentsByPids(pids, reason);
     return { status: 200, body: { ok: true, ended } };
   });
   server.addRoute('PUT', /^\/v1\/runner$/, async (_req, body) => {
