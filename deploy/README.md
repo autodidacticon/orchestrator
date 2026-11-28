@@ -8,7 +8,7 @@ Everything for running the orchestrator in a cluster lives here. The specificati
 
 The API reads two credentials. The launch token is read by the six routes a worker calls: `heartbeat`, `report`, `block`, `log`, `inbox` and `renew`. The verify job token, which a verify claim answers, is read by the three verify job routes under `/v1/verify/`: `heartbeat`, `result` and `release`. `POST /v1/verify/claims` reads no credential, so until the hardening milestone any pod that reaches the API, a worker's agent included, can claim a verify job and post its result. Every other route, the operator routes and the two probes included, answers any caller. A caller of port 8080 can therefore set `runnerCommand` and `checkCommand`. Under `verifier.mode: local` (the base) the check command runs as the daemon's user, beside the store URL file and the clone that pushes to origin; under `remote` (the kind overlay) it runs in a verifier pod, which mounts no Secret.
 
-The Service is a ClusterIP with no NetworkPolicy, so every pod in the cluster reaches the API. So does every user who may run `kubectl port-forward` into namespace `orch`. Do not expose the Service through an Ingress, a NodePort or a LoadBalancer. The kind overlay's git origin accepts pushes from any pod without authentication.
+The Service is a ClusterIP behind a NetworkPolicy that admits only pods labelled `app.kubernetes.io/name: orchestrator-worker` or `orchestrator-verifier` (see "Network policies"). A label is not a credential: anyone who may create pods with such a label in namespace `orch` reaches the API, and so does every user who may run `kubectl port-forward` into it. The policy holds only where the cluster's network plugin enforces NetworkPolicy; elsewhere every pod in the cluster reaches the API. Do not expose the Service through an Ingress, a NodePort or a LoadBalancer. The kind overlay's git origin accepts pushes from any pod without authentication.
 
 The daemon answers 403 to any request that carries an `Origin` header, on every bind. It checks the `Host` header only on a loopback bind; this manifest binds `0.0.0.0`, so the probes and a port-forward are not affected. This keeps a browser page from calling the API and is not authentication.
 
@@ -46,6 +46,18 @@ The daemon answers two probes on its API port. Like the operator routes they tak
 - `GET /healthz`: 200 `{ ok: true }` whenever the process is serving. Use it for liveness.
 - `GET /readyz`: 200 `{ ok: true }` when the store answers a query, the repository path is readable, and the integration branch resolves to a commit. Under a Postgres store it is also not ready while the store's flush lag has been above zero for longer than one flush retry, and once the session holding the run lock is lost. Otherwise it answers 503 `{ ok: false, reasons: [...] }`, with one entry per failed check. Use it for readiness.
 
+The daemon Deployment wires them as three probes on the `api` port:
+
+| Probe | Path | Period | Timeout | Failures | Effect |
+|---|---|---|---|---|---|
+| startup | `/healthz` | 5 s | 5 s | 60 | up to 5 minutes for the first answer (opening the store, taking the run lock, fetching origin) before liveness counts |
+| liveness | `/healthz` | 10 s | 5 s | 6 | a daemon that stops serving for a minute is restarted |
+| readiness | `/readyz` | 5 s | 5 s | 3 | the pod leaves the Service's endpoints within about 15 seconds of a failed check, and returns at the first success |
+
+Liveness never reads `/readyz`: a Postgres outage or a deleted branch makes the daemon unready, and it recovers without a restart (the smoke's Postgres-outage drill asserts that). A daemon that loses the run lock's session exits by itself, and the container restarts. The workers and verifiers have no probes: each is a loop that exits on its own failures, and the Deployment restarts it.
+
+The probes come from the kubelet on the pod's own node, which a NetworkPolicy does not filter, so the ingress policy (see "Network policies") does not need to allow them.
+
 ## Manifests
 
 Kustomize, rendered with `kubectl kustomize` (no cluster is contacted):
@@ -67,6 +79,8 @@ deploy/
     service.yaml        Service orchestrator, ClusterIP, port 8080
     worker.yaml         Deployment orchestrator-worker (replicas 0, emptyDir clone cache)
     verifier.yaml       Deployment orchestrator-verifier (replicas 0, emptyDir clone cache; see "The verifiers")
+    pdb.yaml            PodDisruptionBudget orchestrator (see "Disruption budget")
+    networkpolicy.yaml  NetworkPolicies orchestrator-ingress and orchestrator-worker-egress (see "Network policies")
   worker-claude/
     Dockerfile          the Claude worker image, orchestrator-worker-claude:dev (see "Claude worker image")
   overlays/kind/        base plus an in-cluster git origin, a remote run with remote verification, scripted workers
@@ -76,6 +90,7 @@ deploy/
     orchestrator.yaml   the base file plus runner.access: remote, git.workerOriginUrl, verifier.mode: remote and
                         capacity: 3
     git-origin.yaml     PVC, Deployment and Service git-origin
+    networkpolicy.yaml  worker egress to git-origin:9418, daemon ingress from the smoke script's worker pods
     graph.yaml          the graph deploy/smoke.sh sends with PUT /v1/graph
     graph-m5.yaml       graph fragment: SMOKE-M5-PASS and SMOKE-M5-BREAK, sent by the smoke's M5 step after graph.yaml
     fixture/            the files seeded into the origin's repository (test.js is the check)
@@ -209,6 +224,69 @@ The daemon offers verify jobs only under `verifier.mode: remote` in `orchestrato
 The pods mount no Secret and no volume claim, and their environment holds no database variable, no `envFrom` and no variable read from a Secret: a verifier reaches the daemon's API and origin, never the store. The claim reads no credential until the hardening milestone (see "Who this layout is for").
 
 On SIGTERM (a deletion, a rollout or a scale-down) the loop kills the check, releases its job with reason `podTerminating`, and exits 0; the daemon offers the job again. SIGINT does the same. The signal aborts any call in flight, which is then sent again with about 6 seconds left at most (5000 ms, plus the 1000 ms floor a fetch started near that limit still gets), and no result post starts after it; a result post refused after the signal is also followed by that release (specs/verifier-pool "Verifier termination: refused result post" and "Verifier termination: bounded calls"). The Deployment keeps Kubernetes' default grace of 30 seconds, which covers this, and has no preStop hook: the container's command is the loop itself.
+
+### Resources
+
+Every container of the three Deployments declares requests and limits:
+
+| Deployment / container | Requests | Limits | Why |
+|---|---|---|---|
+| `orchestrator` / `clone` (init) | 100m, 128Mi | 1 CPU, 1Gi | one `git clone` |
+| `orchestrator` / `orchestrator` | 250m, 512Mi | 2 CPU, 2Gi | the daemon, plus the project's check command under `verifier.mode: local` |
+| `orchestrator-worker` / `worker` | 250m, 512Mi | 2 CPU, 4Gi | one agent at a time and the commands it runs (build, tests) |
+| `orchestrator-verifier` / `verifier` | 250m, 512Mi | 2 CPU, 2Gi | one check command at a time |
+
+The requests are small so that the kind overlay (the daemon, git-origin, Postgres, one verifier and two workers) schedules on one node. The limits leave room for a project's own build and tests; a heavier project raises them with a patch in its overlay, the same way the kind overlay patches the replicas. A container that exceeds its memory limit is killed: a worker's launch is then handed back by its lease, a verifier's job is offered again, and a daemon restarts from Postgres as after any crash.
+
+### Disruption budget
+
+`deploy/base/pdb.yaml` is a PodDisruptionBudget for the daemon: `minAvailable: 1` with `unhealthyPodEvictionPolicy: AlwaysAllow`. The daemon is one pod, so a voluntary eviction (`kubectl drain`, a node upgrade, the cluster autoscaler) would stop the run until the pod is scheduled again. The budget refuses such an eviction while the daemon is ready, and allows it while the daemon is not ready (a Postgres outage, a pod that never started), so a broken daemon never holds up a drain.
+
+A `kubectl drain` of the daemon's node therefore waits on the daemon pod. To move a ready daemon on purpose, delete its pod (a deletion is not an eviction, and the budget does not apply):
+
+```sh
+kubectl -n orch delete pod -l app.kubernetes.io/name=orchestrator
+```
+
+The new pod resumes the run from Postgres and origin (see "The daemon"); the drain then goes on. The workers and verifiers have no budget: each hands its launch or job back on SIGTERM, so evicting them costs no attempt.
+
+### Network policies
+
+`deploy/base/networkpolicy.yaml` holds two NetworkPolicies. They apply only where the cluster's network plugin enforces NetworkPolicy (kind's default plugin, kindnet, does); elsewhere they are accepted and have no effect. Each selects one set of pods, and policies add up, so an overlay allows more by adding a policy of its own, never by editing these. No policy selects Postgres, git-origin, the smoke script's pods, the daemon's egress or the verifiers' egress: those keep the cluster's default.
+
+**`orchestrator-ingress`** selects the daemon. It admits connections to port 8080 from pods labelled `app.kubernetes.io/name: orchestrator-worker` or `orchestrator-verifier`, in namespace `orch`, and nothing else from another pod.
+
+**`orchestrator-worker-egress`** selects the workers. They may reach:
+
+| Destination | Ports | For |
+|---|---|---|
+| the cluster DNS (`k8s-app: kube-dns` in `kube-system`) | UDP and TCP 53 | resolving the daemon's Service, origin and the model API |
+| the daemon's pods | TCP 8080 | claims, heartbeats, reports, the MCP shim |
+| addresses outside the private ranges | TCP 443, TCP 22 | origin over HTTPS or SSH, and the model API over HTTPS (`api.anthropic.com` for the Claude worker image) |
+
+A NetworkPolicy cannot name a host, so "origin and the model API" is written as public IPv4 and IPv6 addresses on those two ports. The rule excepts `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and `100.64.0.0/10` (the cluster's own pods and Services among them), `169.254.0.0/16` (a cloud's instance metadata endpoint), and IPv6 `fc00::/7` and `fe80::/10`. A worker cannot reach Postgres, the verifiers, another worker, or any in-cluster Service but the daemon's. On kind this was checked by hand from a pod labelled as a worker: the daemon's `/healthz` and `https://api.anthropic.com` answered, Postgres (5432) and the API server (443 on its ClusterIP) timed out, and a pod without the label could not reach the daemon. A connection made in the first instant of a new pod's life went through to Postgres before kindnet had learned the pod: a plugin may enforce a policy only from a moment after the pod starts, so treat the policies as a fence against a worker's agent, not as an exact boundary.
+
+Allowances a deployment adds as policies of its own, in namespace `orch`:
+
+- **An origin inside a private network, or on another port** (a self-hosted git server at `10.1.2.3`, `git://` on 9418): one more egress policy selecting `app.kubernetes.io/name: orchestrator-worker`, with an `ipBlock` or `podSelector` for the origin and its port. The kind overlay's `networkpolicy.yaml` does this for git-origin (`podSelector` `app.kubernetes.io/name: git-origin`, TCP 9418).
+- **A model API behind a proxy or a private endpoint** (an HTTP proxy, a VPC endpoint): one more egress policy for its address and port, the same way.
+- **The project's own commands** that a worker's agent runs (a package registry, a test database): they reach public addresses on 443 only; anything else needs a policy.
+- **Another client of the API** (`orchestrator-ctl` in a pod, an ingress controller once authentication exists): one more ingress policy selecting `app.kubernetes.io/name: orchestrator` with that client's pods. The kind overlay's `networkpolicy.yaml` does this for the smoke script's one-shot worker pods (`app.kubernetes.io/name: orchestrator-smoke-worker`).
+- **A node-local DNS cache** (NodeLocal DNSCache answers on a link-local address such as `169.254.20.10`): the DNS rule names the `kube-dns` pods, so a cluster that serves DNS this way adds an egress policy for that address on UDP and TCP 53.
+- **The verifiers' egress** is not restricted, because a check command may need a toolchain registry. A deployment that restricts it allows DNS, the daemon on 8080 and origin, as for the workers, plus what its check needs.
+
+Operational access that stays open without a policy:
+
+- **The kubelet's probes** come from the pod's own node, which a NetworkPolicy does not filter.
+- **`kubectl port-forward`** connects inside the pod's network namespace, not through the pod network, so `kubectl -n orch port-forward service/orchestrator 8080:8080` reaches the API (the smoke script works this way).
+- **`kubectl exec` and `kubectl logs`** go through the kubelet, not the pod network.
+- **The API server's Service proxy** (`kubectl get --raw /api/v1/namespaces/orch/services/orchestrator:api/proxy/v1/status`) comes from the API server. On a one-node kind cluster that is the pod's own node and passes; on a cluster whose control plane is elsewhere it is refused unless an ingress policy admits the control plane's addresses (an `ipBlock` for them on 8080).
+
+The daemon's own egress (Postgres, origin, DNS) is not restricted.
+
+### Daemon shutdown
+
+On SIGTERM (a deletion, a rollout, an eviction) the daemon drains its API before the server closes (specs/operator-control "Container mode: in-flight requests drained"). It stops listening at once, so a new connection is refused and the pod's readiness probe fails; it closes the idle kept-alive connections; and it ends the long polls: `GET /v1/events?wait=` answers what it has, and a `block` waiting for an operator's answer is not waited for (the agent asks again with the same `seq` after the restart). Every request already dispatched (a report, a claim, a release) is answered in full, with `connection: close`, and its write is durable before the store closes. The drain waits at most 5 seconds from the signal, inside the stop's 8-second limit; whatever is still running then is cut, and a client sees a failed connection and tries again against the new pod. The Deployment keeps Kubernetes' default grace of 30 seconds, which covers this.
 
 ### Claude worker image
 

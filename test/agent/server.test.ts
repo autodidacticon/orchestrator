@@ -208,3 +208,103 @@ describe('ApiServer request body limit (GH-190)', () => {
     expect(calls).toBe(1);
   });
 });
+
+/** See specs/operator-control "Container mode: in-flight requests drained". */
+describe('ApiServer drain', () => {
+  function drainServer(): ApiServer {
+    const store = new SqliteStore(':memory:');
+    stores.push(store);
+    return serve(store);
+  }
+
+  /** A route handler waits on `released`; `inHandler` resolves once it runs. */
+  function gate() {
+    let release!: () => void;
+    let entered!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    const inHandler = new Promise<void>((r) => (entered = r));
+    return { release, released, inHandler, entered };
+  }
+
+  it('answers a request already dispatched in full, refuses new connections meanwhile, and resolves drained', async () => {
+    const server = drainServer();
+    const g = gate();
+    server.addRoute('POST', /^\/v1\/slow$/, async () => {
+      g.entered();
+      await g.released;
+      return { status: 200, body: { ok: true, finished: 'after the drain began' } };
+    });
+    const url = await server.listen(0);
+    const pending = fetch(`${url}/v1/slow`, { method: 'POST', body: '{}' });
+    await g.inHandler;
+    let drainDone = false;
+    const drained = server.drain(10_000).then((r) => {
+      drainDone = true;
+      return r;
+    });
+    expect(server.draining).toBe(true);
+    expect(server.busy).toBe(1);
+    // A new connection is refused while the request runs.
+    await expect(fetch(`${url}/healthz`)).rejects.toThrow();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(drainDone).toBe(false);
+    g.release();
+    const res = await pending;
+    expect(res.status).toBe(200);
+    expect(res.headers.get('connection')).toBe('close');
+    expect(await res.json()).toEqual({ ok: true, finished: 'after the drain began' });
+    expect(await drained).toEqual({ drained: true, busy: 0 });
+    await server.close();
+  });
+
+  it('does not wait for a parked request, and the close cuts it', async () => {
+    const server = drainServer();
+    const g = gate();
+    server.addRoute('POST', /^\/v1\/parked$/, async (req) => {
+      server.park(req);
+      g.entered();
+      return new Promise(() => undefined);
+    });
+    const url = await server.listen(0);
+    const pending = fetch(`${url}/v1/parked`, { method: 'POST', body: '{}' }).then(
+      (r) => r.status,
+      () => 'cut',
+    );
+    await g.inHandler;
+    const started = Date.now();
+    expect(await server.drain(10_000)).toEqual({ drained: true, busy: 0 });
+    expect(Date.now() - started).toBeLessThan(1_000);
+    await server.close();
+    expect(await pending).toBe('cut');
+  });
+
+  it('stops waiting at its bound, reports what is still running, and the close cuts it', async () => {
+    const server = drainServer();
+    const g = gate();
+    server.addRoute('POST', /^\/v1\/stuck$/, async () => {
+      g.entered();
+      return new Promise(() => undefined);
+    });
+    const url = await server.listen(0);
+    const pending = fetch(`${url}/v1/stuck`, { method: 'POST', body: '{}' }).then(
+      (r) => r.status,
+      () => 'cut',
+    );
+    await g.inHandler;
+    const started = Date.now();
+    expect(await server.drain(200)).toEqual({ drained: false, busy: 1 });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(150);
+    await server.close();
+    expect(await pending).toBe('cut');
+  });
+
+  it('with nothing in flight resolves at once, and a close after it, or a second close, is harmless', async () => {
+    const server = drainServer();
+    server.addRoute('GET', /^\/v1\/quick$/, async () => ({ status: 200, body: { ok: true } }));
+    const url = await server.listen(0);
+    expect((await fetch(`${url}/v1/quick`)).status).toBe(200);
+    expect(await server.drain(10_000)).toEqual({ drained: true, busy: 0 });
+    await server.close();
+    await server.close();
+  });
+});

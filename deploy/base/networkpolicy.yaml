@@ -1,0 +1,84 @@
+# Two policies, each selecting one set of pods; every other pod in orch (Postgres, the verifiers' egress, an overlay's
+# own pods) is left as the cluster's default. Policies add up: an overlay allows more by adding a policy, never by
+# editing these. They are enforced only by a network plugin that implements NetworkPolicy. See deploy/README.md
+# "Network policies" for each allowance and the operational access that stays open.
+#
+# The daemon's API takes connections only from the worker and verifier pods, on 8080. The kubelet's probes and
+# kubectl port-forward are not pod-to-pod traffic and still reach it.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values:
+                  - orchestrator-worker
+                  - orchestrator-verifier
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+# The workers reach only the cluster DNS, the daemon's API, and addresses outside the cluster's private ranges on the
+# ports of a git origin (HTTPS 443, SSH 22) and of the model API (HTTPS 443). A NetworkPolicy cannot name a host, so
+# "origin and the model API" is written as public addresses on those ports; the link-local range, which holds a cloud's
+# instance metadata endpoint, is excluded. An origin inside a private network, or on another port, needs one more policy
+# (see deploy/README.md "Network policies"; the kind overlay adds one for its git-origin).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator-worker-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator-worker
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator
+      ports:
+        - protocol: TCP
+          port: 8080
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 169.254.0.0/16
+              - 100.64.0.0/10
+        - ipBlock:
+            cidr: ::/0
+            except:
+              - fc00::/7
+              - fe80::/10
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 22

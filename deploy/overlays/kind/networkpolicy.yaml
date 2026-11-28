@@ -1,0 +1,42 @@
+# What the kind overlay adds to the base's network policies (policies add up; the base's are unchanged):
+# - the workers' origin is git-origin, inside the cluster on git:// port 9418, which the base's public-address rule
+#   does not cover;
+# - deploy/smoke.sh's one-shot worker pods (smoke-worker, smoke-term), labelled orchestrator-smoke-worker, call the
+#   daemon's API. Their own egress is not restricted: no policy selects them.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator-worker-egress-git-origin
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator-worker
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: git-origin
+      ports:
+        - protocol: TCP
+          port: 9418
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orchestrator-ingress-smoke-workers
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: orchestrator-smoke-worker
+      ports:
+        - protocol: TCP
+          port: 8080

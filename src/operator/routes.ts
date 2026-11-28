@@ -391,7 +391,8 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
       return { upTo, events: orch.store.listEvents({ afterSeq: after, kinds, limit }).filter((e) => e.seq <= upTo) };
     };
     let read = durableEvents();
-    while (read.events.length === 0 && Date.now() < deadline) {
+    // A draining server ends the wait and answers what it has. See specs/operator-control "Container mode: in-flight requests drained".
+    while (read.events.length === 0 && Date.now() < deadline && !server.draining) {
       await new Promise((r) => setTimeout(r, 200));
       read = durableEvents();
     }

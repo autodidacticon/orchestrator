@@ -1492,7 +1492,7 @@ export class Orchestrator implements OrchestratorCore {
    * One agent operation. `opts.connected` tells whether the caller is still there to read the answer (the HTTP route
    * passes its socket's state); without it the caller is taken to be there.
    */
-  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { connected?: () => boolean } = {}): Promise<ApiResponse> {
+  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
     const launch = this.authenticate(launchId, token);
     if (!launch) return { status: 401, body: { error: 'unauthorized' } };
     // Integer fields are checked before anything is written, the lease renewal included. See specs/agent-protocol "Integer fields".
@@ -1524,7 +1524,7 @@ export class Orchestrator implements OrchestratorCore {
       case 'report':
         return this.handleReport(launch, body);
       case 'block':
-        return this.handleBlock(launch, body);
+        return this.handleBlock(launch, body, opts.onWait);
     }
   }
 
@@ -1702,7 +1702,8 @@ export class Orchestrator implements OrchestratorCore {
     return [];
   }
 
-  private async handleBlock(launch: Launch, body: Record<string, unknown>): Promise<ApiResponse> {
+  /** `onWait` is called once the question is recorded and the call starts waiting for its answer (the HTTP route parks the request). */
+  private async handleBlock(launch: Launch, body: Record<string, unknown>, onWait?: () => void): Promise<ApiResponse> {
     const seq = this.seqOf(body);
     if (seq === undefined) return { status: 400, body: { error: 'seq required' } };
     const dup = this.store.getDedup(launch.launchId, seq);
@@ -1710,7 +1711,7 @@ export class Orchestrator implements OrchestratorCore {
     const entry = this.entry(launch.taskId);
     // Replay while still waiting: re-attach to the same question.
     if (entry.status.kind === 'waiting' && entry.status.seq === seq && entry.lease?.launchId === launch.launchId) {
-      return this.waitFor(launch.launchId, seq);
+      return this.waitFor(launch.launchId, seq, onWait);
     }
     if (entry.status.kind === 'running' && launch.pendingAnswer?.seq === seq) {
       return { status: 200, body: { answer: launch.pendingAnswer.answer } };
@@ -1739,14 +1740,15 @@ export class Orchestrator implements OrchestratorCore {
     });
     crashPoint('api.afterEventCommit');
     this.wake();
-    return this.waitFor(launch.launchId, seq);
+    return this.waitFor(launch.launchId, seq, onWait);
   }
 
-  private waitFor(launchId: string, seq: number): Promise<ApiResponse> {
+  private waitFor(launchId: string, seq: number, onWait?: () => void): Promise<ApiResponse> {
     return new Promise<ApiResponse>((resolve) => {
       const list = this.waiters.get(launchId) ?? [];
       list.push({ seq, resolve });
       this.waiters.set(launchId, list);
+      onWait?.();
     });
   }
 

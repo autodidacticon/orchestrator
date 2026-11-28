@@ -37,6 +37,13 @@ spec:
               git clone "$REPO_URL" /data/repo
               # The mounted orchestrator.yaml is not part of the project.
               grep -qxF /orchestrator.yaml /data/repo/.git/info/exclude 2>/dev/null || echo /orchestrator.yaml >> /data/repo/.git/info/exclude
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
           volumeMounts:
             - name: data
               mountPath: /data
@@ -66,14 +73,39 @@ spec:
           ports:
             - name: api
               containerPort: 8080
+          # The daemon checks submissions in its own container under verifier.mode: local, so the limits leave room for
+          # the project's check command; raise them for a heavier check. See deploy/README.md "Resources".
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          # Probes: see deploy/README.md "Probes". The startup probe gives the first answer up to 5 minutes (opening the
+          # store, taking the run lock, fetching origin); liveness then restarts a daemon whose process stops serving
+          # for a minute. Liveness never reads /readyz: a Postgres outage makes the daemon unready, not restarted.
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: api
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 60
           livenessProbe:
             httpGet:
               path: /healthz
               port: api
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 6
           readinessProbe:
             httpGet:
               path: /readyz
               port: api
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
           volumeMounts:
             - name: data
               mountPath: /data

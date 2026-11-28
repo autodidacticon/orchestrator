@@ -1,0 +1,15 @@
+# The daemon is one pod (Recreate; the Postgres run lock refuses a second writer), so a voluntary eviction (kubectl
+# drain, a node upgrade, the cluster autoscaler) would stop the run until the pod is scheduled again. minAvailable: 1
+# refuses such evictions while the daemon is ready; AlwaysAllow lets an unready daemon (a Postgres outage, a pod that
+# never started) be evicted, so a broken daemon never holds up a drain. To move a ready daemon on purpose, delete its
+# pod (a delete is not an eviction). See deploy/README.md "Disruption budget".
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: orchestrator
+spec:
+  minAvailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orchestrator

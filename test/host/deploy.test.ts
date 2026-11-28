@@ -38,8 +38,19 @@ describe.skipIf(!hasKubectl)('reference manifests', () => {
   const base = hasKubectl ? render('deploy/base') : [];
   const kind = hasKubectl ? render('deploy/overlays/kind') : [];
 
-  it('base renders the namespace, config, Postgres cluster, daemon, service, worker and verifier Deployments, and no volume claim', () => {
-    expect(kinds(base)).toEqual(['Cluster/postgres', 'ConfigMap/orchestrator-config', 'Deployment/orchestrator', 'Deployment/orchestrator-verifier', 'Deployment/orchestrator-worker', 'Namespace/orch', 'Service/orchestrator']);
+  it('base renders the namespace, config, Postgres cluster, daemon, service, worker and verifier Deployments, the daemon PDB and the two NetworkPolicies, and no volume claim', () => {
+    expect(kinds(base)).toEqual([
+      'Cluster/postgres',
+      'ConfigMap/orchestrator-config',
+      'Deployment/orchestrator',
+      'Deployment/orchestrator-verifier',
+      'Deployment/orchestrator-worker',
+      'Namespace/orch',
+      'NetworkPolicy/orchestrator-ingress',
+      'NetworkPolicy/orchestrator-worker-egress',
+      'PodDisruptionBudget/orchestrator',
+      'Service/orchestrator',
+    ]);
     for (const r of base) if (r.kind !== 'Namespace') expect(r.metadata.namespace).toBe('orch');
   });
 
@@ -102,7 +113,15 @@ describe.skipIf(!hasKubectl)('reference manifests', () => {
 
   it('the kind overlay adds git-origin and points REPO_URL at it', () => {
     expect(kinds(kind)).toEqual(
-      [...kinds(base), 'ConfigMap/git-origin-fixture', 'Deployment/git-origin', 'PersistentVolumeClaim/git-origin-data', 'Service/git-origin'].sort(),
+      [
+        ...kinds(base),
+        'ConfigMap/git-origin-fixture',
+        'Deployment/git-origin',
+        'NetworkPolicy/orchestrator-ingress-smoke-workers',
+        'NetworkPolicy/orchestrator-worker-egress-git-origin',
+        'PersistentVolumeClaim/git-origin-data',
+        'Service/git-origin',
+      ].sort(),
     );
     const origin = find(kind, 'Deployment', 'git-origin').spec.template.spec;
     expect(origin.containers[0].command).toEqual(expect.arrayContaining(['git', 'daemon', '--enable=receive-pack', '--base-path=/srv/git']));
@@ -197,6 +216,97 @@ describe.skipIf(!hasKubectl)('reference manifests', () => {
     expect(baseCfg.verifier).toBeUndefined();
     const strip = (c: Record<string, any>) => ({ ...c, capacity: undefined, verifier: undefined, runner: { ...c.runner, access: undefined }, git: { ...c.git, workerOriginUrl: undefined } });
     expect(JSON.parse(JSON.stringify(strip(kindCfg)))).toEqual(JSON.parse(JSON.stringify(strip(baseCfg))));
+  });
+
+  // See specs/cluster-runtime "Resources and probe timings".
+  for (const [label, rs] of [['base', base], ['kind overlay', kind]] as const) {
+    it(`the ${label} gives every container of the daemon, worker and verifier Deployments requests and limits, and the daemon startup, liveness and readiness probes on the health endpoints`, () => {
+      for (const name of ['orchestrator', 'orchestrator-worker', 'orchestrator-verifier']) {
+        const pod = find(rs, 'Deployment', name).spec.template.spec;
+        const containers = [...(pod.initContainers ?? []), ...pod.containers] as Array<{ name: string; resources?: any }>;
+        for (const c of containers) {
+          for (const k of ['requests', 'limits'] as const) {
+            expect(c.resources?.[k]?.cpu, `${name}/${c.name} ${k}.cpu`).toBeTruthy();
+            expect(c.resources?.[k]?.memory, `${name}/${c.name} ${k}.memory`).toBeTruthy();
+          }
+        }
+      }
+      const [daemon] = find(rs, 'Deployment', 'orchestrator').spec.template.spec.containers;
+      // Liveness and startup read /healthz only: a store outage makes the daemon unready, never restarted.
+      expect(daemon.startupProbe).toEqual({ httpGet: { path: '/healthz', port: 'api' }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 60 });
+      expect(daemon.livenessProbe).toEqual({ httpGet: { path: '/healthz', port: 'api' }, periodSeconds: 10, timeoutSeconds: 5, failureThreshold: 6 });
+      expect(daemon.readinessProbe).toEqual({ httpGet: { path: '/readyz', port: 'api' }, periodSeconds: 5, timeoutSeconds: 5, failureThreshold: 3 });
+      expect(daemon.ports).toEqual([{ name: 'api', containerPort: 8080 }]);
+    });
+  }
+
+  // See specs/cluster-runtime "Daemon disruption budget".
+  it('the PodDisruptionBudget selects the daemon pods only, refuses evicting a ready daemon, and lets an unready one go', () => {
+    const pdb = find(base, 'PodDisruptionBudget', 'orchestrator');
+    expect(pdb.spec).toEqual({ minAvailable: 1, unhealthyPodEvictionPolicy: 'AlwaysAllow', selector: { matchLabels: { 'app.kubernetes.io/name': 'orchestrator' } } });
+    expect(find(base, 'Deployment', 'orchestrator').spec.template.metadata.labels['app.kubernetes.io/name']).toBe('orchestrator');
+  });
+
+  // See specs/cluster-runtime "Network policies".
+  it('the daemon ingress policy admits the worker and verifier pods on 8080 only', () => {
+    const np = find(base, 'NetworkPolicy', 'orchestrator-ingress').spec;
+    expect(np.podSelector).toEqual({ matchLabels: { 'app.kubernetes.io/name': 'orchestrator' } });
+    expect(np.policyTypes).toEqual(['Ingress']);
+    expect(np.ingress).toEqual([
+      {
+        from: [{ podSelector: { matchExpressions: [{ key: 'app.kubernetes.io/name', operator: 'In', values: ['orchestrator-worker', 'orchestrator-verifier'] }] } }],
+        ports: [{ protocol: 'TCP', port: 8080 }],
+      },
+    ]);
+    // The workers and verifiers carry the labels the policy names.
+    for (const name of ['orchestrator-worker', 'orchestrator-verifier']) expect(find(base, 'Deployment', name).spec.template.metadata.labels['app.kubernetes.io/name']).toBe(name);
+  });
+
+  it('the worker egress policy allows only cluster DNS, the daemon on 8080, and public addresses on 443 and 22', () => {
+    const np = find(base, 'NetworkPolicy', 'orchestrator-worker-egress').spec;
+    expect(np.podSelector).toEqual({ matchLabels: { 'app.kubernetes.io/name': 'orchestrator-worker' } });
+    expect(np.policyTypes).toEqual(['Egress']);
+    const [dns, daemon, out, ...rest] = np.egress;
+    expect(rest).toEqual([]);
+    expect(dns).toEqual({
+      to: [{ namespaceSelector: { matchLabels: { 'kubernetes.io/metadata.name': 'kube-system' } }, podSelector: { matchLabels: { 'k8s-app': 'kube-dns' } } }],
+      ports: [
+        { protocol: 'UDP', port: 53 },
+        { protocol: 'TCP', port: 53 },
+      ],
+    });
+    expect(daemon).toEqual({ to: [{ podSelector: { matchLabels: { 'app.kubernetes.io/name': 'orchestrator' } } }], ports: [{ protocol: 'TCP', port: 8080 }] });
+    expect(out.ports).toEqual([
+      { protocol: 'TCP', port: 443 },
+      { protocol: 'TCP', port: 22 },
+    ]);
+    // Public addresses only: the private ranges (the cluster's own pods and Services among them), link-local (cloud
+    // instance metadata) and carrier-grade NAT are excepted.
+    expect(out.to).toEqual([
+      { ipBlock: { cidr: '0.0.0.0/0', except: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '169.254.0.0/16', '100.64.0.0/10'] } },
+      { ipBlock: { cidr: '::/0', except: ['fc00::/7', 'fe80::/10'] } },
+    ]);
+    // No other policy in the base selects a pod: Postgres and the verifiers' egress keep the cluster's default.
+    expect(base.filter((r) => r.kind === 'NetworkPolicy').map((r) => r.metadata.name).sort()).toEqual(['orchestrator-ingress', 'orchestrator-worker-egress']);
+  });
+
+  it('the kind overlay adds worker egress to git-origin on 9418 and daemon ingress from the smoke script pods, and leaves the base policies as they are', () => {
+    for (const name of ['orchestrator-ingress', 'orchestrator-worker-egress']) expect(find(kind, 'NetworkPolicy', name)).toEqual(find(base, 'NetworkPolicy', name));
+    const git = find(kind, 'NetworkPolicy', 'orchestrator-worker-egress-git-origin').spec;
+    expect(git).toEqual({
+      podSelector: { matchLabels: { 'app.kubernetes.io/name': 'orchestrator-worker' } },
+      policyTypes: ['Egress'],
+      egress: [{ to: [{ podSelector: { matchLabels: { 'app.kubernetes.io/name': 'git-origin' } } }], ports: [{ protocol: 'TCP', port: 9418 }] }],
+    });
+    expect(find(kind, 'Deployment', 'git-origin').spec.template.metadata.labels['app.kubernetes.io/name']).toBe('git-origin');
+    const smoke = find(kind, 'NetworkPolicy', 'orchestrator-ingress-smoke-workers').spec;
+    expect(smoke).toEqual({
+      podSelector: { matchLabels: { 'app.kubernetes.io/name': 'orchestrator' } },
+      policyTypes: ['Ingress'],
+      ingress: [{ from: [{ podSelector: { matchLabels: { 'app.kubernetes.io/name': 'orchestrator-smoke-worker' } } }], ports: [{ protocol: 'TCP', port: 8080 }] }],
+    });
+    // The label the smoke script gives its one-shot worker pods.
+    expect(readFileSync(path.join(root, 'deploy/smoke.sh'), 'utf8')).toContain('--labels=app.kubernetes.io/name=orchestrator-smoke-worker');
   });
 
   it('the kind overlay keeps one ready task for the smoke script to send, and the daemon mounts the ConfigMap', () => {

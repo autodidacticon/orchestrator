@@ -31,7 +31,9 @@ export class ApiServer {
     this.server.keepAliveTimeout = 5_000;
     this.addRoute('POST', /^\/v1\/launches\/([^/]+)\/(heartbeat|report|block|log)$/, async (req, body, [launchId, op]) => {
       const token = bearer(req);
-      return this.orch.agentCall(launchId as string, token, op as AgentOp, body);
+      // A block waiting for its answer is parked: a drain does not wait for it, and the agent asks again with the same
+      // seq after the restart. See specs/operator-control "Container mode: in-flight requests drained".
+      return this.orch.agentCall(launchId as string, token, op as AgentOp, body, { onWait: () => this.park(req) });
     });
     this.addRoute('GET', /^\/v1\/launches\/([^/]+)\/inbox$/, async (req, _body, [launchId]) => {
       // The inbox removes the notices it hands out only while the caller is still there to read them. See specs/agent-protocol "Inbox notices handed out once".
@@ -62,14 +64,108 @@ export class ApiServer {
     return url;
   }
 
+  /**
+   * True once `beginDrain` (or `close`) has run: no new connection is accepted, and a long poll
+   * (`GET /v1/events?wait=`) stops waiting and answers what it has.
+   */
+  get draining(): boolean {
+    return this.drainStarted;
+  }
+
+  /**
+   * A request that waits for something only another party can bring (a `block` waiting for its answer) is parked: the
+   * drain does not wait for it, and `close` cuts its connection. Its writes were made before it parked.
+   */
+  park(req: http.IncomingMessage): void {
+    const entry = this.inFlight.get(req);
+    if (!entry) return;
+    entry.parked = true;
+    this.settle();
+  }
+
+  /** Requests dispatched and not yet answered, parked ones excluded. */
+  get busy(): number {
+    let n = 0;
+    for (const e of this.inFlight.values()) if (!e.parked) n++;
+    return n;
+  }
+
+  /**
+   * The first half of a graceful stop: stop accepting connections, close the idle keep-alive ones, and end the long
+   * polls. Requests already dispatched go on; their responses carry `connection: close`. Idempotent.
+   * See specs/operator-control "Container mode: in-flight requests drained".
+   */
+  beginDrain(): void {
+    if (this.draining) return;
+    this.drainStarted = true;
+    this.closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
+    this.server.closeIdleConnections();
+    // The client of a request still running learns from its response that the connection ends with it.
+    for (const { res } of this.inFlight.values()) if (!res.headersSent) res.setHeader('connection', 'close');
+  }
+
+  /**
+   * Begin the drain, then wait until every dispatched request that is not parked has been answered, at most
+   * `timeoutMs`. Resolves with whether the drain finished and how many requests were still running at the bound.
+   */
+  async drain(timeoutMs: number): Promise<{ drained: boolean; busy: number }> {
+    this.beginDrain();
+    if (this.busy === 0) return { drained: true, busy: 0 };
+    let timer: NodeJS.Timeout | undefined;
+    const settled = new Promise<void>((resolve) => this.settleWaiters.push(resolve));
+    const timedOut = new Promise<void>((resolve) => (timer = setTimeout(resolve, Math.max(0, timeoutMs))));
+    await Promise.race([settled, timedOut]);
+    clearTimeout(timer);
+    const busy = this.busy;
+    return { drained: busy === 0, busy };
+  }
+
+  /** Stop at once: no drain wait, every open connection (a parked block, a request past the drain's bound) is cut. */
   async close(): Promise<void> {
-    // Close open connections (a long-polling block or inbox) before waiting, or the close callback waits for them.
-    const closed = new Promise<void>((resolve) => this.server.close(() => resolve()));
+    this.beginDrain();
+    // Close open connections before waiting, or the close callback waits for them.
     this.server.closeAllConnections();
-    await closed;
+    await this.closed;
+  }
+
+  private drainStarted = false;
+  private closed: Promise<void> = Promise.resolve();
+  /** Each dispatched request, and whether it is parked. */
+  private readonly inFlight = new Map<http.IncomingMessage, { res: http.ServerResponse; parked: boolean }>();
+  private settleWaiters: Array<() => void> = [];
+
+  private settle(): void {
+    if (this.busy > 0) return;
+    const waiters = this.settleWaiters;
+    this.settleWaiters = [];
+    for (const w of waiters) w();
   }
 
   private async dispatch(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
+    // A request that reaches a draining server on a connection kept alive is not started: the socket is closed
+    // unanswered, which a client retries as a connection failure. See specs/operator-control "Container mode: in-flight requests drained".
+    if (this.draining) {
+      req.socket.destroy();
+      return;
+    }
+    this.inFlight.set(req, { res, parked: false });
+    try {
+      await this.route(req, res);
+      // Answered once the response has been handed to the socket (or the connection is gone), so that a close after
+      // the drain cannot cut a response still being written.
+      if (!res.writableFinished && !res.destroyed) {
+        await new Promise<void>((resolve) => {
+          res.once('finish', resolve);
+          res.once('close', resolve);
+        });
+      }
+    } finally {
+      this.inFlight.delete(req);
+      this.settle();
+    }
+  }
+
+  private async route(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     // Refused before routing, before activity is counted and before the body is read. See specs/operator-control "Requests from another origin are refused".
     const refused = refusal(req, this.acceptedHosts);
     if (refused) {

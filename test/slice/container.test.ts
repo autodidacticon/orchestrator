@@ -7,6 +7,7 @@
 import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import net from 'node:net';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { pidAlive } from '../../src/runner/subprocess.js';
@@ -174,5 +175,53 @@ describe('container-mode daemon lifecycle', () => {
     expect((await d.exited).code).toBe(0);
     expect(readDaemonJson(d.runDir)?.exit?.reason).toBe('signal');
     expectJsonLines(d.stderr());
+  }, 60_000);
+
+  // See specs/operator-control "Container mode: in-flight requests drained".
+  it('SIGTERM drains: a request in flight is answered in full, a long poll answers early, new connections are refused, and the daemon exits 0', async () => {
+    const d = runDaemon(['checkCommand: "true"', 'daemon: { idleExitMs: 0 }']);
+    const url = await urlOf(d);
+    await waitFor(async () => Boolean((await health(url))?.['finished']), 30_000);
+    const { hostname, port } = new URL(url);
+
+    // A request whose headers and half its body have arrived: dispatched, still reading its body.
+    const body = JSON.stringify({ seq: 1, progress: 'drain' });
+    const sock = net.connect(Number(port), hostname);
+    await new Promise<void>((resolve, reject) => {
+      sock.once('connect', resolve);
+      sock.once('error', reject);
+    });
+    let answer = '';
+    sock.on('data', (b: Buffer) => (answer += b.toString()));
+    const sockClosed = new Promise<void>((resolve) => sock.on('close', () => resolve()));
+    sock.write(`POST /v1/launches/no-such-launch/heartbeat HTTP/1.1\r\nHost: ${hostname}:${port}\r\ncontent-type: application/json\r\ncontent-length: ${Buffer.byteLength(body)}\r\n\r\n`);
+    sock.write(body.slice(0, 5));
+    // A long poll for events that will never come.
+    const poll = fetch(`${url}/v1/events?after=999999999&wait=60000`).then(async (r) => ({ status: r.status, body: (await r.json()) as { events: unknown[] } }));
+    await new Promise((r) => setTimeout(r, 1_000));
+
+    const sentAt = Date.now();
+    d.child.kill('SIGTERM');
+    await waitFor(() => d.stderr().includes('"shutting down"'), 5_000);
+    // The listener is closed: a new connection gets no answer.
+    expect(await health(url, 500)).toBeUndefined();
+    // The long poll answered at the drain with what it had, long before its 60 s.
+    expect(await poll).toMatchObject({ status: 200, body: { events: [] } });
+    expect(pidAlive(d.child.pid as number)).toBe(true);
+    // The rest of the body: the request completes with its full answer, and the connection ends with it.
+    sock.write(body.slice(5));
+    await sockClosed;
+    expect(answer).toMatch(/^HTTP\/1\.1 401 /);
+    expect(answer.toLowerCase()).toContain('connection: close');
+    expect(JSON.parse(answer.slice(answer.indexOf('\r\n\r\n') + 4))).toEqual({ error: 'unauthorized' });
+
+    const exit = await d.exited;
+    expect(exit.code).toBe(0);
+    expect(exit.at - sentAt).toBeLessThan(8_000);
+    const msgs = d.stderr().split('\n').filter(Boolean).map((l) => (JSON.parse(l) as { msg: string }).msg);
+    expect(msgs).toContain('drained');
+    expect(msgs).not.toContain('drain bound elapsed; cutting the requests still in flight');
+    expect(msgs).not.toContain('shutdown grace elapsed; exiting with work in flight');
+    expect(readDaemonJson(d.runDir)?.exit?.reason).toBe('signal');
   }, 60_000);
 });

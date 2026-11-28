@@ -10,6 +10,7 @@ labels:
 resources:
   - ../../base
   - git-origin.yaml
+  - networkpolicy.yaml
 configMapGenerator:
   # One key per fixture file; kustomize has no globs here, so a new fixture file is listed too.
   - name: git-origin-fixture

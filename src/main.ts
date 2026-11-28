@@ -60,6 +60,11 @@ export const stderrLogger: Logger = makeStderrLogger(logFormatOf(), (line) => pr
 
 /** How long a signalled shutdown may wait for the in-flight tick and verifier job before exiting anyway. */
 const SHUTDOWN_GRACE_MS = 8_000;
+/**
+ * How long, from the signal, a shutdown waits for the API requests already dispatched to be answered before it cuts
+ * them. Inside SHUTDOWN_GRACE_MS, so the store's close still has time. See specs/operator-control "Container mode: in-flight requests drained".
+ */
+const SHUTDOWN_DRAIN_MS = 5_000;
 
 export const USAGE = `orchestrator: the daemon.
 
@@ -436,7 +441,15 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       stderrLogger.warn('shutdown grace elapsed; exiting with work in flight', { graceMs: SHUTDOWN_GRACE_MS });
       process.exit(0);
     }, SHUTDOWN_GRACE_MS).unref();
+    // Drain: no new connection from here on, while the requests already dispatched (and their writes' durability) are
+    // answered during the stop and after it, up to SHUTDOWN_DRAIN_MS from the signal. A block waiting for its answer
+    // does not hold the drain; the close cuts it, and anything still running at the bound. See specs/operator-control "Container mode: in-flight requests drained".
+    const drainUntil = Date.now() + SHUTDOWN_DRAIN_MS;
+    server.beginDrain();
     await orch.stop({ reap });
+    const drain = await server.drain(drainUntil - Date.now());
+    if (drain.drained) stderrLogger.info('drained', { cause });
+    else stderrLogger.warn('drain bound elapsed; cutting the requests still in flight', { cause, busy: drain.busy, drainMs: SHUTDOWN_DRAIN_MS });
     await server.close();
     takeDigest();
     const { unflushedBatches, rejected } = await opened.close();

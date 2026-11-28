@@ -40,6 +40,15 @@ spec:
               value: http://orchestrator.orch.svc:8080
             - name: ORCH_WORKER_CACHE
               value: /var/cache/orchestrator
+          # One agent at a time, plus the project's own commands it runs (build, tests); raise the limits for a heavier
+          # project. See deploy/README.md "Resources".
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "2"
+              memory: 4Gi
           volumeMounts:
             - name: clone-cache
               mountPath: /var/cache/orchestrator
