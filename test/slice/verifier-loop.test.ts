@@ -238,12 +238,13 @@ describe('slice: the verifier loop against a daemon with API tokens (GH-34)', ()
     expect(await denied.exited).toBe(1);
     expect(lines(denied.stdout(), 'claim-refused')).toHaveLength(1);
     const w = startLoop(h, { POD_NAME: 'w-1', ORCH_WORKER_AGENT: 'scripted', ORCH_WORKER_CACHE: path.join(f.dir, 'cache-1'), ORCH_WORKER_TOKEN: tokens.worker });
-    const v = startVerifier(h, verifierEnv(path.join(f.dir, 'vcache'), { POD_NAME: 'v-1', ORCH_VERIFIER_MAX_JOBS: '1', ORCH_WORKER_TOKEN: tokens.worker, ORCH_OPERATOR_TOKEN: tokens.operator }));
+    const v = startVerifier(h, verifierEnv(path.join(f.dir, 'vcache'), { POD_NAME: 'v-1', ORCH_VERIFIER_MAX_JOBS: '1', ORCH_WORKER_TOKEN: tokens.worker, ORCH_OPERATOR_TOKEN: tokens.operator, ORCH_VERIFIER_ENV: 'ORCH_*' }));
     await tickUntilExited(h, [w, v]);
     expect(await v.exited, v.stderr()).toBe(0);
     expect(await w.exited, w.stderr()).toBe(0);
     await tickUntil(h, () => h.orch.entry('T1').status.kind === 'done', 'T1 done');
-    // The check (`env`) printed its environment to the loop's stderr: no token is in it.
+    // The check (`env`) printed its environment to the loop's stderr. Its allowlist (GH-36) names ORCH_* through
+    // ORCH_VERIFIER_ENV, so ORCH_API passes, but no token is in it even though the pattern matches both names.
     expect(v.stderr()).toMatch(/^ORCH_API=/m);
     expect(v.stderr()).not.toMatch(/^ORCH_(WORKER|OPERATOR)_TOKEN=/m);
     expect(v.stderr()).not.toContain(tokens.worker);

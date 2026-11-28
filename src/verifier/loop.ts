@@ -11,6 +11,7 @@ import { readdir, rm } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
 import { isEntrypoint } from '../entry.js';
+import { type EnvPolicy, loopEnvPolicy, setEnvPolicy } from '../runs/childEnv.js';
 import { type ApiCall, apiClient, type ApiResult, realSleep, TERMINATION_CALL_MS } from '../worker/http.js';
 import { Backoff, heartbeatEveryMs, type Schedule } from '../worker/loop.js';
 import { POD_TERMINATING } from '../worker/terminate.js';
@@ -44,6 +45,8 @@ export interface VerifierSettings {
   backoffMaxMs: number;
   /** How long connection failures are retried (`ORCH_RETRY_WINDOW_MS`). */
   retryWindowMs: number;
+  /** The allowlist settings (`ORCH_VERIFIER_ENV`, `ORCH_GIT_ENV`, `ORCH_GIT_SSH_KEY_FILE`, ...); the entry applies them process-wide. */
+  envPolicy?: EnvPolicy;
 }
 
 function nonNegative(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
@@ -69,6 +72,7 @@ export function verifierSettings(env: NodeJS.ProcessEnv, host: () => string = ho
     backoffMs,
     backoffMaxMs: Math.max(backoffMs, nonNegative(env, 'ORCH_VERIFIER_BACKOFF_MAX_MS', DEFAULT_BACKOFF_MAX_MS)),
     retryWindowMs: nonNegative(env, 'ORCH_RETRY_WINDOW_MS', DEFAULT_RETRY_WINDOW_MS),
+    ...loopEnvPolicy(env),
   };
 }
 
@@ -392,6 +396,12 @@ the job. Environment:
   ORCH_RETRY_WINDOW_MS          how long connection failures are retried (default ${DEFAULT_RETRY_WINDOW_MS})
   ORCH_WORKER_TOKEN             the daemon's worker token, from a Secret; required when the daemon sets one
                                 (never passed to the check)
+  ORCH_VERIFIER_ENV             names (or NAME_* patterns) the check gets from this environment, added
+                                to the built-in verifier allowlist; model, operator and git credentials
+                                are never passed
+  ORCH_GIT_ENV                  names added to the built-in allowlist of git subprocesses
+  ORCH_GIT_SSH_KEY_FILE         a mounted private key: git gets GIT_SSH_COMMAND naming it
+  ORCH_GIT_KNOWN_HOSTS_FILE     a mounted known_hosts file checked strictly with that key
 `;
 
 if (isEntrypoint(import.meta.url)) {
@@ -401,6 +411,7 @@ if (isEntrypoint(import.meta.url)) {
     let settings: VerifierSettings;
     try {
       settings = verifierSettings(process.env);
+      if (settings.envPolicy) setEnvPolicy(settings.envPolicy);
     } catch (e) {
       process.stderr.write(`orchestrator-verifier: ${message(e)}\n`);
       process.exit(2);

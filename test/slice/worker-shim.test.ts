@@ -83,6 +83,7 @@ describe('slice: the worker loop with an agent that reports through the shim', (
       ORCH_WORKER_CACHE: cache,
       ORCH_WORKER_MAX_LAUNCHES: '1',
       AGENT_LOG: agentLog,
+      ORCH_RUNNER_ENV: 'AGENT_LOG',
     });
     // No tick while the loop runs: the verifier does not start, so the task stays submitted. A task under verification
     // holds the idle limit off, so the loop ends after its one launch.

@@ -8,9 +8,9 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultConfig } from '../../src/config.js';
-import { childEnv, clearWithheldStoreUrls, isolationEnv, LIBPQ_VARS, postgresInputsWithoutKind, setStoreWithholding, storeWithholding, storeWithholdingFor, withholdStoreUrl, withoutStore } from '../../src/runs/childEnv.js';
+import { childEnv, clearWithheldStoreUrls, isolationEnv, LIBPQ_VARS, postgresInputsWithoutKind, resetEnvPolicy, setEnvPolicy, setStoreWithholding, storeWithholding, storeWithholdingFor, withholdStoreUrl, withoutStore } from '../../src/runs/childEnv.js';
 import { type Resolved, storeReportOf } from '../../src/runs/resolve.js';
 import { makeSlice, scriptedAgent, single, tsxLoader, type SliceHarness } from '../slice/harness.js';
 
@@ -34,7 +34,16 @@ const SET = { DATABASE_URL: URL, DATABASE_URL_FILE: '/run/secrets/db/uri', ORCH_
 
 let h: SliceHarness | undefined;
 let tmp: string | undefined;
+/**
+ * Every name this file sets is allowlisted for every child (GH-36), so what is removed below is removed by
+ * withholding, not by the allowlist.
+ */
+beforeEach(() => {
+  const names = Object.keys(SET);
+  setEnvPolicy({ runner: names, verifier: names, git: names });
+});
 afterEach(async () => {
+  resetEnvPolicy();
   await h?.cleanup();
   h = undefined;
   if (tmp) rmSync(tmp, { recursive: true, force: true });

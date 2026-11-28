@@ -9,14 +9,19 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { clearWithheldStoreUrls, LIBPQ_VARS, setStoreWithholding, withholdStoreUrl } from '../../src/runs/childEnv.js';
+import { clearWithheldStoreUrls, LIBPQ_VARS, resetEnvPolicy, setEnvPolicy, setStoreWithholding, withholdStoreUrl } from '../../src/runs/childEnv.js';
 import type { Launch } from '../../src/state/store.js';
 import { git } from '../../src/workspace/git.js';
 import { GitWorkspace } from '../../src/workspace/git-workspace.js';
 import { makeRepo } from './harness.js';
 
 const URL = 'postgres://orch:s3cret-pw@db.internal:5432/orch';
-const SAVED = ['DATABASE_URL', 'DATABASE_URL_FILE', 'ORCH_RUN_ID', 'ORCH_STORE_COPY', 'ORCH_TEST_UNRELATED', ...LIBPQ_VARS] as const;
+const SAVED = ['DATABASE_URL', 'DATABASE_URL_FILE', 'ORCH_RUN_ID', 'ORCH_STORE_COPY', 'ORCH_TEST_UNRELATED', 'ORCH_TEST_NOT_LISTED', ...LIBPQ_VARS] as const;
+/**
+ * The git allowlist (GH-36) names every variable this file sets but ORCH_TEST_NOT_LISTED, so what is removed below
+ * is removed by withholding, not by the allowlist; the unlisted one shows the allowlist itself.
+ */
+const GIT_LIST = ['ORCH_TEST_UNRELATED', 'ORCH_STORE_COPY', 'ORCH_RUN_ID', 'DATABASE_URL', 'DATABASE_URL_FILE', 'PG*'];
 /** The libpq variables of a store URL built from parts (ORC-100): the password is in PGPASSWORD, matched by no URL. */
 const LIBPQ_PW = 'pg-pw-Qm4-s3cret';
 
@@ -29,6 +34,8 @@ beforeEach(() => {
   process.env.ORCH_RUN_ID = 'run-abc';
   process.env.ORCH_STORE_COPY = URL;
   process.env.ORCH_TEST_UNRELATED = 'kept';
+  process.env.ORCH_TEST_NOT_LISTED = 'not-listed-secret';
+  setEnvPolicy({ git: GIT_LIST });
   process.env.DATABASE_URL_FILE = '/run/secrets/db/uri';
   for (const k of LIBPQ_VARS) process.env[k] = k === 'PGPASSWORD' ? LIBPQ_PW : `v-${k}`;
   withholdStoreUrl(URL);
@@ -40,6 +47,7 @@ afterEach(() => {
     else process.env[k] = saved[k];
   }
   clearWithheldStoreUrls();
+  resetEnvPolicy();
   if (dir) rmSync(dir, { recursive: true, force: true });
   dir = undefined;
 });
@@ -55,6 +63,7 @@ const envHook = (repo: string, name: string, out: string) => {
 
 const expectNoStore = (printed: string) => {
   expect(printed).toContain('ORCH_TEST_UNRELATED=kept');
+  expect(printed).not.toContain('not-listed-secret');
   expect(printed).not.toMatch(/^DATABASE_URL=/m);
   expect(printed).not.toMatch(/^ORCH_RUN_ID=/m);
   expect(printed).not.toMatch(/^ORCH_STORE_COPY=/m);
@@ -121,6 +130,7 @@ describe('daemon git commands carry no store URL (specs/state-backend "No store 
     await git(repo, ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'edit']);
     const printed = readFileSync(out, 'utf8');
     expect(printed).toContain('ORCH_TEST_UNRELATED=kept');
+    expect(printed).not.toContain('not-listed-secret');
     expect(printed).toMatch(new RegExp(`^DATABASE_URL=${URL}$`, 'm'));
     expect(printed).toMatch(/^DATABASE_URL_FILE=\/run\/secrets\/db\/uri$/m);
     expect(printed).toMatch(new RegExp(`^PGPASSWORD=${LIBPQ_PW}$`, 'm'));

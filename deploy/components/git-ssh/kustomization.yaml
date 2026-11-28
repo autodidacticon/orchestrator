@@ -1,0 +1,104 @@
+# Git over SSH with a separate deploy key per identity (GH-36). Each identity's key is a Secret of type
+# kubernetes.io/ssh-auth (key ssh-privatekey) with origin's host key in known_hosts, mounted as files; git
+# authenticates through GIT_SSH_COMMAND naming the mounted file, so no key is ever a value in an environment:
+# - orchestrator-git-daemon: the daemon (and its clone initContainer). The only identity origin lets update the
+#   integration branch and push milestone tags.
+# - orchestrator-git-worker: the worker pods. Origin must let it update launch branches (refs/heads/task/*) only,
+#   never the integration branch or a tag.
+# - orchestrator-git-verifier: the verifier pods. Origin must let it update refs/verify/* only.
+# Origin enforces those restrictions, not the orchestrator: see deploy/README.md "Git credentials".
+# Use it from an overlay: `components: [../../components/git-ssh]` (deploy/overlays/ssh-origin does).
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+patches:
+  - target:
+      kind: Deployment
+      name: orchestrator
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: git-daemon-key
+          secret:
+            secretName: orchestrator-git-daemon
+            defaultMode: 0400
+      - op: add
+        path: /spec/template/spec/initContainers/0/volumeMounts/-
+        value:
+          name: git-daemon-key
+          mountPath: /var/run/secrets/orchestrator/git
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/initContainers/0/env/-
+        value:
+          name: GIT_SSH_COMMAND
+          value: ssh -i /var/run/secrets/orchestrator/git/ssh-privatekey -o IdentitiesOnly=yes -o UserKnownHostsFile=/var/run/secrets/orchestrator/git/known_hosts -o StrictHostKeyChecking=yes
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: git-daemon-key
+          mountPath: /var/run/secrets/orchestrator/git
+          readOnly: true
+      # The daemon's git subprocesses take GIT_SSH_COMMAND through the git allowlist; agents and checks never get it.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: GIT_SSH_COMMAND
+          value: ssh -i /var/run/secrets/orchestrator/git/ssh-privatekey -o IdentitiesOnly=yes -o UserKnownHostsFile=/var/run/secrets/orchestrator/git/known_hosts -o StrictHostKeyChecking=yes
+  - target:
+      kind: Deployment
+      name: orchestrator-worker
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: git-worker-key
+          secret:
+            secretName: orchestrator-git-worker
+            defaultMode: 0400
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: git-worker-key
+          mountPath: /var/run/secrets/orchestrator/git
+          readOnly: true
+      # The loop builds GIT_SSH_COMMAND from these for its git, its agent and the agent's MCP shim (which pushes the
+      # launch branch when the agent reports).
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: ORCH_GIT_SSH_KEY_FILE
+          value: /var/run/secrets/orchestrator/git/ssh-privatekey
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: ORCH_GIT_KNOWN_HOSTS_FILE
+          value: /var/run/secrets/orchestrator/git/known_hosts
+  - target:
+      kind: Deployment
+      name: orchestrator-verifier
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: git-verifier-key
+          secret:
+            secretName: orchestrator-git-verifier
+            defaultMode: 0400
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: git-verifier-key
+          mountPath: /var/run/secrets/orchestrator/git
+          readOnly: true
+      # Git only: the check command never gets GIT_SSH_COMMAND or any credential (verifier allowlist).
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: ORCH_GIT_SSH_KEY_FILE
+          value: /var/run/secrets/orchestrator/git/ssh-privatekey
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: ORCH_GIT_KNOWN_HOSTS_FILE
+          value: /var/run/secrets/orchestrator/git/known_hosts

@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { gitEnv } from '../workspace/git.js';
 
 const execFileP = promisify(execFile);
 
@@ -17,10 +18,14 @@ export const ORCH_DIR = '.orchestrator';
 export const FALLBACK_FILE = 'report.json';
 const EXCLUDE_LINE = `/${ORCH_DIR}/`;
 
-/** git in `cwd`; never prompts for credentials. Rejects with git's stderr on a non-zero exit. */
-export async function gitOut(cwd: string, args: string[], env: NodeJS.ProcessEnv = process.env): Promise<string> {
+/**
+ * git in `cwd`; never prompts for credentials. Rejects with git's stderr on a non-zero exit. The environment is the
+ * `git` allowlist of the loop's own (`gitEnv`, never the whole of it, with the mounted key's `GIT_SSH_COMMAND`), and
+ * `extra` on top. See specs/worker-pool "Worker environment allowlists".
+ */
+export async function gitOut(cwd: string, args: string[], extra: Record<string, string> = {}): Promise<string> {
   try {
-    const { stdout } = await execFileP('git', args, { cwd, env: { ...env, GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await execFileP('git', args, { cwd, env: { ...gitEnv(extra), GIT_TERMINAL_PROMPT: '0' }, maxBuffer: 16 * 1024 * 1024 });
     return stdout.trim();
   } catch (err) {
     const e = err as { stderr?: string; message?: string };

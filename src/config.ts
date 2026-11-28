@@ -6,6 +6,7 @@ import { renewEveryMsOf } from './brief/compose.js';
 import { DEFAULT_CLAUDE_COMMAND } from './runner/command.js';
 import { anyModelSchema, CODEX_SANDBOXES, type CommitPolicy, COMMIT_POLICIES, defaultCodexCommit, DEFAULT_EFFORT, DEFAULT_MODEL_BY_KIND, effortSchemaFor, modelSchemaFor, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS } from './runner/selection.js';
 import { isSafeRule } from './toolchain/tools.js';
+import { ENV_PATTERN } from './runs/childEnv.js';
 
 /** Admission ordering stages. See specs/scheduling-policy "Ordering chain". */
 export const stageNames = ['criticalPath', 'priority', 'fifo'] as const;
@@ -28,6 +29,11 @@ export type RunnerAccess = (typeof RUNNER_ACCESSES)[number];
 /** Where verify jobs are checked. See specs/verifier-pool "Verifier mode". */
 export const VERIFIER_MODES = ['local', 'remote'] as const;
 export type VerifierMode = (typeof VERIFIER_MODES)[number];
+
+/** An environment allowlist key: variable names or `*` patterns (letters, digits, `_` and `*`), default empty. */
+function envListSchema(key: string) {
+  return z.array(z.string().regex(ENV_PATTERN, { message: `${key}: an entry must be a variable name or a pattern of letters, digits, _ and *` })).default([]);
+}
 
 const rate = z.number().nonnegative();
 export const priceSchema = z
@@ -106,6 +112,12 @@ export const configSchema = z.object({
        * choice (kv `runner.confirmProfile`) is read first. See specs/model-selection "Profile hold at admission".
        */
       confirmProfile: z.boolean().default(false),
+      /**
+       * Variable names (or `*` patterns) an agent takes from the daemon's environment, added to the built-in runner
+       * allowlist (`DEFAULT_ENV_ALLOW.runner`); nothing else is inherited. Read at start. See specs/agent-protocol
+       * "Agent environment allowlist".
+       */
+      env: envListSchema('runner.env'),
       /** The allow list of spawned Claude Code agents. See specs/toolchain-discovery "Derived allowed tools". */
       claude: z
         .object({
@@ -164,6 +176,12 @@ export const configSchema = z.object({
     .object({
       /** `local`: the daemon checks each job in process; `remote`: the daemon offers each job to a verifier over its API. */
       mode: z.enum(VERIFIER_MODES, { errorMap: () => ({ message: `verifier.mode must be one of ${VERIFIER_MODES.join(', ')}` }) }).default('local'),
+      /**
+       * Variable names (or `*` patterns) the check and prepare commands take from the daemon's environment, added to
+       * the built-in verifier allowlist; a name in `CHECK_DENIED_ENV` (model, operator and git credentials) is never
+       * passed. Read at start. See specs/integration-pipeline "Check environment".
+       */
+      env: envListSchema('verifier.env'),
     })
     .default({}),
   /** The integration branch's remote. See specs/integration-pipeline "Origin as source of truth". */
@@ -183,6 +201,19 @@ export const configSchema = z.object({
       pushRefusalLimit: z.number().int().positive().default(5),
       /** The first wait before a refused or unreachable push is tried again; it doubles per retry, up to 32 times this. */
       pushRetryBackoffMs: z.number().int().nonnegative().default(30_000),
+      /**
+       * Variable names (or `*` patterns) every git subprocess (and the hooks it runs) takes from the daemon's
+       * environment, added to the built-in git allowlist. Read at start. See specs/integration-pipeline "Git
+       * environment allowlist".
+       */
+      env: envListSchema('git.env'),
+      /**
+       * A mounted private key (a Secret file); set, every git subprocess runs with `GIT_SSH_COMMAND` naming it, so the
+       * key is never a value in any environment. Read at start. See specs/cluster-runtime "Git credentials".
+       */
+      sshKeyFile: z.string().min(1).optional(),
+      /** A mounted known_hosts file; set with `sshKeyFile`, origin's host key is checked strictly against it. */
+      knownHostsFile: z.string().min(1).optional(),
     })
     .default({}),
   /**

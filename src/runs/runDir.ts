@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { type Config, configSchema, defaultConfig, loadConfig, withStoreEnv } from '../config.js';
 import { parse as parseYaml } from 'yaml';
 import { detectIntegrationBranch } from '../toolchain/branch.js';
+import { gitEnv } from '../workspace/git.js';
 import { detectToolchain, type ToolchainRecord } from '../toolchain/detect.js';
 import { type ConfigReport, type Overrides, type Resolved, resolveLayers } from './resolve.js';
 
@@ -87,7 +88,7 @@ function explicitRunId(value: unknown, source: 'store.runId' | 'ORCH_RUN_ID'): s
 /** The URL of the clone's `origin` remote, or undefined. */
 function cloneOriginUrl(repo: string): string | undefined {
   try {
-    return execFileSync('git', ['config', '--get', 'remote.origin.url'], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
+    return execFileSync('git', ['config', '--get', 'remote.origin.url'], { cwd: repo, env: gitEnv(), encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || undefined;
   } catch {
     return undefined;
   }
@@ -141,7 +142,7 @@ export function repoRunId(realRepoPath: string, env: NodeJS.ProcessEnv = process
 /** Whether `file` is tracked by git in `repo`: a tracked file is checked out into every worktree. */
 export function trackedInRepo(repo: string, file: string): boolean {
   try {
-    execFileSync('git', ['ls-files', '--error-unmatch', '--', path.resolve(file)], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', path.resolve(file)], { cwd: repo, env: gitEnv(), stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -168,7 +169,7 @@ export async function resolveRepoPath(opts: { repo?: string; cwd?: string; env?:
 
 /** The real path of the git top level containing dir; throws when dir is not inside a git repository. */
 export async function gitTopLevel(dir: string): Promise<string> {
-  const { stdout } = await execFileP('git', ['rev-parse', '--show-toplevel'], { cwd: dir });
+  const { stdout } = await execFileP('git', ['rev-parse', '--show-toplevel'], { cwd: dir, env: gitEnv() });
   return realpathSync(stdout.trim());
 }
 
@@ -180,7 +181,7 @@ export async function gitTopLevel(dir: string): Promise<string> {
  * repository. See specs/operator-mcp "Operator MCP server".
  */
 export async function repoOfWorktree(dir: string): Promise<string> {
-  const { stdout } = await execFileP('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'], { cwd: dir });
+  const { stdout } = await execFileP('git', ['rev-parse', '--path-format=absolute', '--show-toplevel', '--git-dir', '--git-common-dir'], { cwd: dir, env: gitEnv() });
   const [top, gitDir, commonDir] = stdout.trim().split('\n').map((l) => l.trim());
   if (!top || !gitDir || !commonDir) throw new Error(`git rev-parse gave no top level for ${dir}`);
   const realTop = realpathSync(top);

@@ -7,7 +7,7 @@ import { execFile, spawn } from 'node:child_process';
 import { mkdir, open } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { withoutStore } from '../runs/childEnv.js';
+import { allowedEnv, withoutStore } from '../runs/childEnv.js';
 import type { Launch } from '../state/store.js';
 import type { AgentRunner, Liveness, SpawnResult } from './runner.js';
 import { fixedSlots, quoteRules, substitute } from './command.js';
@@ -49,7 +49,8 @@ export class SubprocessRunner implements AgentRunner {
     const log = await open(logPath(this.opts.logDir, launch.launchId), 'a');
     try {
       // An empty value in env/extraEnv removes the variable (e.g. a parent session's CLAUDECODE marker).
-      const merged: Record<string, string | undefined> = { ...process.env, ...this.opts.extraEnv, ...env, ORCH_LOG: logPath(this.opts.logDir, launch.launchId) };
+      // Only the `runner` allowlist of the daemon's environment, never the whole of it. See specs/agent-protocol "Agent environment allowlist".
+      const merged: Record<string, string | undefined> = { ...allowedEnv('runner'), ...this.opts.extraEnv, ...env, ORCH_LOG: logPath(this.opts.logDir, launch.launchId) };
       for (const k of Object.keys(merged)) if (merged[k] === '') delete merged[k];
       const child = spawn('/bin/sh', ['-c', `${cmd}\n# orch-launch:${launch.launchId}`], {
         cwd: launch.worktree,

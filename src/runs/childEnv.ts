@@ -1,7 +1,11 @@
 /**
  * The environment the daemon hands to the processes it spawns: agents and
  * check commands, and (through src/workspace/git.ts) its own git commands and
- * the hooks they run. They inherit the daemon's environment, but `ORCH_HOME`
+ * the hooks they run. They never inherit the daemon's whole environment: each
+ * takes only the variables its allowlist names (`allowedEnv`: `runner`,
+ * `verifier` or `git`, the built-in `DEFAULT_ENV_ALLOW` plus `runner.env`,
+ * `verifier.env`, `git.env`), and the check never a name in `CHECK_DENIED_ENV`
+ * (GH-36). On top of that `ORCH_HOME`
  * points inside the run's data directory and the client-side daemon variables
  * (`CLIENT_VARS`) are gone, so a client they run finds no daemon of the
  * user's. The daemon's own API stays reachable through `ORCH_API`.
@@ -203,7 +207,190 @@ export function stripEmpty(env: Record<string, string | undefined>): Record<stri
   return out;
 }
 
-/** The full child environment: the process environment, the isolation keys, then `extra`, with empties and the store removed. */
+// ---- environment allowlists (specs/agent-protocol "Agent environment allowlist", specs/integration-pipeline "Check environment") ----
+
+/**
+ * The three kinds of child the orchestrator starts, each with its own allowlist: `runner` (agents: spawned launches
+ * and the remote worker's agent), `verifier` (the check and prepare commands, in the daemon and in a verifier pod) and
+ * `git` (every git subprocess and the hooks it runs).
+ */
+export const ENV_CHANNELS = ['runner', 'verifier', 'git'] as const;
+export type EnvChannel = (typeof ENV_CHANNELS)[number];
+
+/**
+ * An allowlist entry: a variable name, or a pattern where `*` stands for any run of characters (`LC_*`, `*_PROXY`).
+ * Letters, digits, `_` and `*` only.
+ */
+export const ENV_PATTERN = /^[A-Za-z0-9_*]+$/;
+
+/** What every child needs to run a program at all. No credential. */
+export const BASE_ENV: readonly string[] = ['PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LANGUAGE', 'LC_*', 'TZ', 'TERM', 'TMPDIR', 'TMP', 'TEMP', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'];
+
+/** The git identity variables: an agent's commits, the daemon's squash commits and the check's identity. */
+export const GIT_IDENTITY_ENV: readonly string[] = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
+
+/** The git transport's credential pointers: never a key's value, only a command naming a mounted key file, or the ssh-agent socket. */
+export const GIT_SSH_ENV: readonly string[] = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT', 'SSH_AUTH_SOCK'];
+
+/** The agent CLIs' own configuration and model credentials (Claude Code, Codex, OpenCode). Agents only. */
+export const AGENT_ENV: readonly string[] = ['ANTHROPIC_*', 'CLAUDE_CODE_*', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'OPENAI_*', 'CODEX_*', 'OPENCODE_*', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'];
+
+/** The built-in allowlist of each channel; the configured names (`runner.env`, `verifier.env`, `git.env`) are added to it. */
+export const DEFAULT_ENV_ALLOW: Readonly<Record<EnvChannel, readonly string[]>> = {
+  runner: [...BASE_ENV, ...GIT_IDENTITY_ENV, ...AGENT_ENV],
+  verifier: [...BASE_ENV, ...GIT_IDENTITY_ENV],
+  git: [...BASE_ENV, ...GIT_IDENTITY_ENV, ...GIT_SSH_ENV, 'GIT_CONFIG_GLOBAL'],
+};
+
+/**
+ * Names the check and prepare commands never receive, even when `verifier.env` names them: model API credentials,
+ * operator and transport credentials. A pattern here removes a name that only a wildcard in `verifier.env` matched.
+ */
+export const CHECK_DENIED_ENV: readonly string[] = [
+  'ANTHROPIC_*',
+  'CLAUDE_CODE_*',
+  'OPENAI_*',
+  'OPENROUTER_*',
+  'CODEX_*',
+  'OPENCODE_*',
+  'GEMINI_*',
+  'GOOGLE_API_KEY',
+  'AWS_*',
+  'AZURE_*',
+  '*_API_KEY',
+  '*_TOKEN',
+  '*_SECRET',
+  '*_SECRET_*',
+  '*_PASSWORD',
+  'ORCH_TOKEN',
+  'GIT_SSH_COMMAND',
+  'GIT_SSH',
+  'SSH_AUTH_SOCK',
+  'KUBECONFIG',
+];
+
+/** The process-wide allowlist settings: names added to each channel's built-in list, and the git SSH key files. */
+export interface EnvPolicy {
+  runner: readonly string[];
+  verifier: readonly string[];
+  git: readonly string[];
+  /** A mounted private key; set, every git subprocess gets `GIT_SSH_COMMAND` naming it (`git.sshKeyFile`). */
+  sshKeyFile?: string;
+  /** A mounted known_hosts file for that key; set with `sshKeyFile`, host keys are checked strictly against it. */
+  knownHostsFile?: string;
+}
+
+const EMPTY_POLICY: EnvPolicy = { runner: [], verifier: [], git: [] };
+let policy: EnvPolicy = EMPTY_POLICY;
+
+/**
+ * Set the configured allowlists for this process. The daemon calls it once from the resolved configuration
+ * (`runner.env`, `verifier.env`, `git.env`, `git.sshKeyFile`, `git.knownHostsFile`); the worker and verifier loops
+ * from their environment (`envPolicyFromEnv`). Until then the built-in lists alone are in force.
+ */
+export function setEnvPolicy(next: Partial<EnvPolicy>): void {
+  for (const ch of ENV_CHANNELS) for (const p of next[ch] ?? []) if (!ENV_PATTERN.test(p)) throw new Error(`${ch}.env: "${p}" is not a variable name or pattern (letters, digits, _ and *)`);
+  policy = { runner: [...(next.runner ?? [])], verifier: [...(next.verifier ?? [])], git: [...(next.git ?? [])], sshKeyFile: next.sshKeyFile || undefined, knownHostsFile: next.knownHostsFile || undefined };
+}
+
+/** Back to the built-in lists (tests). */
+export function resetEnvPolicy(): void {
+  policy = EMPTY_POLICY;
+}
+
+/** The settings in force. */
+export function envPolicy(): EnvPolicy {
+  return policy;
+}
+
+/** The names a loop reads its allowlist settings from. See specs/worker-pool and specs/verifier-pool. */
+export const LOOP_ENV_SETTINGS = { runner: 'ORCH_RUNNER_ENV', verifier: 'ORCH_VERIFIER_ENV', git: 'ORCH_GIT_ENV', sshKeyFile: 'ORCH_GIT_SSH_KEY_FILE', knownHostsFile: 'ORCH_GIT_KNOWN_HOSTS_FILE' } as const;
+
+/** A list setting of a loop: names separated by commas or white space. Throws on an entry that is not a name or pattern. */
+export function parseEnvList(raw: string | undefined, key: string): string[] {
+  const out = (raw ?? '').split(/[\s,]+/).filter(Boolean);
+  for (const p of out) if (!ENV_PATTERN.test(p)) throw new Error(`${key}: "${p}" is not a variable name or pattern (letters, digits, _ and *)`);
+  return out;
+}
+
+/** The allowlist settings of a worker or verifier loop, read from its own environment (`LOOP_ENV_SETTINGS`). */
+export function envPolicyFromEnv(env: NodeJS.ProcessEnv): EnvPolicy {
+  const k = LOOP_ENV_SETTINGS;
+  return {
+    runner: parseEnvList(env[k.runner], k.runner),
+    verifier: parseEnvList(env[k.verifier], k.verifier),
+    git: parseEnvList(env[k.git], k.git),
+    sshKeyFile: env[k.sshKeyFile]?.trim() || undefined,
+    knownHostsFile: env[k.knownHostsFile]?.trim() || undefined,
+  };
+}
+
+/** `{ envPolicy }` when any loop allowlist setting is set, else nothing (a loop's settings object leaves it out). Throws on a malformed list. */
+export function loopEnvPolicy(env: NodeJS.ProcessEnv): { envPolicy?: EnvPolicy } {
+  const p = envPolicyFromEnv(env);
+  const any = p.runner.length > 0 || p.verifier.length > 0 || p.git.length > 0 || p.sshKeyFile !== undefined || p.knownHostsFile !== undefined;
+  return any ? { envPolicy: p } : {};
+}
+
+const patternCache = new Map<string, RegExp>();
+function patternOf(p: string): RegExp {
+  let re = patternCache.get(p);
+  if (!re) {
+    re = new RegExp(`^${p.replace(/\*/g, '.*')}$`);
+    patternCache.set(p, re);
+  }
+  return re;
+}
+
+/** Whether `name` matches any entry of `patterns`. */
+export function matchesAny(name: string, patterns: readonly string[]): boolean {
+  return patterns.some((p) => (p.includes('*') ? patternOf(p).test(name) : p === name));
+}
+
+/** The variables of `source` that `patterns` allows, empty values dropped. */
+export function pickEnv(source: NodeJS.ProcessEnv | Record<string, string | undefined>, patterns: readonly string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(source)) if (v !== undefined && v !== '' && matchesAny(k, patterns)) out[k] = v;
+  return out;
+}
+
+/** The allowlist of a channel: the built-in list plus the configured names. */
+export function allowlistOf(channel: EnvChannel): string[] {
+  return [...DEFAULT_ENV_ALLOW[channel], ...policy[channel]];
+}
+
+/**
+ * The variables a child of `channel` takes from the parent environment: only allowlisted names; for `verifier`,
+ * never a name in `CHECK_DENIED_ENV`.
+ */
+export function allowedEnv(channel: EnvChannel, source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const picked = pickEnv(source, allowlistOf(channel));
+  if (channel === 'verifier') for (const k of Object.keys(picked)) if (matchesAny(k, CHECK_DENIED_ENV)) delete picked[k];
+  return picked;
+}
+
+/** Quote a path for an ssh command line (`GIT_SSH_COMMAND` is run by a shell). */
+function shq(s: string): string {
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * `GIT_SSH_COMMAND` for the mounted key in force (`git.sshKeyFile`, `ORCH_GIT_SSH_KEY_FILE`): `ssh -i <key> -o
+ * IdentitiesOnly=yes`, with `-o UserKnownHostsFile=<file> -o StrictHostKeyChecking=yes` when a known_hosts file is
+ * set. Empty when no key file is set: a `GIT_SSH_COMMAND` in the parent environment then passes through the git list.
+ */
+export function sshEnv(p: EnvPolicy = policy): Record<string, string> {
+  if (!p.sshKeyFile) return {};
+  const known = p.knownHostsFile ? ` -o UserKnownHostsFile=${shq(p.knownHostsFile)} -o StrictHostKeyChecking=yes` : '';
+  return { GIT_SSH_COMMAND: `ssh -i ${shq(p.sshKeyFile)} -o IdentitiesOnly=yes${known}` };
+}
+
+/**
+ * The check and prepare environment: the `verifier` allowlist taken from the process environment, the isolation keys,
+ * then `extra`, with empties and the store removed, and no name in `CHECK_DENIED_ENV` (also not from `extra`).
+ */
 export function childEnv(dataDir: string, extra: Record<string, string> = {}): Record<string, string> {
-  return withoutStore(stripEmpty({ ...process.env, ...isolationEnv(dataDir), ...extra }));
+  const env = withoutStore(stripEmpty({ ...allowedEnv('verifier'), ...isolationEnv(dataDir), ...extra }));
+  for (const k of Object.keys(env)) if (matchesAny(k, CHECK_DENIED_ENV)) delete env[k];
+  return env;
 }

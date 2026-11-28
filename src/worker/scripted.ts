@@ -41,7 +41,7 @@ const SUBMIT_ATTEMPTS = 5;
 /** Run the scripted agent in `clone`. Answers the last submit response, or undefined when a call answered 401 (the launch ended). */
 export async function runScriptedAgent(ctx: ScriptedAgentContext): Promise<ApiResult | undefined> {
   const { launch, clone } = ctx;
-  const env = { ...process.env, ...SCRIPTED_IDENTITY };
+  const env = SCRIPTED_IDENTITY;
   if (ctx.idleMs && ctx.idleMs > 0) await ctx.sleep(ctx.idleMs);
   const readme = path.join(clone, 'README.md');
   const text = await readFile(readme, 'utf8').catch(() => '');

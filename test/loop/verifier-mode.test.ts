@@ -50,7 +50,7 @@ async function submitted(h: Harness, ids: string[]): Promise<void> {
 
 /** A fresh orchestrator over the same store under `mode`, with recovery run and no tick. */
 async function restart(h: Harness, mode: Mode): Promise<Orchestrator> {
-  const o2 = new Orchestrator({ store: h.store, config: { ...h.orch.config, verifier: { mode } }, graphSource: h.source, runner: h.runner, workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+  const o2 = new Orchestrator({ store: h.store, config: { ...h.orch.config, verifier: { ...h.orch.config.verifier, mode } }, graphSource: h.source, runner: h.runner, workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
   await o2.loadGraph();
   await recover(o2);
   return o2;

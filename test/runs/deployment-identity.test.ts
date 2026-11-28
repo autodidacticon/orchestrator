@@ -283,6 +283,10 @@ describe.skipIf(!pgAvailable)('deployment identity on store.kind postgres', () =
       const yaml = [
         'runner:',
         '  mode: spawn',
+        // Allowlisted (GH-36), so what is removed below is removed by withholding.
+        '  env: [KEEP_ME, APP_DATABASE, DATABASE_URL]',
+        'verifier:',
+        '  env: [KEEP_ME, APP_DATABASE, DATABASE_URL]',
         'daemon:',
         '  idleExitMs: 0',
         `apiPort: ${await freePort()}`,

@@ -111,7 +111,10 @@ export async function setupCrashRun(opts: CrashRunOptions = {}): Promise<CrashRu
       `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
       'tracker:',
       '  enabled: always',
-      ...(runnerMode ? ['runner:', `  mode: ${runnerMode}`, ...(opts.runner?.claimWindowMs !== undefined ? [`  claimWindowMs: ${opts.runner.claimWindowMs}`] : [])] : []),
+      // The scripted agent logs its pid to ORCH_PIDLOG, which reaches it only through the runner allowlist (GH-36).
+      'runner:',
+      '  env: [ORCH_PIDLOG, ORCH_TEST_AGENT_EXIT_DELAY_MS]',
+      ...(runnerMode ? [`  mode: ${runnerMode}`, ...(opts.runner?.claimWindowMs !== undefined ? [`  claimWindowMs: ${opts.runner.claimWindowMs}`] : [])] : []),
     ].join('\n'),
   );
   const baseline = gitIn(repo, 'rev-parse', 'main');

@@ -21,6 +21,11 @@ const URL = `postgresql://app:${PASSWORD}@db-orc115.invalid:5432/app`;
 const URL_FILE = '/run/secrets/orc115/uri';
 const PGHOST = 'pghost-orc115.invalid';
 const PGPASSWORD = 'pgpw-Orc115-Lm3xR';
+/** In the daemon's environment and in no allowlist: no child may see it (GH-36). */
+const SENTINEL = 'ORCH_C115_SENTINEL';
+const SENTINEL_VALUE = 'sentinel-Orc115-Hh6tY';
+/** `runner.env` and `verifier.env` of every daemon here. */
+const ALLOWED = ['DATABASE_URL', 'APP_DATABASE', 'DATABASE_URL_FILE', '"PG*"', 'KEEP_ME'];
 
 let dirs: string[] = [];
 let children: ChildProcess[] = [];
@@ -63,6 +68,10 @@ function start(opts: { store?: string[]; env: Record<string, string> }): Run {
   const lines = [
     'runner:',
     '  mode: spawn',
+    // The allowlists (GH-36) name the project's variables; SENTINEL is in the daemon's environment and in no list.
+    `  env: [${ALLOWED.join(', ')}]`,
+    'verifier:',
+    `  env: [${ALLOWED.join(', ')}]`,
     'daemon:',
     '  idleExitMs: 0',
     'tickIntervalMs: 100',
@@ -77,7 +86,7 @@ function start(opts: { store?: string[]; env: Record<string, string> }): Run {
   gitIn(repo, 'add', 'orchestrator.yaml');
   gitIn(repo, 'commit', '-q', '-m', 'config');
   const blanked = Object.fromEntries(['ORCH_URL', 'ORCH_REPO', 'ORCH_DATA_DIR', 'ORCH_RUN_ID', 'DATABASE_URL', 'DATABASE_URL_FILE', 'APP_DATABASE', 'KEEP_ME', ...LIBPQ_VARS].map((k) => [k, '']));
-  const env: NodeJS.ProcessEnv = { ...process.env, ...blanked, ORCH_HOME: home, ORCH_LOG_FORMAT: 'json', ...opts.env };
+  const env: NodeJS.ProcessEnv = { ...process.env, ...blanked, ORCH_HOME: home, ORCH_LOG_FORMAT: 'json', [SENTINEL]: SENTINEL_VALUE, ...opts.env };
   const runDir = runPaths(repo, env).runDir;
   mkdirSync(runDir, { recursive: true });
   writeFileSync(path.join(runDir, 'graph.yaml'), 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit, description: d, acceptanceCriteria: [a] }\n');
@@ -150,6 +159,7 @@ function expectPassed(text: string, runDir: string): void {
   expect(text).toMatch(/^KEEP_ME=yes$/m);
   expect(text).not.toMatch(/^ORCH_URL=/m);
   expect(text).not.toMatch(/^ORCH_RUN_ID=/m);
+  expect(text).not.toContain(SENTINEL_VALUE);
   const home = /^ORCH_HOME=(.*)$/m.exec(text)?.[1];
   expect(home?.startsWith(runDir + path.sep)).toBe(true);
 }
@@ -159,6 +169,7 @@ function expectWithheld(text: string): void {
   expect(text).not.toContain(PASSWORD);
   expect(text).not.toContain(PGPASSWORD);
   expect(text).not.toContain(PGHOST);
+  expect(text).not.toContain(SENTINEL_VALUE);
   expect(text).toMatch(/^KEEP_ME=yes$/m);
 }
 

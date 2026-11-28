@@ -1,0 +1,20 @@
+# The base with origin reached over SSH: the git-ssh component mounts a separate deploy key for the daemon, the
+# workers and the verifiers (Secrets orchestrator-git-daemon, orchestrator-git-worker, orchestrator-git-verifier,
+# which this overlay does not render). REPO_URL is a placeholder to replace. See deploy/README.md "Git credentials".
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: orch
+resources:
+  - ../../base
+components:
+  - ../../components/git-ssh
+patches:
+  - target:
+      kind: Deployment
+      name: orchestrator
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/initContainers/0/env/0
+        value:
+          name: REPO_URL
+          value: git@git.example.invalid:org/set-REPO_URL.git

@@ -11,7 +11,7 @@ import { hostname } from 'node:os';
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isEntrypoint } from '../entry.js';
-import { withoutStore } from '../runs/childEnv.js';
+import { allowedEnv, type EnvPolicy, loopEnvPolicy, setEnvPolicy, sshEnv, withoutStore } from '../runs/childEnv.js';
 import type { Launch } from '../state/store.js';
 import { isRunnerKind, RUNNER_KINDS, type RunnerKind } from '../runner/selection.js';
 import { strongestVerdict, type WorkVerdict } from '../loop/verdict.js';
@@ -60,6 +60,8 @@ export interface WorkerSettings {
   agentStopMs?: number;
   /** The runner kinds this loop claims (`ORCH_WORKER_RUNNER`, one kind or a comma-separated list); absent claims any kind. */
   runnerKinds?: RunnerKind[];
+  /** The allowlist settings (`ORCH_RUNNER_ENV`, `ORCH_GIT_ENV`, `ORCH_GIT_SSH_KEY_FILE`, ...); the entry applies them process-wide. */
+  envPolicy?: EnvPolicy;
 }
 
 /** `ORCH_WORKER_RUNNER` parsed: undefined when unset or blank; throws naming the variable on a value outside the kinds. */
@@ -115,6 +117,7 @@ export function workerSettings(env: NodeJS.ProcessEnv, host: () => string = host
     ...(maxLaunches ? { maxLaunches } : {}),
     ...(agentStopMs !== undefined ? { agentStopMs } : {}),
     ...(runnerKinds ? { runnerKinds } : {}),
+    ...loopEnvPolicy(env),
   };
 }
 
@@ -706,10 +709,16 @@ function criteriaOf(claim: RemoteClaim): string[] {
   return Array.isArray(c) ? c.map(String) : [];
 }
 
-/** The agent's environment: the loop's own, the launch's identity for the API, and the clone as the worktree; never the store's connection. */
-function agentEnv(s: WorkerSettings, claim: RemoteClaim, clone: string): Record<string, string | undefined> {
+/**
+ * The agent's environment: the `runner` allowlist of the loop's own (never the whole of it), `GIT_SSH_COMMAND` for the
+ * worker's mounted key (`ORCH_GIT_SSH_KEY_FILE`; the shim's report pushes the launch branch with it), the launch's
+ * identity for the API, and the clone as the worktree; never the store's connection. See specs/worker-pool "Worker
+ * environment allowlists".
+ */
+export function agentEnv(s: Pick<WorkerSettings, 'api' | 'retryWindowMs'>, claim: Pick<RemoteClaim, 'launchId' | 'token' | 'taskId'>, clone: string): Record<string, string | undefined> {
   return withoutStore({
-    ...process.env,
+    ...allowedEnv('runner'),
+    ...sshEnv(),
     ORCH_API: s.api,
     ORCH_LAUNCH_ID: claim.launchId,
     ORCH_TOKEN: claim.token,
@@ -729,7 +738,7 @@ async function writeLaunchFiles(s: WorkerSettings, claim: RemoteClaim, clone: st
   await writeFile(path.join(dir, 'brief.json'), `${JSON.stringify({ ...(claim.brief ?? {}), worktree: clone }, null, 2)}\n`, 'utf8');
   const shim = shimCommand();
   // Remote mode: the shim's report tool checks the clone, pushes the launch branch and names its tip as sealedSha.
-  const remote = { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: claim.branch };
+  const remote = { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: claim.branch, ...sshEnv() };
   const mcp = { mcpServers: { orchestrator: { command: shim.command, args: shim.args, env: shimEnv(claim, { ORCH_API: s.api }, s.retryWindowMs, remote) } } };
   const mcpPath = path.join(dir, 'mcp.json');
   await writeFile(mcpPath, JSON.stringify(mcp, null, 2), { encoding: 'utf8', mode: 0o600 });
@@ -852,6 +861,11 @@ finished. Environment:
   ORCH_WORKER_RUNNER         claim only launches of this runner kind, or of a comma-separated list
                              of kinds (claude-code, codex, opencode); default: every runner kind
   ORCH_WORKER_MAX_LAUNCHES   exit 0 after this many launches (default 0, never)
+  ORCH_RUNNER_ENV            names (or NAME_* patterns) the agent gets from this environment, added
+                             to the built-in runner allowlist; nothing else is inherited
+  ORCH_GIT_ENV               names added to the built-in allowlist of git subprocesses
+  ORCH_GIT_SSH_KEY_FILE      a mounted private key: git and the agent get GIT_SSH_COMMAND naming it
+  ORCH_GIT_KNOWN_HOSTS_FILE  a mounted known_hosts file checked strictly with that key
   ORCH_RETRY_WINDOW_MS       how long connection failures are retried (default ${DEFAULT_RETRY_WINDOW_MS})
   ORCH_WORKER_TOKEN          the daemon's worker token, from a Secret; required when the daemon sets one
                              (never passed to the agent)
@@ -871,6 +885,7 @@ if (isEntrypoint(import.meta.url)) {
     let settings: WorkerSettings;
     try {
       settings = workerSettings(process.env);
+      if (settings.envPolicy) setEnvPolicy(settings.envPolicy);
     } catch (e) {
       process.stderr.write(`orchestrator-worker: ${e instanceof Error ? e.message : String(e)}\n`);
       process.exit(2);

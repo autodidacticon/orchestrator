@@ -181,6 +181,7 @@ describe('slice: the remote worker loop', () => {
       ORCH_WORKER_CACHE: cache,
       ORCH_WORKER_MAX_LAUNCHES: '1',
       AGENT_LOG: path.join(f.dir, 'agent.log'),
+      ORCH_RUNNER_ENV: 'AGENT_LOG',
     });
     // No tick while the loop runs: the verifier does not start, so the task stays submitted. A task under verification
     // holds the idle limit off, so the loop ends after its one launch.
@@ -228,6 +229,7 @@ describe('slice: the remote worker loop', () => {
       // Both tasks stay submitted, which holds the idle limit off: the loop ends after its two launches.
       ORCH_WORKER_MAX_LAUNCHES: '2',
       AGENT_LOG: agentLog,
+      ORCH_RUNNER_ENV: 'AGENT_LOG',
     });
     expect(await w.exited, w.stderr()).toBe(0);
     const runs = readFileSync(agentLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);

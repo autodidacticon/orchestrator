@@ -6,7 +6,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join as joinPath, resolve as resolvePath } from 'node:path';
 import { promisify } from 'node:util';
-import { withoutStore } from '../runs/childEnv.js';
+import { allowedEnv, sshEnv, withoutStore } from '../runs/childEnv.js';
 
 const execFileP = promisify(execFile);
 
@@ -31,8 +31,9 @@ export class GitError extends Error {
 export const GIT_FIXED_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1', GIT_OPTIONAL_LOCKS: '0' } as const;
 
 /**
- * The environment of one git command, built when it runs: the daemon's environment, the fixed git settings, the
- * caller's overrides, and then `withoutStore` applied. `ORCH_RUN_ID` is always removed. While the daemon withholds
+ * The environment of one git command, built when it runs: the `git` allowlist of the daemon's environment
+ * (`allowedEnv('git')`, never the whole of it), the fixed git settings, `GIT_SSH_COMMAND` for a mounted key
+ * (`sshEnv`), the caller's overrides, and then `withoutStore` applied. `ORCH_RUN_ID` is always removed. While the daemon withholds
  * (always on a Postgres store, see src/runs/childEnv.ts), every name in `WITHHELD_VARS` is removed too
  * (`DATABASE_URL`, `DATABASE_URL_FILE` and the libpq names in `LIBPQ_VARS`), with any variable holding a withheld
  * store URL, so neither git nor a project hook it runs can reach the state database. Built per call, not at import:
@@ -40,7 +41,8 @@ export const GIT_FIXED_ENV = { GIT_TERMINAL_PROMPT: '0', GIT_CONFIG_NOSYSTEM: '1
  * configuration. See specs/state-backend "No store URL in child environments" and "Withholding follows the store".
  */
 export function gitEnv(extra: Record<string, string> = {}): Record<string, string | undefined> {
-  return withoutStore<string | undefined>({ ...process.env, ...GIT_FIXED_ENV, ...extra });
+  // Only the `git` allowlist of the parent environment, and the mounted key's GIT_SSH_COMMAND when one is set. See specs/integration-pipeline "Git environment allowlist".
+  return withoutStore<string | undefined>({ ...allowedEnv('git'), ...GIT_FIXED_ENV, ...sshEnv(), ...extra });
 }
 
 export interface GitResult {

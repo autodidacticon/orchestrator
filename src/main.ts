@@ -27,7 +27,7 @@ import { openStore, type OpenedStore, otherSchemasWarning } from './state/open.j
 import { RemoteVerifierBackend } from './verify/remote.js';
 import { GitVerifierBackend } from './verify/verifier.js';
 import { chooseRunId, CONFIG_FILE, DAEMON_PID, ensureRunDir, repoRunId, type RunIdChoice, runIdInputOf, runIdWarning, type ShutdownCaller, readRepoConfigRaw, resolveFileConfig, resolveRepoPath, resolveRunConfig, type ResolveOptions, trackedInRepo, writeConfigJson, writeDaemonJson, writeExitRecord, type ExitRecord, exitStoreFields } from './runs/runDir.js';
-import { databaseVariablesIn, postgresInputsWithoutKind, setStoreWithholding, storeWithholding, storeWithholdingFor, withholdStoreUrl } from './runs/childEnv.js';
+import { databaseVariablesIn, postgresInputsWithoutKind, setEnvPolicy, setStoreWithholding,storeWithholding, storeWithholdingFor, withholdStoreUrl } from './runs/childEnv.js';
 import { applyOverridePatch, configSummary, type Overrides, parseSetFlags, readOverrides, reportOf, type Resolved, resolveLayers, stuckPairProblem } from './runs/resolve.js';
 import { digestOf } from './operator/routes.js';
 import { runIdOf, setRunId } from './state/store.js';
@@ -268,6 +268,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   // Nothing past this point holds the database password: the report, status, config.json and the orchestrator see it removed.
   const resolved = withoutPassword(resolveLayers(first.inputs, overrides));
   const config = resolved.config;
+  // Children take only allowlisted variables from the daemon's environment; set before anything is spawned. See specs/agent-protocol "Agent environment allowlist".
+  setEnvPolicy({ runner: config.runner.env, verifier: config.verifier.env, git: config.git.env, sshKeyFile: config.git.sshKeyFile, knownHostsFile: config.git.knownHostsFile });
+  stderrLogger.info('child environment allowlists', { runner: config.runner.env, verifier: config.verifier.env, git: config.git.env, sshKeyFile: config.git.sshKeyFile ?? null });
 
   // Remote access needs a pull run with origin as the source of truth and no prepare command; refused before anything listens. See specs/pull-runner "Access modes".
   const accessError = remoteAccessError(config, store.getKv('runner.mode') || config.runner.mode);

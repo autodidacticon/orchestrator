@@ -133,7 +133,7 @@ async function startCase(o: { flags?: string[]; budgets?: Record<string, unknown
     ORCH_WORKER_MAX_LAUNCHES: '1',
     ...(o.agent === 'scripted'
       ? { ORCH_WORKER_AGENT: 'scripted' }
-      : { ORCH_WORKER_AGENT: 'command', ORCH_WORKER_COMMAND: `node --import ${tsxLoader} ${usageAgent} {briefJson} {taskId} {launchId} ${(o.flags ?? []).join(' ')}`, USAGE_AGENT_DIR: agentDir }),
+      : { ORCH_WORKER_AGENT: 'command', ORCH_WORKER_COMMAND: `node --import ${tsxLoader} ${usageAgent} {briefJson} {taskId} {launchId} ${(o.flags ?? []).join(' ')}`, USAGE_AGENT_DIR: agentDir, ORCH_RUNNER_ENV: 'USAGE_AGENT_DIR' }),
   });
   return { f, h, w, agentDir, launch: () => h.store.listLaunches({ taskId: 'T1' })[0]! };
 }

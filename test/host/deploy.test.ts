@@ -353,3 +353,44 @@ describe('deploy/overlays/kind/graph-m5.yaml', () => {
     expect(fragment.endsWith('\n')).toBe(true);
   });
 });
+
+// See specs/cluster-runtime "Git credentials" (GH-36).
+describe.skipIf(!hasKubectl)('git over SSH: a separate deploy key per identity', () => {
+  const rs = hasKubectl ? render('deploy/overlays/ssh-origin') : [];
+  const DIR = '/var/run/secrets/orchestrator/git';
+  type Container = { name: string; env?: Array<{ name: string; value?: string; valueFrom?: { secretKeyRef?: unknown } }>; volumeMounts?: Array<{ name: string; mountPath: string }> };
+  const keySecretOf = (name: string, c: Container): string | undefined => {
+    const pod = find(rs, 'Deployment', name).spec.template.spec as { volumes: Array<{ name: string; secret?: { secretName: string; defaultMode?: number } }> };
+    const mount = c.volumeMounts?.find((m) => m.mountPath === DIR);
+    const vol = pod.volumes.find((v) => v.name === mount?.name);
+    if (vol?.secret) expect(vol.secret.defaultMode, name).toBe(0o400);
+    return vol?.secret?.secretName;
+  };
+
+  it('the daemon, its clone initContainer, the workers and the verifiers each mount their own key Secret; none is read into an environment', () => {
+    const daemonPod = find(rs, 'Deployment', 'orchestrator').spec.template.spec as { containers: Container[]; initContainers: Container[] };
+    const worker = (find(rs, 'Deployment', 'orchestrator-worker').spec.template.spec.containers as Container[])[0]!;
+    const verifier = (find(rs, 'Deployment', 'orchestrator-verifier').spec.template.spec.containers as Container[])[0]!;
+    expect(keySecretOf('orchestrator', daemonPod.containers[0]!)).toBe('orchestrator-git-daemon');
+    expect(keySecretOf('orchestrator', daemonPod.initContainers[0]!)).toBe('orchestrator-git-daemon');
+    expect(keySecretOf('orchestrator-worker', worker)).toBe('orchestrator-git-worker');
+    expect(keySecretOf('orchestrator-verifier', verifier)).toBe('orchestrator-git-verifier');
+    const ssh = `ssh -i ${DIR}/ssh-privatekey -o IdentitiesOnly=yes -o UserKnownHostsFile=${DIR}/known_hosts -o StrictHostKeyChecking=yes`;
+    expect(env(daemonPod.containers[0]!, 'GIT_SSH_COMMAND')).toBe(ssh);
+    expect(env(daemonPod.initContainers[0]!, 'GIT_SSH_COMMAND')).toBe(ssh);
+    for (const c of [worker, verifier]) {
+      expect(env(c, 'ORCH_GIT_SSH_KEY_FILE'), c.name).toBe(`${DIR}/ssh-privatekey`);
+      expect(env(c, 'ORCH_GIT_KNOWN_HOSTS_FILE'), c.name).toBe(`${DIR}/known_hosts`);
+      expect(env(c, 'GIT_SSH_COMMAND'), c.name).toBeUndefined();
+    }
+    for (const c of [...daemonPod.containers, ...daemonPod.initContainers, worker, verifier]) expect(c.env?.some((e) => e.valueFrom?.secretKeyRef !== undefined), c.name).toBe(false);
+  });
+
+  it('the base and the kind overlay mount no git key', () => {
+    for (const r of [...render('deploy/base'), ...render('deploy/overlays/kind')]) {
+      if (r.kind !== 'Deployment') continue;
+      const pod = r.spec.template.spec as { volumes?: Array<{ secret?: { secretName: string } }> };
+      for (const v of pod.volumes ?? []) expect(v.secret?.secretName ?? '', r.metadata.name).not.toMatch(/^orchestrator-git-/);
+    }
+  });
+});

@@ -341,6 +341,48 @@ docker build -f deploy/worker-claude/Dockerfile -t orchestrator-worker-claude:de
 
 `REPO_URL` is an environment variable on the `clone` init container: any URL `git clone` accepts from inside the pod, of a repository that has the integration branch (`main` unless configured) and accepts the daemon's pushes. The base sets a placeholder that fails to clone; an overlay must replace it, for example with a JSON patch on `/spec/template/spec/initContainers/0/env/0`. The clone's `origin` is that URL, and the daemon pushes publications and milestone tags to it. Every start clones it again.
 
+### Git credentials
+
+**No inherited credentials.** Children never inherit the whole environment of the daemon or a loop. Spawned agents, check and prepare commands, and git subprocesses (with the hooks they run) each take only the variables their allowlist names:
+
+| Allowlist | Built-in names | Configured by (daemon file key / loop variable) |
+| --- | --- | --- |
+| runner (agents) | the base list (`PATH`, `HOME`, `USER`, `LANG`, `LC_*`, `TMPDIR`, ...), the git identity, the agent CLIs' settings and model credentials (`ANTHROPIC_*`, `CLAUDE_CODE_*`, `OPENAI_*`, `CODEX_*`, `OPENCODE_*`, `XDG_*`) | `runner.env` / `ORCH_RUNNER_ENV` |
+| verifier (check and prepare) | the base list and the git identity | `verifier.env` / `ORCH_VERIFIER_ENV` |
+| git | the base list, the git identity, `GIT_CONFIG_GLOBAL`, `GIT_SSH_COMMAND`, `GIT_SSH`, `GIT_SSH_VARIANT`, `SSH_AUTH_SOCK` | `git.env` / `ORCH_GIT_ENV` |
+
+An entry is a name or a `*` pattern. The check and prepare commands never get a name matching `CHECK_DENIED_ENV` (`src/runs/childEnv.ts`: model keys, `*_API_KEY`, `*_TOKEN`, `*_SECRET`, `*_PASSWORD`, `AWS_*`, `GIT_SSH_COMMAND`, `SSH_AUTH_SOCK` and the like), even when `verifier.env` names it. The store's variables are still withheld when the daemon withholds, even when they are allowlisted (see "Store credentials").
+
+**Keys are files.** Git authenticates to an SSH origin with a deploy key mounted from a Secret as a file. `GIT_SSH_COMMAND` names that file, so no key is ever a value in an environment:
+
+- The daemon takes `GIT_SSH_COMMAND` from its own environment through the git allowlist. Alternatively, it builds the command from `git.sshKeyFile` and `git.knownHostsFile`, file keys read at start. In a container, set `git.knownHostsFile` (or `ORCH_GIT_KNOWN_HOSTS_FILE`) together with the key. A fresh container has no `known_hosts`, and ssh cannot ask, so without one every fetch fails host key verification.
+- The worker and verifier loops build it from `ORCH_GIT_SSH_KEY_FILE` and `ORCH_GIT_KNOWN_HOSTS_FILE`.
+- The worker also gives the command to its agent and to the agent's MCP shim, which pushes the launch branch when the agent reports.
+- A check command never gets it.
+
+**One identity per role.** The component `deploy/components/git-ssh` (used by `deploy/overlays/ssh-origin`) mounts a separate Secret of type `kubernetes.io/ssh-auth` for each role at `/var/run/secrets/orchestrator/git`, with `defaultMode` 0400. This has not been tried in a cluster yet; see the mode check below. Each Secret holds `ssh-privatekey` and origin's host key in `known_hosts`. The base and the kind overlay (a `git://` origin with no authentication) mount none.
+
+| Secret | Mounted in | Refs origin must let it update |
+| --- | --- | --- |
+| `orchestrator-git-daemon` | the daemon and its `clone` init container | the integration branch (`main` unless configured), the milestone tags, and the deletion of `refs/verify/*` |
+| `orchestrator-git-worker` | the worker pods (and their agents) | launch branches only, `refs/heads/task/*` |
+| `orchestrator-git-verifier` | the verifier pods | `refs/verify/*` only |
+
+**Origin enforces the restrictions; the orchestrator does not.** A worker pod's agent runs repository code and can read the worker key, as can any process of the pod's user. A mounted key is readable by every process of the container's user, the same caveat as the store URL file. What keeps a worker from pushing the integration branch is that origin refuses the worker key for that ref. Set this up on the git host:
+
+- Give each Secret its own key, registered on the host as a separate identity (a deploy key, or a machine user's key).
+- Restrict the integration branch and the tags to the daemon's identity. Restrict the worker's and the verifier's identities to the patterns above.
+
+How to express this differs by host: per-key ref rules in a self-hosted server, or branch protection with an allowed-pusher list. Some hosts cannot restrict a repository deploy key to some branches. On such a host, use a machine user or an app identity for the daemon, and make it the only identity branch protection lets push the integration branch. Check the host's documentation for what its deploy keys may push.
+
+**Check it.** Before you trust the setup, push to the integration branch with the worker key from a worker pod, or anywhere you hold that key. Origin must refuse:
+
+```
+GIT_SSH_COMMAND='ssh -i <worker key> -o IdentitiesOnly=yes' git push <origin> HEAD:refs/heads/main
+```
+
+Push a launch branch with the same key, which origin must accept. Then repeat both pushes with the verifier key. ssh refuses a private key file that other users can read, so check the mode the mounted file has in your cluster (`ls -l /var/run/secrets/orchestrator/git/`): the pod's `fsGroup` can change it.
+
 ### The kind overlay
 
 `deploy/overlays/kind` adds `git-origin`, a stand-in for the project's real remote until the hardening milestone. On first start its init container commits the files in `fixture/` on `main` and clones them bare to `/srv/git/fixture.git` on its own volume; the container runs `git daemon` with `receive-pack` enabled, so pushes are accepted. The overlay points the daemon at it:

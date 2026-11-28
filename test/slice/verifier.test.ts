@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { resetEnvPolicy, setEnvPolicy } from '../../src/runs/childEnv.js';
 import { commitTrailers } from '../../src/workspace/git.js';
 import { GitVerifierBackend, TRAILER_TASK } from '../../src/verify/verifier.js';
 import { gitIn, makeRepo, makeSlice, single, type SliceHarness } from './harness.js';
@@ -48,6 +49,8 @@ describe('slice: verifier and publication', () => {
     h = await makeSlice({ graph: single('commitAndSubmit'), realVerifier: true, config: { checkCommand: 'test "$ORCH_HOME" = "$EXPECTED_HOME" && test -z "$ORCH_URL" && test -z "$ORCH_REPO"' } });
     process.env['EXPECTED_HOME'] = path.join(h.orch.config.dataDir, 'child-home');
     process.env['ORCH_URL'] = 'http://127.0.0.1:1';
+    // EXPECTED_HOME reaches the check through verifier.env (GH-36); ORCH_URL is allowlisted too, so isolation is what removes it.
+    setEnvPolicy({ verifier: ['EXPECTED_HOME', 'ORCH_URL', 'ORCH_REPO'] });
     try {
       // Wait for the first job to finish either way: a red check fails fast here instead of racing the retry.
       await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done' || ['failed', 'conflict'].includes(h!.store.listJobs({ taskId: 'T1' })[0]?.status ?? ''));
@@ -56,6 +59,7 @@ describe('slice: verifier and publication', () => {
     } finally {
       delete process.env['EXPECTED_HOME'];
       delete process.env['ORCH_URL'];
+      resetEnvPolicy();
     }
   });
 

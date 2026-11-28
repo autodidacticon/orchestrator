@@ -133,6 +133,8 @@ async function startCase(steps: string[], env: Record<string, string> = {}): Pro
     ORCH_WORKER_COMMAND: `node --import ${tsxLoader} ${slowAgent} ${steps.join(' ')}`,
     ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
     SLOW_AGENT_DIR: agentDir,
+    // The agent's own variable reaches it only through the runner allowlist (GH-36).
+    ORCH_RUNNER_ENV: 'SLOW_AGENT_DIR',
     ...env,
   });
   await until(() => existsSync(path.join(agentDir, 'ready')) || w.done(), 'the agent to be ready');
