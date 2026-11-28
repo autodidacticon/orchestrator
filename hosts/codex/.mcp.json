@@ -16,8 +16,6 @@
         "ORCH_WAIT_CAP_MS",
         "ORCH_REPO",
         "ORCH_URL",
-        "ORCH_OPERATOR_TOKEN",
-        "ORCH_WORKER_TOKEN",
         "CODEX_HOME",
         "CODEX_API_KEY"
       ]

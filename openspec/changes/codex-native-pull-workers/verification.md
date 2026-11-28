@@ -1,4 +1,35 @@
-# Verification — 2026-11-27
+# Verification
+
+## PR branch — 2026-11-28
+
+`visible-codex-pull-workers-pr` contains only the #167 changes, applied to published
+`origin/main` at `0b043319a33e96abcd2c7f15945cbea36c2bbb6c`. The original preview branch
+and installed Desktop plugin are unchanged. GH-34 authentication, GH-36 environment
+allowlists and GH-39 shutdown draining are separate, unpublished local changes and
+are excluded from this PR. Accordingly, this branch uses the published base's existing
+HTTP headers and route signatures, and its native MCP test runs without API-class
+tokens. The authenticated test results below describe the original local integration,
+not authentication support supplied by this PR.
+
+Build, typecheck and strict validation of `codex-native-pull-workers` pass on this
+published base. The versioned CLI and Desktop reports below retain their original
+preview provenance; the live runtime probes were not rerun merely to publish the PR.
+
+The full suite on this branch, with automatic disposable PostgreSQL and four workers,
+passed **1,632 tests**, failed **one**, and skipped **21** opt-in tests (152 files passed,
+one failed, nine skipped; 182 seconds). This run used the equivalent Git environment
+encoding described below and checked byte-for-byte configuration equality first.
+The failure is the unchanged `test/slice/config.test.ts` configuration-pinning test:
+its fixture detects `make test`, but `/usr/bin/make --version` itself refuses to run
+because the host has not accepted the Xcode license. The task therefore cannot finish
+within its 60-second wait. This is not a clean full-suite pass; accepting a host software
+license is outside this PR. All native worker, attachment, usage and host contract tests
+passed in that run.
+
+An isolated rerun of `test/slice/config.test.ts` reproduced the same timeout with
+16 other tests passing. No test or product behavior was changed to mask that failure.
+
+## Original local integration — 2026-11-27
 
 Implementation is on `visible-codex-pull-workers`, based on local main `7f3dccb`.
 That base includes GH-39 shutdown draining, GH-34 API authentication and GH-36

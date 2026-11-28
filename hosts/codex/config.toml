@@ -11,7 +11,7 @@ command = "node"
 args = ["<hosts/codex>/bin/orchestrator.mjs", "mcp"]
 startup_timeout_sec = 30
 tool_timeout_sec = 180
-env_vars = ["PATH", "HOME", "ORCH_HOME", "ORCH_WAIT_CAP_MS", "ORCH_REPO", "ORCH_URL", "ORCH_OPERATOR_TOKEN", "ORCH_WORKER_TOKEN", "CODEX_HOME", "CODEX_API_KEY"]
+env_vars = ["PATH", "HOME", "ORCH_HOME", "ORCH_WAIT_CAP_MS", "ORCH_REPO", "ORCH_URL", "CODEX_HOME", "CODEX_API_KEY"]
 
 # The session hooks need features.hooks = true. It is on by default in Codex 0.163; set it
 # where it is not. If your config already has a [features] table, add the key there instead.
