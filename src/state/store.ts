@@ -5,6 +5,7 @@
 import type { RunnerAccess } from '../config.js';
 import type { BindingBackoff, BoundBinding, PendingBinding, ProfileResolution } from '../launch/negotiation.js';
 import type { Id } from '../graph/model.js';
+import type { RouteAccounting } from '../health/budgets.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
 import type { Entry } from './status.js';
@@ -127,6 +128,12 @@ export interface Launch {
   usageSource?: UsageSource;
   /** `reported` when the runner gave the cost, `priced` when it was computed from `tokens` and `budgets.prices`. */
   costSource?: 'reported' | 'priced';
+  /**
+   * The route accounting of a negotiated launch's usage (provider-profile-equivalence 5.2), written with its first
+   * usage: the bound model and serving route it was priced at, the reported model and backend and how each matched,
+   * the cost basis, and any discrepancy. Absent on rows without a final binding, whose accounting is unchanged.
+   */
+  accounting?: RouteAccounting;
 }
 
 export type JobStatus =

@@ -32,18 +32,26 @@ export class TailKeeper {
   }
 }
 
+/** The backend a gateway or local server reports serving the launch (OpenRouter's provider, a local base URL). */
+export interface UsageBackend {
+  endpoint?: string;
+  baseUrl?: string;
+}
+
 /** The body of `POST /v1/launches/:id/usage`. See specs/pull-runner "Worker usage". */
 export interface UsagePostBody {
   workerId: string;
-  usage: { tokens: TokenUsage; model?: string; costUsd?: number };
+  usage: { tokens: TokenUsage; model?: string; costUsd?: number; backend?: UsageBackend };
 }
 
 /**
  * The usage post for a launch from the agent's kept output: nothing without a result object at the end or without
  * token counts in it. `model` is the claim's model when it has one; `costUsd` is `total_cost_usd` when above zero.
- * Turns and duration are not posted.
+ * Turns and duration are not posted. A cost of 0 is not posted: it is missing pricing, never proof of free service.
+ * `backend` is passed through when the caller knows which backend served the launch; the daemon checks it against a
+ * bound endpoint policy (provider-profile-equivalence 5.2).
  */
-export function usagePostBody(text: string, o: { workerId: string; model?: string }): UsagePostBody | undefined {
+export function usagePostBody(text: string, o: { workerId: string; model?: string; backend?: UsageBackend }): UsagePostBody | undefined {
   const u = parseUsage(text);
   if (!u?.tokens) return undefined;
   return {
@@ -52,6 +60,7 @@ export function usagePostBody(text: string, o: { workerId: string; model?: strin
       tokens: u.tokens,
       ...(o.model ? { model: o.model } : {}),
       ...(u.costUsd !== undefined && u.costUsd > 0 ? { costUsd: u.costUsd } : {}),
+      ...(o.backend && (o.backend.endpoint !== undefined || o.backend.baseUrl !== undefined) ? { backend: o.backend } : {}),
     },
   };
 }

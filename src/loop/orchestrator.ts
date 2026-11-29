@@ -55,7 +55,7 @@ import { runTick } from './tick.js';
 import { clearPrepareRetry, defaultPrepareRunner, pendingPrepareRetries, type PrepareJob, type PrepareRunner, startPrepareCommand, stopPrepareJobs } from '../launch/prepare.js';
 import { deriveEffects } from '../tracker/effects.js';
 import { clearOwnership, ownershipPending } from '../tracker/ownership.js';
-import { budgetOverrides, ceilingUsd, costByTask, elapsedMs, exceedsTimeBudget, priceFor, priceUsage, runCostUsd, tokensOf, unmeteredLaunches, unpricedLaunches } from '../health/budgets.js';
+import { accountBoundUsage, boundAccountingRoute, budgetOverrides, ceilingUsd, costByTask, elapsedMs, exceedsTimeBudget, priceFor, priceUsage, runCostUsd, tokensOf, type UsageDiscrepancy, usageDiscrepancies, type UsageReport, unmeteredLaunches, unpricedLaunches } from '../health/budgets.js';
 import { applyFingerprint, recordSignal } from '../health/progress.js';
 import { FINGERPRINT_PATTERN } from '../workspace/fingerprint.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
@@ -190,6 +190,8 @@ export const workerUsageBodySchema = z.object({
       tokens: z.object({ input: count, cachedInput: count.optional(), cacheWriteInput: count.optional(), output: count, reasoningOutput: count.optional() }).strict(),
       model: z.string().min(1).optional(),
       costUsd: z.number().nonnegative().optional(),
+      /** The backend that served it, when the runner or gateway reports one (OpenRouter's provider, a local base URL); checked against a bound endpoint policy. */
+      backend: z.object({ endpoint: z.string().min(1).optional(), baseUrl: z.string().url().optional() }).strict().optional(),
     })
     .strict(),
 });
@@ -387,7 +389,7 @@ export interface StatusReport {
    * `unmeteredLaunches`: ended or revoked launches that had an agent and hold no usage at all; their cost is unknown.
    * See specs/operator-control "Status report: unmetered launches".
    */
-  cost: { runUsd: number; byTask: Record<Id, number>; ceilingUsd: number | undefined; overrides: number; unpricedLaunches: number; unmeteredLaunches: number };
+  cost: { runUsd: number; byTask: Record<Id, number>; ceilingUsd: number | undefined; overrides: number; unpricedLaunches: number; unmeteredLaunches: number; usageDiscrepancies?: UsageDiscrepancy[] };
   tokens: { run: TokenUsage; byTask: Record<Id, TokenUsage> };
   budgets: { maxLaunchMs: number; maxRunCostUsd: number; stuckAfterMs: number; stuckFailAfterMs: number };
   foreignCommits: string[];
@@ -1774,12 +1776,18 @@ export class Orchestrator implements OrchestratorCore {
     if (cur.worker.id !== workerId) return { status: 409, body: { ok: false, reason: `launch ${launchId} is held by another worker` } };
     if (cur.status !== 'live' && cur.status !== 'ended') return { status: 409, body: { ok: false, reason: `launch ${launchId} is ${cur.status}` } };
     if (hasUsage(cur)) return { status: 200, body: { ok: true, recorded: false } };
-    const u = this.storeUsage(cur, { tokens: usage.tokens, ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}), source: 'worker' }, usage.model);
+    const u = this.storeUsage(cur, { tokens: usage.tokens, ...(usage.costUsd !== undefined ? { costUsd: usage.costUsd } : {}), source: 'worker' }, usage.model, usage.backend);
     return { status: 200, body: { ok: true, recorded: true, costUsd: u.costUsd } };
   }
 
-  /** Price a usage when it has tokens and no cost, then store it on the row and append `launch.usage`. */
-  private storeUsage(cur: Launch, u: Usage, postedModel?: string): Usage {
+  /**
+   * Price a usage when it has tokens and no cost, then store it on the row and append `launch.usage`. A launch with a
+   * final negotiated binding is accounted at its bound model and serving route instead (`accountBoundUsage`): the
+   * posted model is compared, never used as a price key. See provider-profile-equivalence task 5.2.
+   */
+  private storeUsage(cur: Launch, u: Usage, postedModel?: string, postedBackend?: UsageReport['backend']): Usage {
+    const route = boundAccountingRoute(cur);
+    if (route) return this.storeBoundUsage(cur, u, route, postedModel, postedBackend);
     let costSource: Launch['costSource'];
     if (u.costUsd !== undefined) costSource = 'reported';
     else if (u.tokens) {
@@ -1800,6 +1808,32 @@ export class Orchestrator implements OrchestratorCore {
       this.store.appendEvent({ kind: 'launch.usage', taskId: cur.taskId, launchId: cur.launchId, payload: { ...u, ...(costSource ? { costSource } : {}), ...(postedModel ? { model: postedModel } : {}) } }, this.now());
     });
     return u;
+  }
+
+  /**
+   * The usage of a bound launch, accounted at the final model and serving route. The row gains `accounting` in the
+   * same transaction as the first usage (a later post is a no-op), and a discrepancy (conflicting model, backend outside
+   * the bound policy) is appended as `launch.usageDiscrepancy` and listed in `status.cost.usageDiscrepancies`.
+   */
+  private storeBoundUsage(cur: Launch, u: Usage, route: NonNullable<ReturnType<typeof boundAccountingRoute>>, postedModel?: string, postedBackend?: UsageReport['backend']): Usage {
+    const { accounting, costUsd } = accountBoundUsage(route, u.tokens, { ...(postedModel !== undefined ? { model: postedModel } : {}), ...(postedBackend ? { backend: postedBackend } : {}), ...(u.costUsd !== undefined ? { costUsd: u.costUsd } : {}) }, { config: this.effective().config });
+    const stored: Usage = { ...u };
+    if (costUsd !== undefined) stored.costUsd = costUsd;
+    else delete stored.costUsd;
+    const costSource: Launch['costSource'] = accounting.costBasis === 'reported' ? 'reported' : accounting.costBasis === 'route-price' ? 'priced' : undefined;
+    if (u.tokens && accounting.costBasis === 'unknown') {
+      const key = `${accounting.runner}:${accounting.model}`;
+      if (!this.unpricedModelsLogged.has(key)) {
+        this.unpricedModelsLogged.add(key);
+        this.log.warn('bound launch usage has no reported cost and no price for its bound model; its cost is unknown and outside the run cost budget (set budgets.prices under the bound model)', { model: accounting.model, launchId: cur.launchId, ...(accounting.discrepancies ? { discrepancies: accounting.discrepancies } : {}) });
+      }
+    }
+    this.store.transaction(() => {
+      this.store.updateLaunch(cur.launchId, { costUsd: stored.costUsd, turns: stored.turns, durationMs: stored.durationMs, tokens: stored.tokens, usageSource: stored.source, costSource, accounting });
+      this.store.appendEvent({ kind: 'launch.usage', taskId: cur.taskId, launchId: cur.launchId, payload: { ...stored, ...(costSource ? { costSource } : {}), ...(postedModel ? { model: postedModel } : {}), accounting } }, this.now());
+      if (accounting.discrepancies) this.store.appendEvent({ kind: 'launch.usageDiscrepancy', taskId: cur.taskId, launchId: cur.launchId, payload: { model: accounting.model, ...(accounting.reportedModel !== undefined ? { reportedModel: accounting.reportedModel } : {}), ...(accounting.reportedBackend ? { reportedBackend: accounting.reportedBackend } : {}), modelMatch: accounting.modelMatch, backendMatch: accounting.backendMatch, discrepancies: accounting.discrepancies } }, this.now());
+    });
+    return stored;
   }
 
   /**
@@ -3831,7 +3865,7 @@ export class Orchestrator implements OrchestratorCore {
         .filter((w): w is SubstitutionWarning => w !== undefined),
       stuck: liveLaunches.filter((l) => l.stuck).map((l) => l.taskId),
       pausedReason: this.pausedReason(),
-      cost: { runUsd: runCostUsd(this.store), byTask: costByTask(this.store), ceilingUsd: ceilingUsd(this.config, this.store), overrides: budgetOverrides(this.store), unpricedLaunches: unpricedLaunches(this.store), unmeteredLaunches: unmeteredLaunches(this.store) },
+      cost: { runUsd: runCostUsd(this.store), byTask: costByTask(this.store), ceilingUsd: ceilingUsd(this.config, this.store), overrides: budgetOverrides(this.store), unpricedLaunches: unpricedLaunches(this.store), unmeteredLaunches: unmeteredLaunches(this.store), ...discrepancyField(usageDiscrepancies(this.store)) },
       tokens: tokensOf(this.store),
       // The limits in force, overrides applied; the run cost budget is a start-time key. See specs/operator-control "Status report: limits in force".
       budgets: {
@@ -4269,6 +4303,11 @@ function countByKind(launches: readonly Launch[]): Record<RunnerKind, number> {
 }
 
 /** A launch row or a runner's read counts as usage through any of cost, turns, duration, or tokens. */
+/** `status.cost.usageDiscrepancies` only when there is one, so status without bound launches is unchanged. */
+function discrepancyField(d: UsageDiscrepancy[]): { usageDiscrepancies?: UsageDiscrepancy[] } {
+  return d.length > 0 ? { usageDiscrepancies: d } : {};
+}
+
 function hasUsage(u: Pick<Usage, 'costUsd' | 'turns' | 'durationMs' | 'tokens'>): boolean {
   return u.costUsd !== undefined || u.turns !== undefined || u.durationMs !== undefined || u.tokens !== undefined;
 }
