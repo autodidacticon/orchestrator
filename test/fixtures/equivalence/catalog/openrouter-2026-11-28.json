@@ -1,0 +1,36 @@
+{
+  "description": "Task 6.5: the twelve coding-v1 open-weight cells as written in design.md 'Open-weight candidate cells' and 'Open-weight effort matrix', and an operator-normalized OpenRouter catalog snapshot dated 2026-11-28 that agrees with them. Hand-written from the design tables, not generated from src/runner/coding-v1.ts, so drift on either side fails the contract. Class E models carry no 'efforts' field: the listing advertises no selector. This is offline data; nothing here was fetched by a test.",
+  "evidenceDate": "2026-11-28",
+  "cells": [
+    { "id": "kimi-k3.1-pro", "role": "complex", "referencePair": "Opus–Astra", "name": "Kimi K3.1 Pro", "author": "moonshotai", "selector": "openrouter/moonshotai/kimi-k3.1-pro", "apiId": "moonshotai/kimi-k3.1-pro", "weights": "https://huggingface.co/moonshotai/Kimi-K3.1-Pro", "effortClass": "A", "levels": ["low", "high", "max"] },
+    { "id": "glm-5.3", "role": "complex", "referencePair": "Opus–Astra", "name": "GLM 5.3", "author": "z-ai", "selector": "openrouter/z-ai/glm-5.3", "apiId": "z-ai/glm-5.3", "weights": "https://huggingface.co/zai-org/GLM-5.3", "effortClass": "A", "levels": ["low", "high", "max"] },
+    { "id": "deepseek-v4-pro-0813", "role": "complex", "referencePair": "Opus–Astra", "name": "DeepSeek V4 Pro 0813", "author": "deepseek", "selector": "openrouter/deepseek/deepseek-v4-pro-0813", "apiId": "deepseek/deepseek-v4-pro-0813", "weights": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro-0813", "effortClass": "A", "levels": ["low", "high", "max"] },
+    { "id": "deepseek-v4.1-flash-1017", "role": "general", "referencePair": "Sonnet–Sol", "name": "DeepSeek V4.1 Flash 1017", "author": "deepseek", "selector": "openrouter/deepseek/deepseek-v4.1-flash-1017", "apiId": "deepseek/deepseek-v4.1-flash-1017", "weights": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017", "effortClass": "A", "levels": ["low", "high", "max"] },
+    { "id": "minimax-m3.1-flash", "role": "general", "referencePair": "Sonnet–Sol", "name": "MiniMax M3.1 Flash", "author": "minimax", "selector": "openrouter/minimax/minimax-m3.1-flash", "apiId": "minimax/minimax-m3.1-flash", "weights": "https://huggingface.co/MiniMaxAI/MiniMax-M3.1-Flash", "effortClass": "B", "levels": ["low", "medium", "high", "xhigh", "max"] },
+    { "id": "qwen3-coder-next", "role": "general", "referencePair": "Sonnet–Sol", "name": "Qwen3 Coder Next", "author": "qwen", "selector": "openrouter/qwen/qwen3-coder-next", "apiId": "qwen/qwen3-coder-next", "weights": "https://huggingface.co/Qwen/Qwen3-Coder-Next", "effortClass": "E", "levels": null },
+    { "id": "devstral-2512", "role": "general", "referencePair": "Sonnet–Sol", "name": "Devstral 2 123B", "author": "mistralai", "selector": "openrouter/mistralai/devstral-2512", "apiId": "mistralai/devstral-2512", "weights": "https://huggingface.co/mistralai/Devstral-2-123B-Instruct-2512", "effortClass": "E", "levels": null },
+    { "id": "gpt-oss-120b", "role": "general", "referencePair": "Sonnet–Sol", "name": "GPT-OSS 120B", "author": "openai", "selector": "openrouter/openai/gpt-oss-120b", "apiId": "openai/gpt-oss-120b", "weights": "https://huggingface.co/openai/gpt-oss-120b", "effortClass": "C", "levels": ["low", "medium", "high"] },
+    { "id": "glm-5.3-flash", "role": "economical", "referencePair": "Haiku–Luna", "name": "GLM 5.3 Flash", "author": "z-ai", "selector": "openrouter/z-ai/glm-5.3-flash", "apiId": "z-ai/glm-5.3-flash", "weights": "https://huggingface.co/zai-org/GLM-5.3-Flash", "effortClass": "A", "levels": ["low", "high", "max"] },
+    { "id": "gpt-oss-20b", "role": "economical", "referencePair": "Haiku–Luna", "name": "GPT-OSS 20B", "author": "openai", "selector": "openrouter/openai/gpt-oss-20b", "apiId": "openai/gpt-oss-20b", "weights": "https://huggingface.co/openai/gpt-oss-20b", "effortClass": "C", "levels": ["low", "medium", "high"] },
+    { "id": "qwen3-coder-30b-a3b-instruct", "role": "economical", "referencePair": "Haiku–Luna", "name": "Qwen3 Coder 30B A3B Instruct", "author": "qwen", "selector": "openrouter/qwen/qwen3-coder-30b-a3b-instruct", "apiId": "qwen/qwen3-coder-30b-a3b-instruct", "weights": "https://huggingface.co/Qwen/Qwen3-Coder-30B-A3B-Instruct", "effortClass": "E", "levels": null },
+    { "id": "nemotron-3-super-120b-a12b", "role": "economical", "referencePair": "Haiku–Luna", "name": "Nemotron 3 Super 120B A12B", "author": "nvidia", "selector": "openrouter/nvidia/nemotron-3-super-120b-a12b", "apiId": "nvidia/nemotron-3-super-120b-a12b", "weights": "https://huggingface.co/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B-FP8", "effortClass": "D", "levels": ["low", "medium"] }
+  ],
+  "snapshot": {
+    "source": "openrouter",
+    "fetchedAt": "2026-11-28",
+    "models": [
+      { "id": "moonshotai/kimi-k3.1-pro", "tools": true, "efforts": ["low", "high", "max"] },
+      { "id": "z-ai/glm-5.3", "tools": true, "efforts": ["low", "high", "max"] },
+      { "id": "deepseek/deepseek-v4-pro-0813", "tools": true, "efforts": ["low", "high", "max"] },
+      { "id": "deepseek/deepseek-v4.1-flash-1017", "tools": true, "efforts": ["low", "high", "max"] },
+      { "id": "minimax/minimax-m3.1-flash", "tools": true, "efforts": ["low", "medium", "high", "xhigh", "max"] },
+      { "id": "qwen/qwen3-coder-next", "tools": true },
+      { "id": "mistralai/devstral-2512", "tools": true },
+      { "id": "openai/gpt-oss-120b", "tools": true, "efforts": ["low", "medium", "high"] },
+      { "id": "z-ai/glm-5.3-flash", "tools": true, "efforts": ["low", "high", "max"] },
+      { "id": "openai/gpt-oss-20b", "tools": true, "efforts": ["low", "medium", "high"] },
+      { "id": "qwen/qwen3-coder-30b-a3b-instruct", "tools": true },
+      { "id": "nvidia/nemotron-3-super-120b-a12b", "tools": true, "efforts": ["low", "medium"] }
+    ]
+  }
+}

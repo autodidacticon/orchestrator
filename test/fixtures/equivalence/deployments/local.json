@@ -1,0 +1,37 @@
+{
+  "description": "Task 6.5: self-hosted deployments of open-weight cells. Each deployment is its own route: the reviewed cell pins checkpoint revision, quantization and runtime, and declares its own controls and request options (gateway controls never transfer). 'variants' change one part of the deployment identity: each needs a distinct inventory digest and a fresh evaluation, so it is refused until a reviewed cell names it. 'served' are backends a request might reach: only the pinned local server is within the route; cloud substitution is forbidden even for the same weights.",
+  "policies": {
+    "localOnly": { "id": "lab-vllm", "route": "local", "servingProvider": "vllm", "baseUrl": "http://127.0.0.1:8000/v1", "localOnly": true, "requiredControls": ["tools"] },
+    "lan": { "id": "lab-lan", "route": "local", "servingProvider": "vllm", "baseUrl": "http://192.168.1.20:8000/v1", "localOnly": false, "requiredControls": ["tools"] },
+    "gateway": { "id": "team-openrouter", "route": "gateway", "servingProvider": "openrouter", "endpoints": ["deepinfra", "together"], "requiredControls": ["tools"] }
+  },
+  "routeEnforcement": { "local": ["model-pin", "base-url-pin"], "gateway": ["model-pin", "provider-only", "require-parameters", "fallback-control"] },
+  "reviewed": {
+    "cell": "glm-5.3-flash",
+    "role": "economical",
+    "source": "claude-haiku-5-5",
+    "author": "z-ai",
+    "model": "vllm/glm-5.3-flash",
+    "weights": "https://huggingface.co/zai-org/GLM-5.3-Flash",
+    "deployment": { "checkpointRevision": "zai-org/GLM-5.3-Flash@4f1d2c9", "quantization": "fp8", "runtime": "vllm-0.12" },
+    "effortControl": { "kind": "levels", "levels": ["low", "medium"] },
+    "variantOptions": { "low": { "reasoningEffort": "low" }, "medium": { "reasoningEffort": "medium" } },
+    "npm": "@ai-sdk/openai-compatible",
+    "capabilities": { "tools": true, "context": 65536, "output": 8192 },
+    "efforts": { "low": "preserve", "medium": "preserve", "high": "unsupported-effort", "xhigh": "unsupported-effort", "max": "unsupported-effort", "ultra": "unsupported-effort" }
+  },
+  "variants": [
+    { "name": "requantized", "deployment": { "checkpointRevision": "zai-org/GLM-5.3-Flash@4f1d2c9", "quantization": "q4_K_M", "runtime": "vllm-0.12" } },
+    { "name": "new-checkpoint", "deployment": { "checkpointRevision": "zai-org/GLM-5.3-Flash@9a07be1", "quantization": "fp8", "runtime": "vllm-0.12" } },
+    { "name": "new-runtime", "deployment": { "checkpointRevision": "zai-org/GLM-5.3-Flash@4f1d2c9", "quantization": "fp8", "runtime": "sglang-0.5" } },
+    { "name": "quantization-unstated", "deployment": { "checkpointRevision": "zai-org/GLM-5.3-Flash@4f1d2c9", "runtime": "vllm-0.12" } }
+  ],
+  "served": [
+    { "name": "pinned-server", "backend": { "route": "local", "model": "vllm/glm-5.3-flash", "baseUrl": "http://127.0.0.1:8000/v1/" }, "ok": true },
+    { "name": "openrouter-same-weights", "backend": { "route": "gateway", "model": "vllm/glm-5.3-flash", "endpoint": "together" }, "ok": false, "detail": "never substitutes a cloud endpoint" },
+    { "name": "openrouter-selector", "backend": { "route": "gateway", "model": "openrouter/z-ai/glm-5.3-flash", "endpoint": "together" }, "ok": false, "detail": "cross-model fallback is not permitted" },
+    { "name": "author-api", "backend": { "route": "direct", "model": "vllm/glm-5.3-flash" }, "ok": false, "detail": "never substitutes a cloud endpoint" },
+    { "name": "public-host-same-path", "backend": { "route": "local", "model": "vllm/glm-5.3-flash", "baseUrl": "https://gpu.example.com/v1" }, "ok": false, "detail": "not policy lab-vllm's pinned" },
+    { "name": "other-local-server", "backend": { "route": "local", "model": "vllm/glm-5.3-flash", "baseUrl": "http://127.0.0.1:9000/v1" }, "ok": false, "detail": "not policy lab-vllm's pinned" }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "description": "Task 6.5: the gateway/adapter contract of each of the twelve open-weight cells, evaluated one route at a time. For every cell the test builds a policy that selects only that cell on 'endpointPolicy', allows only its author on that route, and a worker whose inventory lists only that entry, then resolves the role's Claude source at every effort. 'efforts' is the expected outcome per requested level with no rule ('preserve' or an unavailable reason); it must not change when allowLossyEffort is on, because the flag never invents a mapping. 'remaps' are the design's explicit remap candidates: each needs an exact rule and allowLossyEffort. 'omission' marks class E cells, which bind only through an exact omit rule, allowLossyEffort, and a worker that negotiated omission. 'wire' is the request body the bound route must send through OpenRouter (model as the API ID, provider routing, and the variant's reasoning options, or no reasoning field for an omission).",
+  "endpointPolicy": { "id": "team-openrouter", "route": "gateway", "servingProvider": "openrouter", "endpoints": ["deepinfra", "together"], "requiredControls": ["tools"], "constraints": ["data_collection:deny"] },
+  "routeEnforcement": ["model-pin", "provider-only", "require-parameters", "fallback-control"],
+  "sources": { "complex": "claude-opus-5-5", "general": "claude-sonnet-5-5", "economical": "claude-haiku-5-5" },
+  "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true },
+  "cells": [
+    {
+      "id": "kimi-k3.1-pro",
+      "efforts": { "low": "preserve", "medium": "unsupported-effort", "high": "preserve", "xhigh": "unsupported-effort", "max": "preserve", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "medium", "to": "high", "direction": "up" }, { "from": "xhigh", "to": "max", "direction": "up" }, { "from": "ultra", "to": "max", "direction": "down" }],
+      "wire": { "effort": "high", "body": { "model": "moonshotai/kimi-k3.1-pro", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "high" } } }
+    },
+    {
+      "id": "glm-5.3",
+      "efforts": { "low": "preserve", "medium": "unsupported-effort", "high": "preserve", "xhigh": "unsupported-effort", "max": "preserve", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "medium", "to": "high", "direction": "up" }, { "from": "xhigh", "to": "max", "direction": "up" }, { "from": "ultra", "to": "max", "direction": "down" }],
+      "wire": { "effort": "max", "body": { "model": "z-ai/glm-5.3", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "max" } } }
+    },
+    {
+      "id": "deepseek-v4-pro-0813",
+      "efforts": { "low": "preserve", "medium": "unsupported-effort", "high": "preserve", "xhigh": "unsupported-effort", "max": "preserve", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "medium", "to": "high", "direction": "up" }, { "from": "xhigh", "to": "max", "direction": "up" }, { "from": "ultra", "to": "max", "direction": "down" }],
+      "wire": { "effort": "high", "body": { "model": "deepseek/deepseek-v4-pro-0813", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "high" } } }
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "efforts": { "low": "preserve", "medium": "unsupported-effort", "high": "preserve", "xhigh": "unsupported-effort", "max": "preserve", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "medium", "to": "high", "direction": "up" }, { "from": "xhigh", "to": "max", "direction": "up" }, { "from": "ultra", "to": "max", "direction": "down" }],
+      "wire": { "effort": "low", "body": { "model": "deepseek/deepseek-v4.1-flash-1017", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "low" } } }
+    },
+    {
+      "id": "minimax-m3.1-flash",
+      "efforts": { "low": "preserve", "medium": "preserve", "high": "preserve", "xhigh": "preserve", "max": "preserve", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "ultra", "to": "max", "direction": "down" }],
+      "wire": { "effort": "xhigh", "body": { "model": "minimax/minimax-m3.1-flash", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "xhigh" } } }
+    },
+    {
+      "id": "qwen3-coder-next",
+      "efforts": { "low": "unsupported-effort", "medium": "unsupported-effort", "high": "unsupported-effort", "xhigh": "unsupported-effort", "max": "unsupported-effort", "ultra": "unsupported-effort" },
+      "remaps": [],
+      "omission": true,
+      "wire": { "effort": null, "body": { "model": "qwen/qwen3-coder-next", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true } } }
+    },
+    {
+      "id": "devstral-2512",
+      "efforts": { "low": "unsupported-effort", "medium": "unsupported-effort", "high": "unsupported-effort", "xhigh": "unsupported-effort", "max": "unsupported-effort", "ultra": "unsupported-effort" },
+      "remaps": [],
+      "omission": true,
+      "wire": { "effort": null, "body": { "model": "mistralai/devstral-2512", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true } } }
+    },
+    {
+      "id": "gpt-oss-120b",
+      "efforts": { "low": "preserve", "medium": "preserve", "high": "preserve", "xhigh": "unsupported-effort", "max": "unsupported-effort", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "xhigh", "to": "high", "direction": "down" }, { "from": "max", "to": "high", "direction": "down" }, { "from": "ultra", "to": "high", "direction": "down" }],
+      "wire": { "effort": "high", "body": { "model": "openai/gpt-oss-120b", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "high" } } }
+    },
+    {
+      "id": "glm-5.3-flash",
+      "efforts": { "low": "preserve", "medium": "unsupported-effort", "high": "preserve", "xhigh": "unsupported-effort", "max": "preserve", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "medium", "to": "high", "direction": "up" }, { "from": "xhigh", "to": "max", "direction": "up" }, { "from": "ultra", "to": "max", "direction": "down" }],
+      "wire": { "effort": "low", "body": { "model": "z-ai/glm-5.3-flash", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "low" } } }
+    },
+    {
+      "id": "gpt-oss-20b",
+      "efforts": { "low": "preserve", "medium": "preserve", "high": "preserve", "xhigh": "unsupported-effort", "max": "unsupported-effort", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "xhigh", "to": "high", "direction": "down" }, { "from": "max", "to": "high", "direction": "down" }, { "from": "ultra", "to": "high", "direction": "down" }],
+      "wire": { "effort": "medium", "body": { "model": "openai/gpt-oss-20b", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "medium" } } }
+    },
+    {
+      "id": "qwen3-coder-30b-a3b-instruct",
+      "efforts": { "low": "unsupported-effort", "medium": "unsupported-effort", "high": "unsupported-effort", "xhigh": "unsupported-effort", "max": "unsupported-effort", "ultra": "unsupported-effort" },
+      "remaps": [],
+      "omission": true,
+      "wire": { "effort": null, "body": { "model": "qwen/qwen3-coder-30b-a3b-instruct", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true } } }
+    },
+    {
+      "id": "nemotron-3-super-120b-a12b",
+      "efforts": { "low": "preserve", "medium": "preserve", "high": "unsupported-effort", "xhigh": "unsupported-effort", "max": "unsupported-effort", "ultra": "unsupported-effort" },
+      "remaps": [{ "from": "high", "to": "medium", "direction": "down" }, { "from": "xhigh", "to": "medium", "direction": "down" }, { "from": "max", "to": "medium", "direction": "down" }, { "from": "ultra", "to": "medium", "direction": "down" }],
+      "wire": { "effort": "medium", "body": { "model": "nvidia/nemotron-3-super-120b-a12b", "provider": { "only": ["deepinfra", "together"], "allow_fallbacks": false, "require_parameters": true }, "reasoning": { "effort": "medium" } } }
+    }
+  ]
+}

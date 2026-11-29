@@ -1,0 +1,98 @@
+{
+  "description": "Task 6.5: catalog drift cases applied to openrouter-2026-11-28.json. Each case replaces ('set'), removes ('drop') or adds ('add') snapshot models, then runs the explicit refresh (refreshCatalog). A refresh only reports: it never changes coding-v1 or a binding. 'expect' lists the candidates whose report differs from 'unchanged'; every other candidate must stay unchanged.",
+  "cases": [
+    {
+      "name": "partial-ladder-narrowed",
+      "what": "DeepSeek V4.1 Flash now lists low and high only: a partial ladder that matches no class, never read as class A",
+      "set": { "deepseek/deepseek-v4.1-flash-1017": { "id": "deepseek/deepseek-v4.1-flash-1017", "tools": true, "efforts": ["low", "high"] } },
+      "expect": { "deepseek/deepseek-v4.1-flash-1017": { "status": ["controls-changed"], "observedClass": "unclassified" } },
+      "unreviewed": []
+    },
+    {
+      "name": "partial-ladder-gap",
+      "what": "MiniMax M3.1 Flash drops xhigh: four levels with a gap are not class B",
+      "set": { "minimax/minimax-m3.1-flash": { "id": "minimax/minimax-m3.1-flash", "tools": true, "efforts": ["low", "medium", "high", "max"] } },
+      "expect": { "minimax/minimax-m3.1-flash": { "status": ["controls-changed"], "observedClass": "unclassified" } },
+      "unreviewed": []
+    },
+    {
+      "name": "ladder-extended",
+      "what": "GPT-OSS 120B gains xhigh: a wider ladder is a change for review, not a free upgrade of class C",
+      "set": { "openai/gpt-oss-120b": { "id": "openai/gpt-oss-120b", "tools": true, "efforts": ["low", "medium", "high", "xhigh"] } },
+      "expect": { "openai/gpt-oss-120b": { "status": ["controls-changed"], "observedClass": "unclassified" } },
+      "unreviewed": []
+    },
+    {
+      "name": "null-efforts",
+      "what": "Kimi K3.1 Pro reports a null efforts field: gateway-wide acceptance, not proof of native per-level behavior",
+      "set": { "moonshotai/kimi-k3.1-pro": { "id": "moonshotai/kimi-k3.1-pro", "tools": true, "efforts": null } },
+      "expect": { "moonshotai/kimi-k3.1-pro": { "status": ["controls-changed"], "observedClass": "gateway-wide" } },
+      "unreviewed": []
+    },
+    {
+      "name": "absent-efforts",
+      "what": "GLM 5.3 lists no efforts field: no advertised selector (class E), never inferred from its family or size",
+      "set": { "z-ai/glm-5.3": { "id": "z-ai/glm-5.3", "tools": true } },
+      "expect": { "z-ai/glm-5.3": { "status": ["controls-changed"], "observedClass": "E" } },
+      "unreviewed": []
+    },
+    {
+      "name": "empty-efforts-on-no-effort-model",
+      "what": "Qwen3 Coder Next lists an empty efforts array: still no selector, so class E is unchanged",
+      "set": { "qwen/qwen3-coder-next": { "id": "qwen/qwen3-coder-next", "tools": true, "efforts": [] } },
+      "expect": {},
+      "unreviewed": []
+    },
+    {
+      "name": "reasoning-toggle",
+      "what": "Nemotron 3 Super adds the catalog 'none' value: a reasoning toggle is not a level, so the ladder no longer matches class D",
+      "set": { "nvidia/nemotron-3-super-120b-a12b": { "id": "nvidia/nemotron-3-super-120b-a12b", "tools": true, "efforts": ["none", "low", "medium"] } },
+      "expect": { "nvidia/nemotron-3-super-120b-a12b": { "status": ["controls-changed"], "observedClass": "unclassified" } },
+      "unreviewed": []
+    },
+    {
+      "name": "no-effort-model-gains-ladder",
+      "what": "Devstral now advertises low/high/max: observed as class A, reported for review and not adopted",
+      "set": { "mistralai/devstral-2512": { "id": "mistralai/devstral-2512", "tools": true, "efforts": ["low", "high", "max"] } },
+      "expect": { "mistralai/devstral-2512": { "status": ["controls-changed"], "observedClass": "A" } },
+      "unreviewed": []
+    },
+    {
+      "name": "tools-dropped",
+      "what": "GPT-OSS 20B stops declaring tool calling",
+      "set": { "openai/gpt-oss-20b": { "id": "openai/gpt-oss-20b", "tools": false, "efforts": ["low", "medium", "high"] } },
+      "expect": { "openai/gpt-oss-20b": { "status": ["tools-changed"], "observedClass": "C" } },
+      "unreviewed": []
+    },
+    {
+      "name": "controls-and-tools-changed",
+      "what": "Qwen3 Coder 30B gains a null efforts field and loses tools: both changes are reported",
+      "set": { "qwen/qwen3-coder-30b-a3b-instruct": { "id": "qwen/qwen3-coder-30b-a3b-instruct", "tools": false, "efforts": null } },
+      "expect": { "qwen/qwen3-coder-30b-a3b-instruct": { "status": ["controls-changed", "tools-changed"], "observedClass": "gateway-wide" } },
+      "unreviewed": []
+    },
+    {
+      "name": "delisted",
+      "what": "GLM 5.3 Flash is no longer listed",
+      "drop": ["z-ai/glm-5.3-flash"],
+      "expect": { "z-ai/glm-5.3-flash": { "status": ["missing"] } },
+      "unreviewed": []
+    },
+    {
+      "name": "new-and-routing-variants",
+      "what": "A newer DeepSeek and a ':free' routing variant appear: listed for review, never added as cells or appended to a registered one",
+      "add": [
+        { "id": "deepseek/deepseek-v5-0101", "tools": true, "efforts": ["low", "medium", "high"] },
+        { "id": "qwen/qwen3-coder-next:free", "tools": true }
+      ],
+      "expect": {},
+      "unreviewed": ["deepseek/deepseek-v5-0101", "qwen/qwen3-coder-next:free"]
+    }
+  ],
+  "refused": [
+    { "name": "auto-router", "add": [{ "id": "openrouter/auto", "tools": true }], "message": "mutable routing alias" },
+    { "name": "latest-alias", "add": [{ "id": "deepseek/latest", "tools": true }], "message": "mutable routing alias" },
+    { "name": "shell-syntax", "add": [{ "id": "qwen/qwen3$(id)", "tools": true }], "message": "not a safe author/model catalog ID" },
+    { "name": "no-author", "add": [{ "id": "gpt-oss-120b", "tools": true }], "message": "not a safe author/model catalog ID" }
+  ]
+}

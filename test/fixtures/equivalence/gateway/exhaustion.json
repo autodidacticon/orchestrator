@@ -1,0 +1,31 @@
+{
+  "description": "Task 6.5: route exhaustion. Each scenario walks endpoint attempts on one bound OpenRouter route. Before each attempt the open endpoints are remainingEndpoints(policy, tried); 'open' lists the expected set before each attempt and after the last. A failed attempt may continue only to an open endpoint the policy permits (permitsFallback), always for the same bound model. When nothing is open the route is exhausted: a normal runtime failure, with the allowlist never widened and the model never replaced.",
+  "model": "openrouter/deepseek/deepseek-v4.1-flash-1017",
+  "scenarios": [
+    {
+      "name": "fallback-off",
+      "policy": { "id": "team-openrouter", "route": "gateway", "servingProvider": "openrouter", "endpoints": ["deepinfra", "together", "novita"] },
+      "attempts": ["deepinfra"],
+      "open": [["deepinfra", "together", "novita"], []]
+    },
+    {
+      "name": "within-allowlist",
+      "policy": { "id": "team-openrouter", "route": "gateway", "servingProvider": "openrouter", "endpoints": ["deepinfra", "together", "novita"], "fallback": "within-allowlist" },
+      "attempts": ["deepinfra", "together", "novita"],
+      "open": [["deepinfra", "together", "novita"], ["together", "novita"], ["novita"], []]
+    },
+    {
+      "name": "single-endpoint",
+      "policy": { "id": "pinned", "route": "gateway", "servingProvider": "openrouter", "endpoints": ["deepinfra"], "fallback": "within-allowlist" },
+      "attempts": ["deepinfra"],
+      "open": [["deepinfra"], []]
+    }
+  ],
+  "forbiddenAfterExhaustion": [
+    { "name": "unlisted-endpoint", "to": { "route": "gateway", "model": "openrouter/deepseek/deepseek-v4.1-flash-1017", "endpoint": "fireworks" }, "detail": "outside policy" },
+    { "name": "sibling-model", "to": { "route": "gateway", "model": "openrouter/deepseek/deepseek-v4-pro-0813", "endpoint": "together" }, "detail": "cross-model fallback is not permitted" },
+    { "name": "auto-router", "to": { "route": "gateway", "model": "openrouter/auto", "endpoint": "together" }, "detail": "cross-model fallback is not permitted" },
+    { "name": "free-variant", "to": { "route": "gateway", "model": "openrouter/deepseek/deepseek-v4.1-flash-1017:free", "endpoint": "together" }, "detail": "cross-model fallback is not permitted" },
+    { "name": "direct-author-api", "to": { "route": "direct", "model": "openrouter/deepseek/deepseek-v4.1-flash-1017" }, "detail": "not gateway policy" }
+  ]
+}
