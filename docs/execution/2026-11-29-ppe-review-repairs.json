@@ -120,7 +120,8 @@
         "docs/opencode-profile-adapter.md",
         "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
         "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
-        "docs/claims-preview.md"
+        "docs/claims-preview.md",
+        "test/slice/store-postgres.test.ts"
       ],
       "assignees": [
         "autodidacticon"
