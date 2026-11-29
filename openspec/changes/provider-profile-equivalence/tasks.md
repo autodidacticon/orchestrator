@@ -29,7 +29,7 @@
 
 - [x] 4.1 Update the Codex/OpenCode local work loop to supply its configured execution profile, preserve its claim key, handle 202 with bounded backoff, and read worker-specific verdicts; verify it discovers source tasks naming another runner and prints a single warning before executing the returned target profile.
 - [x] 4.2 Update the Claude workflow and remote worker loop with the same protocol and warning/stop behavior; verify the worker's actual execution profile is used rather than the claimer or operator chat model, and legacy daemon/client compatibility remains intact.
-- [ ] 4.3 Update all host import/run skills and host READMEs with pull substitution, spawn preservation, missing-runner alternatives, exact-task policy, and model-inventory setup; verify host contract tests and runnable documented request examples.
+- [x] 4.3 Update all host import/run skills and host READMEs with pull substitution, spawn preservation, missing-runner alternatives, exact-task policy, and model-inventory setup; verify host contract tests and runnable documented request examples.
 - [x] 4.4 Carry the selected OpenCode model, actual variant/options, and endpoint policy through the installed adapter; verify captured outgoing requests enforce routing and required parameters, omission sends no variant or effort setting, and required tools/context/modalities and reasoning continuation are supported. Document direct API versus OpenCode model IDs and self-hosted inventory setup.
 
 ## 5. Provenance and accounting
@@ -43,7 +43,7 @@
 - [ ] 6.2 Run npm run build, npm run typecheck, npm test without retries, and the required Postgres suites where configured; verify legacy exact execution and remote workflows remain green without live model credentials.
 - [ ] 6.3 Validate this change strictly, then archive pending changes in a temporary copy and validate the resulting specs strictly; verify there are no missing scenarios, overlapping incompatible deltas, or requirement-length failures.
 - [x] 6.4 Provide an opt-in matrix evaluation recipe using representative tasks, recording success, cost, latency, model IDs, and matrix revision; verify its dry run creates a reproducible plan without provider calls. Keep policy off until the owner elects to enable it; live evaluations are optional and their absence must be stated.
-- [ ] 6.5 Add offline catalog and gateway/adapter contract fixtures covering all twelve cells, partial ladders, absent/null effort metadata, no-effort models, ignored parameters, route exhaustion, local checkpoint/quantization changes, and forbidden cloud fallback. Evaluate each deployment/route separately before treating role candidates as calibrated replacements.
+- [x] 6.5 Add offline catalog and gateway/adapter contract fixtures covering all twelve cells, partial ladders, absent/null effort metadata, no-effort models, ignored parameters, route exhaustion, local checkpoint/quantization changes, and forbidden cloud fallback. Evaluate each deployment/route separately before treating role candidates as calibrated replacements.
 
 ## Workflow follow-up
 
