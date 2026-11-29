@@ -13,6 +13,7 @@ import path from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import type { ConfigInput } from '../../src/config.js';
 import { activeBinding, checkNegotiation, parseNegotiation, type PendingBinding, publicBinding } from '../../src/launch/negotiation.js';
+import { spawnDueLaunches } from '../../src/loop/tick.js';
 import { endpointPolicySchema } from '../../src/runner/equivalence.js';
 import { contentDigest, parseExecutionProfile, parseProfileEquivalencePolicy } from '../../src/runner/equivalence.js';
 import { endpointPolicyDigestOf } from '../../src/runner/endpoint-policy.js';
@@ -338,9 +339,14 @@ for (const b of backends) {
       expect(r.status).toBe(202);
       const t1 = h.store.listLaunches({ taskId: 'T1' })[0]!;
       const t2 = h.store.listLaunches({ taskId: 'T2' })[0]!;
-      h.orch.setMode('mixed');
-      h.advance(2000);
-      await h.orch.tick();
+      // Task 3.5: the change to mixed is refused while the reservation is pending, writing nothing.
+      expect(h.orch.setMode('mixed')).toMatchObject({ ok: false, code: 'bindingPending', mode: 'pull' });
+      expect(h.orch.effectiveMode()).toBe('pull');
+      // Forced as a restart under a configured mixed mode would be, the spawn pass alone (the tick would roll the
+      // reservation back first, task 3.5) still never spawns the reserved launch.
+      h.store.setKv('runner.mode', 'mixed');
+      h.sleep(2000);
+      await spawnDueLaunches(h.orch);
       // T2's window elapsed and it left `claimable`; T1's elapsed too, but its reservation keeps it parked.
       expect(h.store.getLaunch(t2.launchId)!.status).not.toBe('claimable');
       expect(h.store.getLaunch(t1.launchId)).toMatchObject({ status: 'claimable', pendingBinding: { bindingId: r.body['bindingId'] } });

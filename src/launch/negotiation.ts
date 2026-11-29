@@ -290,10 +290,68 @@ export function backoffFor(launch: { bindingBackoff?: BindingBackoff[] }, target
  * Why a pending binding was rolled back (task 3.4), as `launch.bindingRolledBack` records it:
  * - `expired`: its reservation lifetime ran out before completion (the worker or the daemon went away);
  * - `preparationFailed`: its artifacts failed `prepareFailureLimit` times;
- * - `exactClaim`: an exact claim took the launch after the reservation had lapsed.
+ * - `exactClaim`: an exact claim took the launch after the reservation had lapsed;
+ * - `modeChanged` (task 3.5): the run is not in pull mode (a restart under another configured mode), so the binding
+ *   can never complete and must not reach the spawn pass.
  * Rollback never ends the launch or changes its task: launch id, token, attempts and lease owner stay.
  */
-export type BindingRollbackReason = 'expired' | 'preparationFailed' | 'exactClaim';
+export type BindingRollbackReason = 'expired' | 'preparationFailed' | 'exactClaim' | 'modeChanged';
+
+/**
+ * Task 3.5: a pending binding as a refused mode change names it. Public fields only: no claim-key or credential hash,
+ * no token. `state` is the lifecycle state of docs/negotiated-binding-lifecycle.md.
+ */
+export interface ModeChangeBlocker {
+  launchId: string;
+  taskId: string;
+  bindingId: string;
+  workerId: string;
+  state: 'reserved' | 'staged' | 'promoting';
+  expiresAt: number;
+}
+
+/**
+ * Task 3.5 (pull-runner delta "Binding and mode changes"): the pending bindings that refuse a change to a mode with a
+ * spawn path (spawn or mixed). Every reservation still on a parked row counts, expired or not: the tick rolls an
+ * expired one back within one pass, and until then refusing is the only answer that cannot hand a translated launch,
+ * or a launch whose brief on disk is mid-promotion, to the spawn pass. A change to pull is never blocked.
+ */
+export function modeChangeBlockers(launches: ReadonlyArray<{ launchId: string; taskId: string; status: string; pendingBinding?: PendingBinding }>): ModeChangeBlocker[] {
+  return launches
+    .filter((l) => l.status === 'claimable' && l.pendingBinding?.state === 'pending')
+    .map((l) => {
+      const b = l.pendingBinding!;
+      return { launchId: l.launchId, taskId: l.taskId, bindingId: b.bindingId, workerId: b.workerId, state: b.promotion ? 'promoting' : b.artifacts ? 'staged' : 'reserved', expiresAt: b.expiresAt };
+    });
+}
+
+/**
+ * Task 3.5 (pull-runner delta "Bound profile immutability"; model-selection delta "Launch selection fixed after
+ * preparation"): why a launch may not be bound to a negotiated target, or undefined when it may. Only a new, portable,
+ * never-claimed parked launch may finalize its execution profile:
+ * - `previouslyClaimed`: the row was ever claimed, spawned, bound, reported or ended. Live, waiting, submitted and
+ *   historical launches are never retargeted in place; a retry is a new launch that resolves again.
+ * - `legacyLaunch`: the row was not parked as portable (`Launch.portable`): parked by a daemon before this version,
+ *   while the policy was off, or in spawn or mixed mode. It stays exact-only until released and prepared again.
+ */
+export function retargetRefusal(launch: {
+  status: string;
+  portable?: true;
+  worker?: unknown;
+  binding?: unknown;
+  pid?: number;
+  spawnedAt?: number;
+  reportedAt?: number;
+  endedAt?: number;
+}): { reason: 'previouslyClaimed' | 'legacyLaunch'; detail: string } | undefined {
+  if (launch.status !== 'claimable' || launch.worker !== undefined || launch.binding !== undefined || launch.pid !== undefined || launch.spawnedAt !== undefined || launch.reportedAt !== undefined || launch.endedAt !== undefined) {
+    return { reason: 'previouslyClaimed', detail: 'this launch was already claimed, spawned or bound; a launch is never retargeted in place, and only a new launch resolves again' };
+  }
+  if (launch.portable !== true) {
+    return { reason: 'legacyLaunch', detail: 'this launch was parked before provider profile equivalence applied to it (an older daemon, the policy off, or a spawn or mixed run); it stays exact-only until it is released and prepared again' };
+  }
+  return undefined;
+}
 
 /**
  * Task 3.4: the boundaries between a binding's durable records and its effects on disk or on the wire, in order. The

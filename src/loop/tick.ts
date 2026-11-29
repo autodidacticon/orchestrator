@@ -588,8 +588,10 @@ export async function spawnDueLaunches(o: Orchestrator): Promise<void> {
     const launching = o.store.transaction((): Launch | undefined => {
       const current = o.store.getLaunch(listed.launchId);
       if (current?.status !== 'claimable') return undefined;
-      // A launch a negotiated claim has reserved is never spawned while the reservation stands (provider-profile-equivalence 3.1).
-      if (activeBinding(current, o.now())) return undefined;
+      // A launch a negotiated claim has reserved is never spawned while the reservation stands (provider-profile-equivalence 3.1),
+      // nor while any reservation record is still on the row (3.5): an expired one is rolled back by the tick first, so a
+      // translated or mid-promotion brief never reaches a spawned runner.
+      if (activeBinding(current, o.now()) || current.pendingBinding) return undefined;
       const entry = o.entry(current.taskId);
       if (entry.status.kind !== 'running' || entry.lease?.launchId !== current.launchId) return undefined;
       o.store.updateLaunch(current.launchId, { status: 'launching' });

@@ -156,14 +156,22 @@ export async function startLaunch(core: OrchestratorCore, taskId: Id, opts: Star
   return parkLaunch(core, launch, mode);
 }
 
-/** Park a prepared launch as `claimable` for a worker. */
+/**
+ * Park a prepared launch as `claimable` for a worker. In pull mode under an enabled `runner.profileEquivalence` policy
+ * the row is stamped `portable` in the same transaction (provider-profile-equivalence 3.5): only such a launch may be
+ * bound by a negotiated claim. Fail closed: a core without `parksPortable`, the policy off, or spawn or mixed mode
+ * leaves the row unmarked, so it stays exact-only.
+ */
 export function parkLaunch(core: OrchestratorCore, launch: Launch, mode: RunnerMode = core.effectiveMode()): Launch {
   const { taskId } = launch;
   const claimableAt = core.now();
-  core.store.transaction(() => {
-    core.store.updateLaunch(launch.launchId, { status: 'claimable', claimableAt });
+  const parksPortable = (core as Partial<{ parksPortable(): boolean }>).parksPortable;
+  const portable = core.store.transaction((): boolean => {
+    const p = mode === 'pull' && parksPortable?.call(core) === true;
+    core.store.updateLaunch(launch.launchId, { status: 'claimable', claimableAt, ...(p ? { portable: true as const } : {}) });
     core.store.appendEvent({ kind: 'launch.claimable', taskId, launchId: launch.launchId, payload: { mode } }, claimableAt);
+    return p;
   });
   crashPoint('launch.afterClaimable');
-  return { ...launch, status: 'claimable', claimableAt };
+  return { ...launch, status: 'claimable', claimableAt, ...(portable ? { portable: true as const } : {}) };
 }

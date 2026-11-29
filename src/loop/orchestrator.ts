@@ -73,6 +73,9 @@ import {
   backoffFor,
   bindingOf,
   isBindingScratch,
+  type ModeChangeBlocker,
+  modeChangeBlockers,
+  retargetRefusal,
   targetKeyOf,
   undelivered,
   unexpiredBinding,
@@ -770,12 +773,33 @@ export class Orchestrator implements OrchestratorCore {
     return override === 'spawn' || override === 'pull' || override === 'mixed' ? override : this.config.runner.mode;
   }
 
-  setMode(mode: RunnerMode): void {
-    this.store.transaction(() => {
+  /**
+   * Whether a launch parked now is portable (provider-profile-equivalence 3.5): pull mode in force and the equivalence
+   * policy enabled. `parkLaunch` stamps `Launch.portable` from this in its own transaction; only such a launch may be negotiated.
+   */
+  parksPortable(): boolean {
+    return this.effectiveMode() === 'pull' && this.effective().profileEquivalence.value.mode === 'pull-equivalent';
+  }
+
+  /**
+   * Change the runner mode. A change to a mode with a spawn path (spawn or mixed) is refused while any negotiated
+   * binding is pending on a parked launch (provider-profile-equivalence 3.5, pull-runner delta "Binding and mode
+   * changes"): the check and the write share one transaction, so no reservation lands between them, and a refusal
+   * writes nothing (no event, no override). A completed binding is live and unaffected; the new mode applies to future
+   * and unclaimed work only.
+   */
+  setMode(mode: RunnerMode): { ok: true } | { ok: false; code: 'bindingPending'; mode: RunnerMode; requested: RunnerMode; bindings: ModeChangeBlocker[] } {
+    const out = this.store.transaction((): { ok: true } | { ok: false; code: 'bindingPending'; mode: RunnerMode; requested: RunnerMode; bindings: ModeChangeBlocker[] } => {
+      if (mode !== 'pull') {
+        const bindings = modeChangeBlockers(this.store.listLaunches({ status: 'claimable' }));
+        if (bindings.length) return { ok: false, code: 'bindingPending', mode: this.effectiveMode(), requested: mode, bindings };
+      }
       this.operatorEvent('mode', undefined, { mode });
       this.store.setKv('runner.mode', mode);
+      return { ok: true };
     });
-    this.wake();
+    if (out.ok) this.wake();
+    return out;
   }
 
   // ---- configuration (specs/toolchain-discovery "Runtime overrides and start-only keys") ----
@@ -2592,6 +2616,9 @@ export class Orchestrator implements OrchestratorCore {
     profile: ExecutionProfile,
     facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string },
   ): { ok: true; result: ResolutionResult; bound: NonNullable<ReturnType<typeof bindingOf>> } | { ok: false; reason: string; detail: string; alternatives: unknown[]; exact?: true } {
+    // Task 3.5: only a new, portable, never-claimed parked launch may finalize its profile; a legacy one is exact work.
+    const fixed = retargetRefusal(launch);
+    if (fixed) return { ok: false, ...fixed, alternatives: [], ...(fixed.reason === 'legacyLaunch' ? { exact: true as const } : {}) };
     const r = this.resolveForWorker(launch.launchId, launch.taskId, profile, facts);
     const bound = bindingOf(r, profile, (k) => this.commitPolicyFor(k));
     // Task 3.4: a target whose preparation failed too often for this launch is backed off for a while.
@@ -3072,6 +3099,8 @@ export class Orchestrator implements OrchestratorCore {
       const cur = this.store.getLaunch(launchId);
       const cb = cur ? unexpiredBinding(cur, now) : undefined;
       if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId || cb.promotion?.revision !== b.bindingId || !this.ownsLaunch(cur) || this.effectiveMode() !== 'pull') return undefined;
+      // Task 3.5: never retarget a launch that was ever claimed, spawned or bound, or one not parked as portable.
+      if (retargetRefusal(cur)) return undefined;
       if (this.heldBy(b.workerId)) return undefined;
       const entry = this.entry(cur.taskId);
       const bound = completeBinding({ ...cb, artifacts: { ...artifacts, ...(stale.length ? { removed: stale } : {}) } }, now);
@@ -3278,11 +3307,16 @@ export class Orchestrator implements OrchestratorCore {
    *    spends one of its `prepareFailureLimit` tries; the last one rolls the reservation back and backs the target off.
    */
   async settleNegotiatedBindings(): Promise<void> {
+    const pull = this.effectiveMode() === 'pull';
     for (const l of this.store.listLaunches({ status: 'claimable' })) {
       const b = l.pendingBinding;
       if (!b || b.state !== 'pending' || this.bindingsInFlight.has(l.launchId)) continue;
       try {
-        if (b.expiresAt <= this.now()) {
+        // Task 3.5: outside pull mode a binding can never complete (setMode refuses the change while one is pending, so
+        // this is a restart under another configured mode): roll it back now rather than leave it until expiry.
+        if (!pull) {
+          if (await this.rollbackBinding(l.launchId, b.bindingId, 'modeChanged')) this.log.warn('a negotiated binding was pending outside pull mode; rolled back', { launchId: l.launchId, bindingId: b.bindingId, mode: this.effectiveMode() });
+        } else if (b.expiresAt <= this.now()) {
           if (await this.rollbackBinding(l.launchId, b.bindingId, 'expired')) this.log.warn('a negotiated binding expired before completion; rolled back', { launchId: l.launchId, bindingId: b.bindingId });
         } else if (b.promotion) {
           await this.resetBindingArtifacts(l.launchId, b.bindingId, 'an interrupted promotion was undone', { code: 'promotionInterrupted' });

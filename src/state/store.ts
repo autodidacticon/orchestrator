@@ -92,6 +92,13 @@ export interface Launch {
    */
   pendingBinding?: PendingBinding;
   /**
+   * Set when the launch was parked in pull mode under an enabled `runner.profileEquivalence` policy
+   * (provider-profile-equivalence 3.5). Only such a launch may be bound by a negotiated claim; a row without it (an
+   * older daemon's, parked with the policy off, or in spawn or mixed mode) stays exact-only until it is released and
+   * prepared again. On the document, so every store carries it with no schema change.
+   */
+  portable?: true;
+  /**
    * The completed negotiated binding (provider-profile-equivalence 3.2; written by 3.4's completion): the reservation's
    * record frozen at the first successful claim, with its claim-key and credential hashes. A live launch carrying it is
    * returned again only to a negotiated request presenting the same credential, claim key and execution-profile digest;

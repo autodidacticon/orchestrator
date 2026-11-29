@@ -147,6 +147,11 @@ export interface StartResult extends DaemonInfo {
   started: boolean;
   /** The runner mode in force after the start. */
   mode?: 'spawn' | 'pull' | 'mixed';
+  /**
+   * Set when a running daemon refused the requested mode change (for example 409 bindingPending while a negotiated
+   * binding is pending): the daemon's reason. `mode` is then the mode still in force.
+   */
+  modeRefused?: string;
   /** The profile hold in force (`runner.confirmProfile` from the status probe); absent when the probe failed. */
   confirmProfile?: boolean;
   /** The resolved configuration with value and source per key, read from the daemon once healthy. */
@@ -197,6 +202,13 @@ function modeOf(status: Record<string, unknown> | undefined): 'spawn' | 'pull' |
   return m === 'spawn' || m === 'pull' || m === 'mixed' ? m : undefined;
 }
 
+/** The daemon's reason for refusing PUT /v1/runner, else its status code. */
+function refusalOf(status: number, body: unknown): string {
+  const b = body as { reason?: unknown; error?: unknown } | undefined;
+  const r = typeof b?.reason === 'string' ? b.reason : typeof b?.error === 'string' ? b.error : undefined;
+  return r ?? `PUT /v1/runner answered ${status}`;
+}
+
 function confirmProfileOf(status: Record<string, unknown> | undefined): Pick<StartResult, 'confirmProfile'> {
   const c = (status?.['runner'] as { confirmProfile?: unknown } | undefined)?.confirmProfile;
   return typeof c === 'boolean' ? { confirmProfile: c } : {};
@@ -220,14 +232,29 @@ export async function startDaemon(opts: StartOptions = {}): Promise<StartResult>
   if (state.unauthorized && state.url) throw new DaemonUnauthorizedError(state.url);
   if (state.healthy && state.pid && state.url) {
     const info = readDaemonJson(paths.runDir) as DaemonInfo;
+    // A refused change (a pending negotiated binding, a remote run) leaves the daemon's mode in force: report that mode
+    // and the refusal, never the requested one (provider-profile-equivalence 3.5).
+    let modeRefused: string | undefined;
     if (opts.mode) {
-      await fetch(`${state.url}/v1/runner`, { method: 'PUT', headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/runner', env) }, body: JSON.stringify({ mode: opts.mode }), signal: AbortSignal.timeout(3000) });
+      const res = await fetch(`${state.url}/v1/runner`, { method: 'PUT', headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/runner', env) }, body: JSON.stringify({ mode: opts.mode }), signal: AbortSignal.timeout(3000) });
+      if (!res.ok) modeRefused = refusalOf(res.status, await res.json().catch(() => undefined));
     }
     const outcome = await applyOverrides(state.url, overrides, env);
     // The probe is made in every case: confirmProfile is reported also when a mode was passed.
     const status = await health(state.url, undefined, env);
-    const mode = opts.mode ?? modeOf(status);
-    return { ...info, runDir: paths.runDir, graphPath: paths.graphPath, started: false, ...(mode ? { mode } : {}), ...confirmProfileOf(status), ...configFields(await readConfig(state.url, env)), applied: outcome.applied, rejected: outcome.rejected };
+    const mode = modeRefused === undefined ? (opts.mode ?? modeOf(status)) : modeOf(status);
+    return {
+      ...info,
+      runDir: paths.runDir,
+      graphPath: paths.graphPath,
+      started: false,
+      ...(mode ? { mode } : {}),
+      ...(modeRefused !== undefined ? { modeRefused } : {}),
+      ...confirmProfileOf(status),
+      ...configFields(await readConfig(state.url, env)),
+      applied: outcome.applied,
+      rejected: outcome.rejected,
+    };
   }
   const remote = remoteDaemonUrl(env);
   if (remote) await refuseRemote(remote);

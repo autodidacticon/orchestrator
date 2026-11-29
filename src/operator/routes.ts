@@ -421,7 +421,15 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     if (mode !== 'spawn' && mode !== 'pull' && mode !== 'mixed') return { status: 400, body: { error: 'mode must be spawn, pull, or mixed' } };
     // A remote run has no worktree to spawn an agent in: it stays in pull mode. See specs/pull-runner "Access modes".
     if (orch.config.runner.access === 'remote' && mode !== 'pull') return { status: 409, body: { ok: false, reason: `runner.access is remote, so runner.mode must stay pull, not ${mode}`, access: 'remote', mode } };
-    orch.setMode(mode);
+    // A pending negotiated binding refuses a change to spawn or mixed, writing nothing (provider-profile-equivalence 3.5).
+    const changed = orch.setMode(mode);
+    if (!changed.ok) {
+      const ids = changed.bindings.map((b) => `${b.taskId} (launch ${b.launchId}, ${b.state})`).join(', ');
+      return {
+        status: 409,
+        body: { ok: false, code: changed.code, reason: `a negotiated binding is pending for ${ids}; runner.mode stays ${changed.mode}: change it once the binding completes or is rolled back`, mode: changed.mode, requested: changed.requested, bindings: changed.bindings },
+      };
+    }
     return { status: 200, body: { ok: true, runner: { mode, claimWindowMs: orch.config.runner.claimWindowMs } } };
   });
   server.addRoute('GET', /^\/v1\/tasks\/([^/]+)\/logs$/, async (_req, query, [id]) => {
