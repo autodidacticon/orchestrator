@@ -39,9 +39,9 @@
 
 ## 6. Integrated verification
 
-- [ ] 6.1 Run a scripted end-to-end graph across matching pull, alternate pull, unavailable spawn, mixed, exact-task, and missing-mapping cases; verify every acceptance scenario in the three delta specs and every P1 adversarial-review counterexample has executable evidence.
-- [ ] 6.2 Run npm run build, npm run typecheck, npm test without retries, and the required Postgres suites where configured; verify legacy exact execution and remote workflows remain green without live model credentials.
-- [ ] 6.3 Validate this change strictly, then archive pending changes in a temporary copy and validate the resulting specs strictly; verify there are no missing scenarios, overlapping incompatible deltas, or requirement-length failures.
+- [x] 6.1 Run a scripted end-to-end graph across matching pull, alternate pull, unavailable spawn, mixed, exact-task, and missing-mapping cases; verify every acceptance scenario in the three delta specs and every P1 adversarial-review counterexample has executable evidence.
+- [x] 6.2 Run npm run build, npm run typecheck, npm test without retries, and the required Postgres suites where configured; verify legacy exact execution and remote workflows remain green without live model credentials.
+- [x] 6.3 Validate this change strictly, then archive pending changes in a temporary copy and validate the resulting specs strictly; verify there are no missing scenarios, overlapping incompatible deltas, or requirement-length failures.
 - [x] 6.4 Provide an opt-in matrix evaluation recipe using representative tasks, recording success, cost, latency, model IDs, and matrix revision; verify its dry run creates a reproducible plan without provider calls. Keep policy off until the owner elects to enable it; live evaluations are optional and their absence must be stated.
 - [x] 6.5 Add offline catalog and gateway/adapter contract fixtures covering all twelve cells, partial ladders, absent/null effort metadata, no-effort models, ignored parameters, route exhaustion, local checkpoint/quantization changes, and forbidden cloud fallback. Evaluate each deployment/route separately before treating role candidates as calibrated replacements.
 
