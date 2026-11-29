@@ -467,3 +467,171 @@ describe('worker token (GH-34)', () => {
     expect(out.some((l) => l.includes('claim-refused'))).toBe(true);
   });
 });
+
+// provider-profile-equivalence task 4.2: the loop with an execution profile, on a fake daemon. The real-daemon cases
+// are in test/provider-profile-equivalence/task-4.2/remote-loop.test.ts.
+describe('profile negotiation (provider-profile-equivalence 4.2)', async () => {
+  const { boundProfileMismatch, executionProfileOf, MAX_PENDING_REPEATS, planFromPreview, warningLine } = await import('../../src/worker/loop.js');
+  const { parseExecutionProfile } = await import('../../src/runner/equivalence.js');
+  const raw = { protocol: 1, runner: 'codex', inventory: [{ runner: 'codex', author: 'openai', model: 'gpt-6.2-astra', effortControl: { kind: 'levels', levels: ['low', 'medium', 'high'] } }] };
+  const parsed = parseExecutionProfile(raw);
+  if (!parsed.ok) throw new Error('fixture');
+  const profile = parsed.value;
+  const KEY = 'unit-claim-key-0123456789';
+  type Route = (body: Record<string, unknown>) => { status: number; body: Record<string, unknown> };
+  function daemon(routes: Record<string, Route>) {
+    const calls: Array<{ route: string; body: Record<string, unknown> }> = [];
+    const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+      const route = String(url).replace('http://daemon.test', '');
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      calls.push({ route, body });
+      const r = routes[route]?.(body) ?? { status: 500, body: {} };
+      return new Response(JSON.stringify(r.body), { status: r.status });
+    }) as typeof fetch;
+    return { fetchFn, calls };
+  }
+  const preview = (over: Record<string, unknown> = {}) => ({
+    status: 200,
+    body: {
+      ok: true,
+      preview: true,
+      graphRev: 'g1',
+      policyDigest: 'sha256:p',
+      negotiation: { requested: true, available: true },
+      claimWith: 'negotiated',
+      exactRunner: ['codex'],
+      verdict: 'claim',
+      counts: { claimable: 1, preparing: 0, working: 0 },
+      eligible: [{ taskId: 'T1', launchId: 'L1', claim: 'negotiated' }],
+      incompatible: [],
+      reserved: [],
+      ...over,
+    },
+  });
+
+  it('settings: ORCH_WORKER_EXECUTION_PROFILE (or _FILE) is validated and digested; unset leaves the settings unchanged', () => {
+    const base = { ORCH_API: 'http://d', ORCH_WORKER_AGENT: 'scripted' };
+    expect(workerSettings(base, () => 'h')).not.toHaveProperty('executionProfile');
+    expect(workerSettings({ ...base, ORCH_WORKER_EXECUTION_PROFILE: JSON.stringify(raw) }, () => 'h').executionProfile).toEqual(profile);
+    expect(executionProfileOf({ ORCH_WORKER_EXECUTION_PROFILE_FILE: '/p.json' }, undefined, (f) => (f === '/p.json' ? JSON.stringify(raw) : ''))).toEqual(profile);
+    expect(() => workerSettings({ ...base, ORCH_WORKER_EXECUTION_PROFILE: '{' })).toThrow(/ORCH_WORKER_EXECUTION_PROFILE must be a JSON execution profile/);
+    expect(() => workerSettings({ ...base, ORCH_WORKER_EXECUTION_PROFILE: JSON.stringify({ ...raw, protocol: 2 }) })).toThrow(/not a valid execution profile/);
+    expect(() => workerSettings({ ...base, ORCH_WORKER_EXECUTION_PROFILE: JSON.stringify(raw), ORCH_WORKER_RUNNER: 'claude-code' })).toThrow(/names runner codex, outside ORCH_WORKER_RUNNER claude-code/);
+    expect(() => workerSettings({ ...base, ORCH_WORKER_EXECUTION_PROFILE: JSON.stringify(raw), ORCH_WORKER_EXECUTION_PROFILE_FILE: '/p' })).toThrow(/not both/);
+  });
+
+  it('planFromPreview: own reservation and held launches are claimed again, negotiated first; exact candidates are named', () => {
+    expect(planFromPreview(preview().body)).toEqual({ kind: 'negotiated' });
+    expect(planFromPreview(preview({ eligible: [], pendingBinding: { bindingId: 'pb-1' }, negotiation: { available: false } }).body)).toEqual({ kind: 'negotiated' });
+    expect(planFromPreview(preview({ held: { launchId: 'L1', taskId: 'T1' }, claimWith: 'exact' }).body)).toEqual({ kind: 'negotiated', then: 'exact' });
+    expect(planFromPreview(preview({ eligible: [{ taskId: 'T4', claim: 'exact' }] }).body)).toEqual({ kind: 'exact', runner: ['codex'], taskId: 'T4' });
+    expect(planFromPreview(preview({ negotiation: { available: false }, claimWith: 'exact', eligible: [{ taskId: 'T3', claim: 'exact' }] }).body)).toEqual({ kind: 'exact', runner: ['codex'] });
+    expect(planFromPreview(preview({ eligible: [] }).body)).toEqual({ kind: 'none' });
+    // ORCH_WORKER_TASK: only that task's candidate counts, and the plan never names another task.
+    const two = preview({ eligible: [{ taskId: 'T4', claim: 'exact' }, { taskId: 'T5', claim: 'negotiated' }] }).body;
+    expect(planFromPreview(two, 'T5')).toEqual({ kind: 'negotiated' });
+    expect(planFromPreview(two, 'T4')).toEqual({ kind: 'exact', runner: ['codex'] });
+    expect(planFromPreview(two, 'T9')).toEqual({ kind: 'none' });
+  });
+
+  it('a task-filtered loop keeps naming its own task in the exact claim', async () => {
+    const d = daemon({
+      '/v1/claims/preview': () => preview({ verdict: 'finished', eligible: [{ taskId: 'T4', claim: 'exact' }, { taskId: 'T7', claim: 'exact' }] }),
+      '/v1/claims': () => ({ status: 404, body: {} }),
+    });
+    const clock = fakeClock();
+    expect(await runWorkerLoop(settings({ executionProfile: profile, task: 'T7' }), { fetch: d.fetchFn, sleep: clock.sleep, now: clock.now, out: () => undefined, err: () => undefined, claimKey: KEY })).toBe(0);
+    expect(d.calls.find((c) => c.route === '/v1/claims')!.body).toEqual({ workerId: 'w-1', access: 'remote', taskId: 'T7', runner: 'codex' });
+  });
+
+  it('features.effortOmission is refused for a command template that would still send an effort', () => {
+    const omit = { ...raw, features: { effortOmission: true } };
+    const env = { ORCH_API: 'http://d', ORCH_WORKER_EXECUTION_PROFILE: JSON.stringify(omit) };
+    expect(() => workerSettings({ ...env, ORCH_WORKER_COMMAND: 'agent --model {model} --effort {effort}' })).toThrow(/features\.effortOmission, but ORCH_WORKER_COMMAND cannot omit the effort: the template carries the \{effort\} slot/);
+    expect(() => workerSettings({ ...env, ORCH_WORKER_COMMAND: 'opencode run -m {model}#high' })).toThrow(/inline #variant/);
+    expect(workerSettings({ ...env, ORCH_WORKER_COMMAND: 'opencode run -m {model} {brief}' }, () => 'h').executionProfile?.features.effortOmission).toBe(true);
+    // Without omission the same template is the legacy contract and is accepted.
+    expect(workerSettings({ ...env, ORCH_WORKER_EXECUTION_PROFILE: JSON.stringify(raw), ORCH_WORKER_COMMAND: 'agent --effort {effort}' }, () => 'h').command).toBe('agent --effort {effort}');
+  });
+
+  it('boundProfileMismatch and warningLine: only a negotiated binding is checked, against the configured inventory', () => {
+    expect(boundProfileMismatch({ runner: 'claude-code', model: 'claude-opus-5-5' }, profile)).toBeUndefined();
+    expect(boundProfileMismatch({ runner: 'codex', model: 'gpt-6.2-astra', binding: { target: { runner: 'codex', model: 'gpt-6.2-astra' } } }, profile)).toBeUndefined();
+    expect(boundProfileMismatch({ runner: 'codex', model: 'gpt-6.2-sol', binding: { target: { runner: 'codex', model: 'gpt-6.2-sol' } } }, profile)).toMatch(/gpt-6\.2-sol, which is not in this worker's execution profile/);
+    expect(boundProfileMismatch({ runner: 'claude-code', model: 'claude-opus-5-5', binding: { target: { runner: 'claude-code', model: 'claude-opus-5-5' } } }, profile)).toMatch(/runner claude-code/);
+    expect(warningLine({ target: { runner: 'codex', model: 'gpt-6.2-astra', effort: 'high' } })).toBeUndefined();
+    expect(warningLine({ warning: { id: 'pw-1', message: 'translated' }, target: { runner: 'opencode', model: 'openrouter/qwen/qwen3-coder-next', effort: null, effortControl: 'unadjustable', effortAction: 'omit' } })).toBe(
+      'pw-1: translated [runs opencode/openrouter/qwen/qwen3-coder-next/no effort (unadjustable, omit)]',
+    );
+  });
+
+  it('a daemon without the preview route: one warning, then the legacy exact claim body and status read', async () => {
+    const d = daemon({
+      '/v1/claims/preview': () => ({ status: 404, body: { error: 'not found' } }),
+      '/v1/claims': () => ({ status: 404, body: { error: 'nothing is claimable' } }),
+      '/v1/status': () => ({ status: 200, body: { finished: true } }),
+    });
+    let err = '';
+    const clock = fakeClock();
+    expect(await runWorkerLoop(settings({ runnerKinds: ['codex'], executionProfile: profile }), { fetch: d.fetchFn, sleep: clock.sleep, now: clock.now, out: () => undefined, err: (t) => void (err += t), claimKey: KEY })).toBe(0);
+    expect(d.calls.map((c) => c.route)).toEqual(['/v1/claims/preview', '/v1/claims', '/v1/status']);
+    expect(d.calls[1]!.body).toEqual({ workerId: 'w-1', access: 'remote', runner: 'codex' });
+    expect(err.match(/no claims preview \(an older daemon\)/g)).toHaveLength(1);
+  });
+
+  it('a 202 is repeated with the same body after retryAfterMs, at most until the reservation expires; the verdict comes from the preview', async () => {
+    const clock = fakeClock();
+    let expiresAt = 0;
+    let n = 0;
+    const d = daemon({
+      '/v1/claims/preview': () => preview({ verdict: 'finished' }),
+      '/v1/claims': () => {
+        expiresAt ||= clock.now() + 2500;
+        // The reservation lapsed: the next round's claim finds nothing, and the preview's finished verdict ends the loop.
+        if (n++ >= 4) return { status: 404, body: { ok: false, code: 'nothingEligible' } };
+        return { status: 202, body: { ok: true, pending: true, launchId: 'L1', taskId: 'T1', bindingId: 'pb-1', expiresAt, retryAfterMs: 1000 } };
+      },
+    });
+    const out: string[] = [];
+    expect(await runWorkerLoop(settings({ executionProfile: profile }), { fetch: d.fetchFn, sleep: clock.sleep, now: clock.now, out: (l) => out.push(l), err: () => undefined, claimKey: KEY })).toBe(0);
+    const claims = d.calls.filter((c) => c.route === '/v1/claims');
+    // Answers at 0, 1, 2 s are before the expiry at 2.5 s; the one at 3 s is past it and the loop stops repeating,
+    // backs off, previews again and sends one more claim.
+    expect(claims).toHaveLength(5);
+    expect(d.calls.filter((c) => c.route === '/v1/claims/preview')).toHaveLength(2);
+    for (const c of claims) expect(c.body).toEqual(claims[0]!.body);
+    expect(claims[0]!.body).toMatchObject({ workerId: 'w-1', access: 'remote', claimKey: KEY, graphRev: 'g1', policyDigest: 'sha256:p', executionProfile: { digest: profile.digest } });
+    expect(clock.delays.slice(0, 3)).toEqual([1000, 1000, 1000]);
+    expect(out.filter((l) => l.includes('binding-pending'))).toHaveLength(1);
+    expect(d.calls.some((c) => c.route === '/v1/status')).toBe(false);
+    expect(MAX_PENDING_REPEATS).toBeGreaterThan(0);
+  });
+
+  it('a negotiated 200 whose bound model is not in the profile is released before any agent runs; a held exact launch falls back to the exact claim', async () => {
+    let claimed = 0;
+    const d = daemon({
+      '/v1/claims/preview': () => (claimed ? preview({ verdict: 'finished', eligible: [] }) : preview()),
+      '/v1/claims': () =>
+        claimed++
+          ? { status: 404, body: {} }
+          : { status: 200, body: { launchId: 'L1', taskId: 'T1', token: 't', branch: 'b', baseSha: 's', runner: 'codex', model: 'gpt-6.2-sol', binding: { target: { runner: 'codex', model: 'gpt-6.2-sol' }, warning: { id: 'pw-9', message: 'm' } } } },
+      '/v1/launches/L1/release': () => ({ status: 200, body: { outcome: 'released' } }),
+    });
+    const out: string[] = [];
+    const clock = fakeClock();
+    expect(await runWorkerLoop(settings({ executionProfile: profile }), { fetch: d.fetchFn, sleep: clock.sleep, now: clock.now, out: (l) => out.push(l), err: () => undefined, claimKey: KEY })).toBe(0);
+    expect(out.some((l) => l.includes('profile-mismatch L1 T1'))).toBe(true);
+    expect(out.some((l) => l.includes('agent-start') || l.includes('profile-warning'))).toBe(false);
+    expect(d.calls.find((c) => c.route === '/v1/launches/L1/release')!.body).toMatchObject({ workerId: 'w-1', reason: expect.stringMatching(/cannot execute the bound profile/) });
+
+    const bodies: Array<Record<string, unknown>> = [];
+    const held = daemon({
+      '/v1/claims/preview': () => preview({ held: { launchId: 'L2', taskId: 'T2' }, claimWith: 'exact', verdict: 'finished' }),
+      '/v1/claims': (b) => (bodies.push(b), b['claimKey'] ? { status: 409, body: { ok: false, code: 'workerHoldsLaunch' } } : { status: 404, body: {} }),
+    });
+    expect(await runWorkerLoop(settings({ executionProfile: profile }), { fetch: held.fetchFn, sleep: clock.sleep, now: clock.now, out: () => undefined, err: () => undefined, claimKey: KEY })).toBe(0);
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toMatchObject({ claimKey: KEY });
+    expect(bodies[1]).toEqual({ workerId: 'w-1', access: 'remote', runner: 'codex' });
+  });
+});

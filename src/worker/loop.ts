@@ -7,6 +7,8 @@
  * See specs/worker-pool.
  */
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { hostname } from 'node:os';
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -14,8 +16,9 @@ import { isEntrypoint } from '../entry.js';
 import { allowedEnv, type EnvPolicy, loopEnvPolicy, setEnvPolicy, sshEnv, withoutStore } from '../runs/childEnv.js';
 import type { Launch } from '../state/store.js';
 import { isRunnerKind, RUNNER_KINDS, type RunnerKind } from '../runner/selection.js';
+import { type ExecutionProfile, parseExecutionProfile } from '../runner/equivalence.js';
 import { strongestVerdict, type WorkVerdict } from '../loop/verdict.js';
-import { fixedSlots, quoteRules, substitute } from '../runner/command.js';
+import { fixedSlots, quoteRules, substitute, templateEffortConflict } from '../runner/command.js';
 import { shimCommand, shimEnv } from '../runner/shim-command.js';
 import { treeFingerprint } from '../workspace/fingerprint.js';
 import { FALLBACK_FILE, gitOut, ORCH_DIR, prepareClone } from './clone.js';
@@ -62,6 +65,42 @@ export interface WorkerSettings {
   runnerKinds?: RunnerKind[];
   /** The allowlist settings (`ORCH_RUNNER_ENV`, `ORCH_GIT_ENV`, `ORCH_GIT_SSH_KEY_FILE`, ...); the entry applies them process-wide. */
   envPolicy?: EnvPolicy;
+  /**
+   * The execution profile of the agent this loop runs (`ORCH_WORKER_EXECUTION_PROFILE`, JSON, or
+   * `ORCH_WORKER_EXECUTION_PROFILE_FILE`), validated and digested as the daemon does. Configured by the operator for the
+   * worker's real agent command; never derived from a model the loop does not execute. Absent: the loop is a legacy,
+   * exact client and never previews or negotiates. See docs/remote-profile-negotiation.md.
+   */
+  executionProfile?: ExecutionProfile;
+}
+
+/**
+ * The execution profile from the loop's environment: undefined when neither variable is set; throws naming the variable
+ * when both are set, the file cannot be read, the value is not JSON, the profile is invalid, or its runner is outside
+ * the loop's runner filter.
+ */
+export function executionProfileOf(env: NodeJS.ProcessEnv, runnerKinds: readonly RunnerKind[] | undefined, read: (file: string) => string = (f) => readFileSync(f, 'utf8')): ExecutionProfile | undefined {
+  const inline = env['ORCH_WORKER_EXECUTION_PROFILE']?.trim() || undefined;
+  const file = env['ORCH_WORKER_EXECUTION_PROFILE_FILE']?.trim() || undefined;
+  if (inline === undefined && file === undefined) return undefined;
+  if (inline !== undefined && file !== undefined) throw new Error('set ORCH_WORKER_EXECUTION_PROFILE or ORCH_WORKER_EXECUTION_PROFILE_FILE, not both');
+  const key = inline !== undefined ? 'ORCH_WORKER_EXECUTION_PROFILE' : 'ORCH_WORKER_EXECUTION_PROFILE_FILE';
+  let text: string;
+  try {
+    text = inline ?? read(file!);
+  } catch (e) {
+    throw new Error(`${key}: cannot read ${file}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`${key} must be a JSON execution profile: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  const parsed = parseExecutionProfile(raw);
+  if (!parsed.ok) throw new Error(`${key} is not a valid execution profile: ${parsed.issues.map((i) => `${i.path || '(root)'}: ${i.message}`).join('; ')}`);
+  if (runnerKinds && !runnerKinds.includes(parsed.value.runner)) throw new Error(`${key} names runner ${parsed.value.runner}, outside ORCH_WORKER_RUNNER ${runnerKinds.join(',')}`);
+  return parsed.value;
 }
 
 /** `ORCH_WORKER_RUNNER` parsed: undefined when unset or blank; throws naming the variable on a value outside the kinds. */
@@ -101,6 +140,11 @@ export function workerSettings(env: NodeJS.ProcessEnv, host: () => string = host
   const stopRaw = env['ORCH_WORKER_AGENT_STOP_MS'];
   const agentStopMs = stopRaw !== undefined && stopRaw.trim() !== '' ? nonNegative(env, 'ORCH_WORKER_AGENT_STOP_MS', DEFAULT_AGENT_STOP_MS) : undefined;
   const runnerKinds = runnerKindsOf(env['ORCH_WORKER_RUNNER']);
+  const executionProfile = executionProfileOf(env, runnerKinds);
+  // Effort omission: an omitted effort fills {effort} with nothing, so a template that still carries an effort (a
+  // dangling flag, an inline #variant) cannot honour it. Such a loop must not claim to support omission.
+  const conflict = executionProfile?.features.effortOmission ? templateEffortConflict(command) : undefined;
+  if (conflict) throw new Error(`ORCH_WORKER_EXECUTION_PROFILE declares features.effortOmission, but ORCH_WORKER_COMMAND cannot omit the effort: ${conflict.replace('the OpenCode command template', 'the template')}`);
   const workerToken = env['ORCH_WORKER_TOKEN']?.trim() || undefined;
   return {
     api: api.replace(/\/+$/, ''),
@@ -117,6 +161,7 @@ export function workerSettings(env: NodeJS.ProcessEnv, host: () => string = host
     ...(maxLaunches ? { maxLaunches } : {}),
     ...(agentStopMs !== undefined ? { agentStopMs } : {}),
     ...(runnerKinds ? { runnerKinds } : {}),
+    ...(executionProfile ? { executionProfile } : {}),
     ...loopEnvPolicy(env),
   };
 }
@@ -166,6 +211,19 @@ export interface RemoteClaim {
   carry?: { interrupted?: { headSha?: string } };
   /** The lease facts of the claim (`lease.ttlMs`, `lease.renewEveryMs`). */
   lease?: { ttlMs?: number; renewEveryMs?: number };
+  /** The runner the launch was prepared (or bound) for. */
+  runner?: string;
+  /** A negotiated claim's public binding record: its bound target and any translation warning. */
+  binding?: NegotiatedBinding;
+}
+
+/** The parts of a negotiated claim's public `binding` the loop reads. See docs/negotiated-claim-artifacts.md. */
+export interface NegotiatedBinding {
+  bindingId?: string;
+  outcome?: string;
+  target?: { runner?: string; model?: string; effort?: string | null; effortControl?: string; effortAction?: string };
+  source?: { runner?: string; model?: string; effort?: string };
+  warning?: { id?: string; message?: string; ruleId?: string };
 }
 
 function claimOf(body: Record<string, unknown>): RemoteClaim {
@@ -183,7 +241,73 @@ function claimOf(body: Record<string, unknown>): RemoteClaim {
     briefMarkdown: str('briefMarkdown'),
     carry: body['carry'] && typeof body['carry'] === 'object' ? (body['carry'] as RemoteClaim['carry']) : undefined,
     lease: body['lease'] && typeof body['lease'] === 'object' ? (body['lease'] as RemoteClaim['lease']) : undefined,
+    ...(str('runner') ? { runner: str('runner') } : {}),
+    ...(body['binding'] && typeof body['binding'] === 'object' ? { binding: body['binding'] as NegotiatedBinding } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Profile negotiation (provider-profile-equivalence task 4.2). Only a loop configured with an execution profile runs
+// any of this; without one, the loop's requests, stop rule and outputs are the legacy ones.
+
+/** The most 202 repeats of one negotiated claim before the loop previews again (each waits the receipt's retryAfterMs). */
+export const MAX_PENDING_REPEATS = 120;
+
+/** What the loop decides from one claims preview. */
+export type PreviewPlan =
+  /** Send a negotiated claim (an eligible negotiated candidate, the worker's own pending binding, or a held launch). */
+  | { kind: 'negotiated'; then?: 'exact' }
+  /** Send an exact claim with this runner filter, naming `taskId` when the candidate is an exact-policy task. */
+  | { kind: 'exact'; runner: string[]; taskId?: string }
+  /** Nothing to claim for this worker now. */
+  | { kind: 'none' };
+
+/**
+ * The claim a preview body advises, decided by the same rule the daemon's preview documents (docs/claims-preview.md):
+ * the worker's own pending binding or a held launch are claimed again (a negotiated one only with the key, so the
+ * negotiated claim goes first and an exact claim follows when the daemon says the held launch is exact); otherwise the
+ * oldest eligible candidate decides: a negotiated one gets an unnamed negotiated claim, an exact one an exact claim
+ * named by its task, so an exact-policy task is not missed by an unnamed claim. No candidate: nothing to claim.
+ */
+export function planFromPreview(body: Record<string, unknown>, task?: string): PreviewPlan {
+  const negotiation = (body['negotiation'] ?? {}) as Record<string, unknown>;
+  const available = negotiation['available'] === true;
+  const exactRunner = Array.isArray(body['exactRunner']) ? (body['exactRunner'] as unknown[]).map(String) : [];
+  // The daemon answers its owner's repeat from the binding record before any run check, so a repeat is negotiated even
+  // after the operator turned equivalence off.
+  if (body['pendingBinding']) return { kind: 'negotiated' };
+  if (body['held']) return { kind: 'negotiated', then: 'exact' };
+  // A loop with a task filter (ORCH_WORKER_TASK) considers only that task's candidate, and its claims keep naming it.
+  const eligible = (Array.isArray(body['eligible']) ? (body['eligible'] as Array<Record<string, unknown>>) : []).filter((e) => task === undefined || e['taskId'] === task);
+  const first = eligible[0];
+  if (!first) return { kind: 'none' };
+  if (first['claim'] === 'negotiated' && available) return { kind: 'negotiated' };
+  return { kind: 'exact', runner: exactRunner, ...(task === undefined && available && typeof first['taskId'] === 'string' ? { taskId: first['taskId'] } : {}) };
+}
+
+/**
+ * Why a negotiated 200 must not run on this worker: its bound runner or model is not one the configured execution
+ * profile can execute. Undefined when it may run, and always for an exact claim (no binding), whose contract is the
+ * legacy one.
+ */
+export function boundProfileMismatch(claim: Pick<RemoteClaim, 'runner' | 'model' | 'binding'>, profile: ExecutionProfile): string | undefined {
+  if (!claim.binding) return undefined;
+  const runner = claim.binding.target?.runner ?? claim.runner;
+  const model = claim.binding.target?.model ?? claim.model;
+  if (runner !== profile.runner) return `the binding names runner ${String(runner)}, but this worker's execution profile runs ${profile.runner}`;
+  if (claim.runner !== undefined && claim.runner !== runner) return `the claim names runner ${claim.runner}, but its binding names ${String(runner)}`;
+  if (claim.model !== undefined && model !== undefined && claim.model !== model) return `the claim names model ${claim.model}, but its binding names ${model}`;
+  if (!profile.inventory.some((e) => e.model === model)) return `the binding names model ${String(model)}, which is not in this worker's execution profile inventory`;
+  return undefined;
+}
+
+/** The one line the loop prints for a translation warning, before the agent starts. */
+export function warningLine(b: NegotiatedBinding): string | undefined {
+  const w = b.warning;
+  if (!w || typeof w.id !== 'string') return undefined;
+  const t = b.target ?? {};
+  const effort = t.effort === null || t.effort === undefined ? `no effort (${t.effortControl ?? 'unadjustable'}, ${t.effortAction ?? 'omit'})` : t.effort;
+  return `${w.id}: ${w.message ?? 'profile translated'} [runs ${t.runner ?? '?'}/${t.model ?? '?'}/${effort}]`;
 }
 
 /** How often the loop heartbeats a launch: the claim's `lease.renewEveryMs`, else a third of `lease.ttlMs`; undefined without either. */
@@ -322,6 +446,8 @@ export interface WorkerDeps {
    * before it is stopped (default 30000). See specs/worker-pool "Worker loop: revoked launch: report grace".
    */
   reportGraceMs?: number;
+  /** The negotiated claim key (tests); default 24 random bytes per process. Used only with an execution profile. */
+  claimKey?: string;
 }
 
 /** The termination request as the loop reads it: whether it was made, and a race against it. */
@@ -410,17 +536,79 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
   let launches = 0;
   let current: Pick<RemoteClaim, 'launchId' | 'taskId'> | undefined;
   log('start');
-  if (s.agent === 'command' && !s.runnerKinds) {
+  // With an execution profile, exact claims are narrowed to the preview's exactRunner (the profile's runner).
+  if (s.agent === 'command' && !s.runnerKinds && !s.executionProfile) {
     err(`worker ${s.workerId} warning: ORCH_WORKER_RUNNER is unset, so this loop claims launches of every runner kind, not only the kind its agent command runs\n`);
   }
   void term.wait.then(() => log('terminating', current));
+  // Profile negotiation (task 4.2): only with a configured execution profile. The claim key is this process's secret: it
+  // goes only into negotiated claim bodies, never into a log line, an event or the agent's environment.
+  const profile = s.executionProfile;
+  const claimKey = profile ? (deps.claimKey ?? randomBytes(24).toString('hex')) : undefined;
+  // A daemon without POST /v1/claims/preview (older than task 2.3) is worked as a legacy, exact client.
+  let legacyDaemon = false;
+  const warned = new Set<string>();
+  const reported = new Set<string>();
+  /** One claim round of a profile-configured loop: preview, then the claim it advises; the preview's verdict when nothing was claimed. */
+  const negotiatedRound = async (): Promise<{ result: ApiResult; verdict?: WorkVerdict } | { legacy: true } | { ended: true }> => {
+    const pv = await term.race(call('POST', '/v1/claims/preview', { ...claimBody(s), executionProfile: profile }));
+    if (!pv.ok) return { ended: true };
+    const p = pv.value;
+    if (p.status === 404 && p.body['preview'] !== true) {
+      legacyDaemon = true;
+      err(`worker ${s.workerId} warning: the daemon has no claims preview (an older daemon); this loop claims exactly, without negotiation\n`);
+      return { legacy: true };
+    }
+    if (p.status !== 200) return { result: p };
+    const verdict = typeof p.body['verdict'] === 'string' ? (p.body['verdict'] as WorkVerdict) : undefined;
+    // Why a task is not this worker's, once per task and reason: a missing mapping shows here, not as a claim retry loop.
+    for (const i of Array.isArray(p.body['incompatible']) ? (p.body['incompatible'] as Array<Record<string, unknown>>) : []) {
+      const k = `${String(i['launchId'])}|${String(i['reason'])}`;
+      if (reported.has(k)) continue;
+      reported.add(k);
+      err(`worker ${s.workerId} incompatible ${String(i['taskId'])}: ${String(i['reason'])}: ${String(i['detail'] ?? '')}\n`);
+    }
+    const plan = planFromPreview(p.body, s.task);
+    if (plan.kind === 'none') return { result: { status: 404, body: { ok: false, code: 'nothingEligible', paused: p.body['paused'] === true } }, verdict };
+    const exactBody = (runner: string[], taskId?: string): Record<string, unknown> => ({
+      ...claimBody({ ...s, runnerKinds: runner.length ? (runner as RunnerKind[]) : s.runnerKinds, ...(taskId && !s.task ? { task: taskId } : {}) }),
+    });
+    if (plan.kind === 'exact') return { result: await call('POST', '/v1/claims', exactBody(plan.runner, plan.taskId)), verdict };
+    const body = { ...claimBody(s), executionProfile: profile, claimKey, graphRev: p.body['graphRev'], policyDigest: p.body['policyDigest'] };
+    let r = await call('POST', '/v1/claims', body);
+    // A pending binding: the same request again (same key and profile, no new preview) after the receipt's retryAfterMs,
+    // bounded by the reservation's expiry and MAX_PENDING_REPEATS. The receipt carries no token, so nothing runs meanwhile.
+    for (let n = 0; r.status === 202 && n < MAX_PENDING_REPEATS; n++) {
+      if (n === 0) log('binding-pending', { launchId: String(r.body['launchId'] ?? ''), taskId: String(r.body['taskId'] ?? '') });
+      idleSince = now();
+      const expiresAt = Number(r.body['expiresAt']);
+      if (Number.isFinite(expiresAt) && now() > expiresAt) break;
+      const wait = Math.min(Math.max(1, Number(r.body['retryAfterMs']) || s.backoffMs), s.backoffMaxMs);
+      if (!(await term.race(sleep(wait))).ok) return { ended: true };
+      r = await call('POST', '/v1/claims', body);
+    }
+    if (r.status === 202) return { result: { status: 404, body: { ok: false, code: 'bindingPending' } }, verdict: 'standby' };
+    // A held launch that is exact (or a daemon that cannot negotiate it): the exact claim hands it back.
+    if (plan.then === 'exact' && r.status === 409 && (r.body['code'] === 'workerHoldsLaunch' || r.body['code'] === 'negotiationUnavailable')) {
+      r = await call('POST', '/v1/claims', exactBody(Array.isArray(p.body['exactRunner']) ? (p.body['exactRunner'] as string[]) : []));
+    }
+    return { result: r, verdict };
+  };
   for (;;) {
     if (term.requested()) return 0;
     // A claim in flight is aborted and sent again within TERMINATION_CALL_MS: a launch it answers is released at once,
     // without keep, and no answer exits 0.
     let c: ApiResult;
+    // The preview's worker-specific verdict, which replaces the status read of an exact loop; undefined without one.
+    let previewed: { verdict?: WorkVerdict } | undefined;
     try {
-      c = await call('POST', '/v1/claims', claimBody(s));
+      if (profile && !legacyDaemon) {
+        const round = await negotiatedRound();
+        if ('ended' in round) return 0;
+        if ('legacy' in round) continue;
+        c = round.result;
+        if (c.status !== 400 && c.status !== 401) previewed = { verdict: round.verdict };
+      } else c = await call('POST', '/v1/claims', claimBody(s));
     } catch (e) {
       if (term.requested()) {
         err(`worker ${s.workerId} claim: no answer: ${e instanceof Error ? e.message : String(e)}\n`);
@@ -434,6 +622,23 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
       if (term.requested()) {
         log('claimed', claim);
         return releaseUnstarted(call, s, claim, tools);
+      }
+      if (profile && claim.binding) {
+        // The worker runs the bound target, which must be one its own execution profile can execute.
+        const mismatch = boundProfileMismatch(claim, profile);
+        if (mismatch) {
+          log('claimed', claim);
+          log('profile-mismatch', claim, mismatch);
+          await release(call, s, claim, `the worker cannot execute the bound profile: ${mismatch}`, tools);
+          if (!(await term.race(sleep(backoff.delay()))).ok) return 0;
+          continue;
+        }
+        // One warning per binding, printed before the agent runs; a repeated claim of the same binding prints nothing.
+        const line = warningLine(claim.binding);
+        if (line && !warned.has(claim.binding.warning!.id!)) {
+          warned.add(claim.binding.warning!.id!);
+          log('profile-warning', claim, line);
+        }
       }
       backoff.reset();
       refusedOnce = false;
@@ -460,11 +665,21 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
       refusedOnce = true;
       log('claim-refused', undefined, `${c.status} ${JSON.stringify(c.body).slice(0, 300)}`);
     }
-    const read = await term.race(call('GET', '/v1/status'));
-    if (!read.ok) return 0;
-    const st = read.value;
-    const verdict = st.status === 200 ? statusVerdict(st.body, s.runnerKinds) : undefined;
-    if (st.status === 200 && (st.body['finished'] === true || verdict === 'finished')) {
+    // A profile-configured loop stops on its own preview verdict (task 4.2): workByKind counts only launches prepared for
+    // its runner, so it would stop while translated work for it is still parked. A loop without a preview reads status.
+    let verdict: WorkVerdict | undefined;
+    let finished = false;
+    if (previewed?.verdict !== undefined) {
+      verdict = previewed.verdict;
+      finished = verdict === 'finished';
+    } else {
+      const read = await term.race(call('GET', '/v1/status'));
+      if (!read.ok) return 0;
+      const st = read.value;
+      verdict = st.status === 200 ? statusVerdict(st.body, s.runnerKinds) : undefined;
+      finished = st.status === 200 && (st.body['finished'] === true || verdict === 'finished');
+    }
+    if (finished) {
       log('finished');
       return 0;
     }
@@ -861,7 +1076,15 @@ finished. Environment:
   ORCH_WORKER_RUNNER         claim only launches of this runner kind, or of a comma-separated list
                              of kinds (claude-code, codex, opencode); default: every runner kind
   ORCH_WORKER_MAX_LAUNCHES   exit 0 after this many launches (default 0, never)
-  ORCH_RUNNER_ENV            names (or NAME_* patterns) the agent gets from this environment, added
+  ORCH_WORKER_EXECUTION_PROFILE
+                             the JSON execution profile of the agent command this loop runs
+                             (protocol 1, runner, inventory, features); or
+  ORCH_WORKER_EXECUTION_PROFILE_FILE
+                             a file holding it. With a profile the loop previews (POST
+                             /v1/claims/preview), negotiates a pull binding when the run allows
+                             it, prints the translation warning before the agent starts, and
+                             stops on its own preview verdict; without one it claims exactly
+  ORCH_RUNNER_ENV           names (or NAME_* patterns) the agent gets from this environment, added
                              to the built-in runner allowlist; nothing else is inherited
   ORCH_GIT_ENV               names added to the built-in allowlist of git subprocesses
   ORCH_GIT_SSH_KEY_FILE      a mounted private key: git and the agent get GIT_SSH_COMMAND naming it

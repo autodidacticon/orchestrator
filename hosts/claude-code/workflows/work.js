@@ -22,6 +22,26 @@ const STOP_VERDICTS = ['finished', 'stalled', 'human']
 const outcomes = []
 let lastDigest = {}
 
+// Profile negotiation (provider-profile-equivalence task 4.2), opt-in: args.executionProfile is the execution profile of
+// the Claude Code subagents this workflow runs as workers (protocol 1, runner claude-code, the models they can run), set
+// by the operator. It is never derived from claimModel or from the model of the chat that started the workflow.
+// args.claimKey (16 to 240 characters) is the secret the negotiated claims carry; each loop appends its index. The
+// script cannot make randomness itself, and a resumed run must repeat its claims with the same key. Without a profile the
+// workflow is the legacy, exact client. See docs/remote-profile-negotiation.md.
+const PENDING_REPEATS = 10
+const UNCLAIMED_ROUNDS = 3
+const profile = args && args.executionProfile && typeof args.executionProfile === 'object' ? args.executionProfile : undefined
+const baseKey = typeof (args && args.claimKey) === 'string' ? args.claimKey : ''
+let profileProblem = ''
+if (profile) {
+  if (profile.runner !== 'claude-code') profileProblem = `executionProfile.runner is ${JSON.stringify(profile.runner)}; this workflow's workers are Claude Code subagents, so it must be "claude-code"`
+  else if (!Array.isArray(profile.inventory) || profile.inventory.length === 0) profileProblem = 'executionProfile.inventory must list the models the worker subagents can run'
+  else if (baseKey.length < 16 || baseKey.length > 240 || baseKey.trim() !== baseKey) profileProblem = 'args.claimKey (16 to 240 characters, no surrounding spaces) is required with executionProfile'
+}
+const inventoryModels = profile && Array.isArray(profile.inventory) ? profile.inventory.map((e) => e && e.model) : []
+const warned = new Set()
+let legacyDaemon = false
+
 const CLAIM_SCHEMA = {
   type: 'object',
   properties: {
@@ -46,6 +66,43 @@ const CLAIM_SCHEMA = {
     error: { type: 'string' },
   },
   required: ['claimed'],
+}
+
+// The negotiating claimer's answer: the legacy fields plus what the binding and the preview say.
+const NEGOTIATED_CLAIM_SCHEMA = {
+  type: 'object',
+  properties: {
+    ...CLAIM_SCHEMA.properties,
+    runner: { type: 'string' },
+    bindingRunner: { type: 'string' },
+    bindingModel: { type: 'string' },
+    warningId: { type: 'string' },
+    warningMessage: { type: 'string' },
+    pending: { type: 'boolean' },
+    noPreview: { type: 'boolean' },
+    incompatible: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['claimed'],
+}
+
+function negotiatedClaimPrompt(workerId, claimKey) {
+  const exp = JSON.stringify(profile)
+  const exact = `call claim with workerId "${workerId}", access "local", runner "claude-code" and brief: false`
+  return [
+    `You are the claimer for orchestrator worker "${workerId}". Use the orchestrator operator MCP tools claims_preview, claim and wait (load them with ToolSearch if needed). You make no decisions: follow these steps exactly, and copy values exactly.`,
+    `1. Call claims_preview with workerId "${workerId}", access "local", runner "claude-code" and executionProfile ${exp}.`,
+    '   If the tool does not exist, or it answers 404 without preview: true (an older daemon), return { claimed: false, noPreview: true } at once.',
+    '   On any other error answer return { claimed: false, error: <the error text> }.',
+    '2. Choose the claim from that preview answer, by the first rule that matches:',
+    `   a. It has pendingBinding, or held, or claimWith is "negotiated" and the first entry of eligible has claim "negotiated": the negotiated claim. ${exact.replace('call claim', 'Call claim')}, plus executionProfile (the same object as in step 1), claimKey "${claimKey}", and graphRev and policyDigest copied from the preview answer. If the preview had held and this answers 409 with code workerHoldsLaunch or negotiationUnavailable, ${exact} instead (without claimKey or executionProfile).`,
+    `   b. eligible is not empty: the exact claim. ${exact.replace('call claim', 'Call claim')}, plus taskId set to the first eligible entry's taskId when negotiation.available is true.`,
+    '   c. Otherwise send no claim and go to step 5.',
+    `3. If the claim answers 202 with pending: true, call wait with until "any" and timeoutMs set to its retryAfterMs (at least 1000), then send exactly the same claim again. Repeat at most ${PENDING_REPEATS} times; if it is still pending, return { claimed: false, pending: true, verdict: "standby" }.`,
+    '4. If the claim returns a launch (answer 200): return { claimed: true, launchId, taskId, token, worktree, briefPath, model, effort, runner, leaseTtlMs: lease.ttlMs, renewEveryMs: lease.renewEveryMs, pendingSeq: pending.seq, pendingAnswer: pending.answer, bindingRunner: binding.target.runner, bindingModel: binding.target.model, warningId: binding.warning.id, warningMessage: binding.warning.message } (each exactly as the answer gives it; leave out a field the answer does not carry). Do not open or read the brief file.',
+    `5. Nothing claimed (no claim sent, or it answered 404 or 409): call wait with until "any" and timeoutMs ${CLAIM_WAIT_MS}, then call claims_preview again exactly as in step 1. From that latest preview take verdict, counts.claimable, counts.preparing and counts.working (as claimable, preparing, working), and incompatible as strings "<taskId>: <reason>".`,
+    `   If verdict is finished, stalled or human, return { claimed: false, verdict, claimable, preparing, working, incompatible } at once. Otherwise, if you have done fewer than ${CLAIM_POLLS} polls, go back to step 2 with that preview; after poll ${CLAIM_POLLS} return those fields with claimed false.`,
+    'Return only the structured output; do not do any task work.',
+  ].join('\n')
 }
 
 const OUTCOME_SCHEMA = {
@@ -128,8 +185,18 @@ function digestOf(c) {
 async function loop(i) {
   const workerId = `${runTag}-${i + 1}`
   let silent = 0
+  const claimKey = `${baseKey}.${i + 1}`
+  let unclaimed = 0
   for (let cycle = 0; cycle < 200; cycle++) {
-    const c = await agent(claimPrompt(workerId), { label: `claim ${workerId}`, phase: 'Claim', schema: CLAIM_SCHEMA, model: claimModel, effort: claimEffort })
+    const negotiating = profile !== undefined && !legacyDaemon
+    const c = negotiating
+      ? await agent(negotiatedClaimPrompt(workerId, claimKey), { label: `claim ${workerId}`, phase: 'Claim', schema: NEGOTIATED_CLAIM_SCHEMA, model: claimModel, effort: claimEffort })
+      : await agent(claimPrompt(workerId), { label: `claim ${workerId}`, phase: 'Claim', schema: CLAIM_SCHEMA, model: claimModel, effort: claimEffort })
+    if (c && negotiating && c.noPreview) {
+      legacyDaemon = true
+      log(`${workerId}: the daemon has no claims preview (an older daemon); claiming exactly without negotiation`)
+      continue
+    }
     // A claimer that returns nothing is run once more; a held launch comes back to the same worker id with repeated: true. See specs/host-integration "Work workflow: claimer agent: a silent claimer".
     if (!c) {
       if (++silent >= 2) {
@@ -152,7 +219,30 @@ async function loop(i) {
       }
       lastDigest = digestOf(c)
       if (STOP_VERDICTS.includes(c.verdict)) break
+      // The preview keeps saying this worker has claimable work, yet no claim takes it (for instance an older MCP server whose
+      // claim tool does not forward the negotiation fields): the loop ends instead of polling to the cycle cap.
+      if (negotiating && c.verdict === 'claim' && !c.pending && ++unclaimed >= UNCLAIMED_ROUNDS) {
+        log(`${workerId}: the preview reported claimable work ${UNCLAIMED_ROUNDS} rounds in a row but no claim took it, loop ends`)
+        break
+      }
       continue
+    }
+    unclaimed = 0
+    if (negotiating && (c.bindingRunner || c.bindingModel)) {
+      // The bound target must be one this worker's execution profile runs; otherwise the launch goes back unworked.
+      const runner = c.bindingRunner || c.runner
+      const model = c.bindingModel || c.model
+      const mismatch = runner !== 'claude-code' ? `the binding names runner ${runner}` : !inventoryModels.includes(model) ? `the binding names model ${model}, which is not in executionProfile.inventory` : c.model && c.model !== model ? `the claim names model ${c.model} but its binding ${model}` : ''
+      if (mismatch) {
+        log(`${workerId}: ${c.taskId} not worked: ${mismatch}; releasing it`)
+        await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}" and reason "the worker cannot execute the bound profile: ${mismatch}". Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
+        continue
+      }
+      // One line per translation warning, before the worker starts; a repeated claim of the same binding logs nothing.
+      if (c.warningId && !warned.has(c.warningId)) {
+        warned.add(c.warningId)
+        log(`${workerId}: profile warning ${c.warningId} for ${c.taskId}: ${c.warningMessage || 'profile translated'} (runs ${runner}/${model}/${c.effort || 'no effort'})`)
+      }
     }
     log(`${workerId}: working ${c.taskId}`)
     // The launch's model and effort were fixed when the daemon prepared it; the worker agent runs with them. See specs/model-selection.
@@ -163,5 +253,9 @@ async function loop(i) {
   }
 }
 
+if (profileProblem) {
+  log(`no loop started: ${profileProblem}`)
+  return { runTag, workers: 0, claimModel, claimEffort, outcomes, digest: lastDigest, error: profileProblem }
+}
 await parallel(Array.from({ length: workers }, (_, i) => () => loop(i)))
-return { runTag, workers, claimModel, claimEffort, outcomes, digest: lastDigest }
+return { runTag, workers, claimModel, claimEffort, outcomes, digest: lastDigest, ...(profile ? { negotiated: !legacyDaemon } : {}) }

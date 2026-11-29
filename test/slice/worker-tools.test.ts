@@ -115,6 +115,53 @@ describe('worker tools on the operator MCP server', () => {
     const fenced = await client.callTool({ name: 'launch_heartbeat', arguments: { launchId: String(c2['launchId']), token: String(c2['token']) } });
     expect(fenced.isError).toBe(true);
     expect(parse(fenced)['status']).toBe(401);
+    // The release prepares T2 again asynchronously; wait until it is parked (claimable) under the policy that is
+    // still off, so the legacyLaunch refusal below does not race the policy change.
+    await until((s) => (s['claimable'] as string[]).includes('T2'));
+
+    // GH-229 (provider-profile-equivalence 4.2): the claim tool forwards the negotiation fields unchanged. The daemon
+    // sees them: a profile without its key is invalid, and with equivalence off (the default) a well-formed negotiated
+    // claim is refused as unavailable, with nothing claimed.
+    const executionProfile = { protocol: 1, runner: 'claude-code', inventory: [{ runner: 'claude-code', author: 'anthropic', model: 'claude-opus-5-5', effortControl: { kind: 'levels', levels: ['medium'] } }] };
+    const claimSchema = tools.tools.find((t) => t.name === 'claim')!.inputSchema as { properties: Record<string, unknown>; required?: string[] };
+    expect(Object.keys(claimSchema.properties)).toEqual(expect.arrayContaining(['executionProfile', 'claimKey', 'graphRev', 'policyDigest']));
+    expect(claimSchema.required).toEqual(['workerId']);
+    const noKey = await client.callTool({ name: 'claim', arguments: { workerId: 'w3', executionProfile } });
+    expect(parse(noKey)).toMatchObject({ status: 400, code: 'invalidNegotiation', field: 'claimKey' });
+    const off = await client.callTool({ name: 'claim', arguments: { workerId: 'w3', executionProfile, claimKey: 'w3-claim-key-0123456789', graphRev: 'g', policyDigest: 'p' } });
+    expect(parse(off)).toMatchObject({ status: 409, code: 'negotiationUnavailable' });
+    // graphRev and policyDigest reach the daemon too: either one alone is refused by name.
+    for (const field of ['graphRev', 'policyDigest']) expect(parse(await client.callTool({ name: 'claim', arguments: { workerId: 'w3', [field]: 'x' } }))).toMatchObject({ status: 400, code: 'invalidNegotiation', field });
+    expect((await tool('status'))['workers']).toEqual([]);
+    // With equivalence on in this test daemon, a translated claim through the tool answers 202 pending (not an error),
+    // using the graphRev and policyDigest the preview gave.
+    const policy = { mode: 'pull-equivalent', allowedTargets: [{ runner: 'claude-code', provider: 'anthropic' }, { runner: 'codex', provider: 'openai' }] };
+    expect(await tool('start', { profileEquivalence: policy })).toMatchObject({ applied: ['profileEquivalence'] });
+    await until((s) => (s['claimable'] as string[]).includes('T2'));
+    const codexProfile = { protocol: 1, runner: 'codex', inventory: [{ runner: 'codex', author: 'openai', model: 'gpt-6.2-astra', effortControl: { kind: 'levels', levels: ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'] } }] };
+    // T2 was parked while the policy was off, so it is exact-only (legacyLaunch) until it is released and prepared again.
+    const parkedOff = await client.callTool({ name: 'claim', arguments: { workerId: 'w4', runner: 'codex', executionProfile: codexProfile, claimKey: 'w4-claim-key-0123456789' } });
+    expect(parse(parkedOff)).toMatchObject({ status: 404, code: 'nothingEligible', incompatible: [{ taskId: 'T2', reason: 'legacyLaunch' }] });
+    const c3 = await tool('claim', { workerId: 'w5' });
+    expect(await tool('release', { launchId: String(c3['launchId']), reason: 'reprepare under the policy' })).toMatchObject({ status: 200, outcome: 'unstarted' });
+    await until((s) => (s['claimable'] as string[]).includes('T2'));
+    const preview = await tool('claims_preview', { workerId: 'w4', runner: 'codex', executionProfile: codexProfile });
+    expect(preview).toMatchObject({ status: 200, claimWith: 'negotiated' });
+    const negotiated = await client.callTool({ name: 'claim', arguments: { workerId: 'w4', runner: 'codex', brief: false, executionProfile: codexProfile, claimKey: 'w4-claim-key-0123456789', graphRev: preview['graphRev'], policyDigest: preview['policyDigest'] } });
+    expect(parse(negotiated)).toMatchObject({ status: 202 });
+    expect(negotiated.isError).toBeFalsy();
+    expect(parse(negotiated)).toMatchObject({ status: 202, pending: true, taskId: 'T2' });
+    expect(parse(negotiated)['token']).toBeUndefined();
+    // Repeating the identical call reaches the 200 with the binding, which is released so the mode can change (a
+    // pending binding holds the mode).
+    let bound = parse(negotiated);
+    for (let i = 0; i < 100 && bound['status'] === 202; i++) {
+      await new Promise((r) => setTimeout(r, Math.min(Number(bound['retryAfterMs']) || 200, 500)));
+      bound = parse(await client.callTool({ name: 'claim', arguments: { workerId: 'w4', runner: 'codex', brief: false, executionProfile: codexProfile, claimKey: 'w4-claim-key-0123456789', graphRev: preview['graphRev'], policyDigest: preview['policyDigest'] } }));
+    }
+    expect(bound).toMatchObject({ status: 200, taskId: 'T2', binding: { target: { runner: 'codex', model: 'gpt-6.2-astra' } } });
+    expect(bound).not.toHaveProperty('brief');
+    expect(await tool('release', { launchId: String(bound['launchId']), reason: 'negotiation forwarding checked' })).toMatchObject({ status: 200 });
 
     const switched = await tool('start', { mode: 'spawn' });
     expect(switched).toMatchObject({ started: false, mode: 'spawn' });
