@@ -47,10 +47,12 @@
 
 ## 7. Review v1 repairs
 
-- [ ] 7.1 Enforce bound OpenCode routes in local and remote workers (#240).
-- [ ] 7.2 Preserve negotiated claim recovery across policy changes (#241).
-- [ ] 7.3 Diagnose and fix 12 real-worker acceptance test failures (#242).
-- [ ] 7.4 Reconcile evidence and validate the repaired milestone (#243).
+Review v1 at `2f529ed` was rejected. The green results recorded for tasks 6.1 to 6.3 at that time are historical: they predate these repairs, and the v1 manifest counted task-4.4 helper fixtures as proof of worker execution. Current results are in evidence/task-7.4.md and docs/profile-equivalence-validation.md.
+
+- [x] 7.1 Enforce bound OpenCode routes in local and remote workers (#240); integrated at 338182e.
+- [x] 7.2 Preserve negotiated claim recovery across policy changes (#241); integrated at caa1884.
+- [x] 7.3 Diagnose and fix 12 real-worker acceptance test failures (#242); fix ddbe28b, integrated at ce2831b.
+- [x] 7.4 Close the route-command bypasses with a closed grammar, gate the acceptance runner on the whole Vitest run, add spec scenarios and real worker-path evidence for route enforcement and recovery, and validate the repaired milestone (#243).
 
 ## Workflow follow-up
 

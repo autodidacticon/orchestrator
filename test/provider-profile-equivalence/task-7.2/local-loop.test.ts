@@ -111,7 +111,12 @@ describe('PPE 7.2: the local work.mjs loop recovers its negotiated claim across 
       expect(out.code, out.stderr).toBe(0);
       expect(s.changed(), out.stderr).toBe(true);
 
-      // The owner continued: T1 done, on the one bound launch, by cx-1.
+      // The owner continued: T1 done, on the one bound launch, by cx-1. Under "target removed" the loop stops right after
+      // its report (the daemon refuses its profile for new work), so verification may still be turning submitted into done.
+      for (let i = 0; i < 100 && harness.orch.entry('T1').status.kind === 'submitted'; i++) {
+        await harness.orch.tick();
+        await new Promise((r) => setTimeout(r, 50));
+      }
       expect(harness.orch.entry('T1').status.kind, out.stderr).toBe('done');
       const t1 = harness.store.listLaunches({ taskId: 'T1' });
       expect(t1).toHaveLength(1);

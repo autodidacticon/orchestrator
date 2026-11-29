@@ -9,14 +9,17 @@
  *                                                          no entry is stale, every named test title exists in its file,
  *                                                          and docs/profile-equivalence-acceptance.md is in sync
  *   node scripts/verify-profile-equivalence.mjs --run      also runs every referenced test file once (vitest, JSON
- *                                                          reporter, no retries) and requires each named test passed
+ *                                                          reporter, no retries) and requires each named test passed,
+ *                                                          Vitest to exit 0, and no test or suite to fail (task 7.4)
+ *   --report FILE                                          with --run: write the Vitest JSON report there (default:
+ *                                                          a kept file under the system temporary directory)
  *   node scripts/verify-profile-equivalence.mjs --write-docs   regenerate the acceptance document from the manifest
  *   --manifest FILE                                        check another manifest (the tests use it for negative cases)
  *
  * Output is one JSON summary on stdout; the exit code is 0 only when every check passed. No model is called.
  */
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -104,43 +107,66 @@ export function structural(manifestPath = path.join(ROOT, MANIFEST)) {
   };
 }
 
-/** Run every referenced file once and require each referenced test to have passed (not skipped, not failed). */
-export function runReferenced(manifest, files) {
-  const dir = mkdtempSync(path.join(tmpdir(), 'orch-ppe-6-1-'));
-  const out = path.join(dir, 'vitest.json');
-  try {
-    const r = spawnSync(process.execPath, [path.join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--reporter=json', `--outputFile=${out}`, ...files], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
-    if (!existsSync(out)) return { exitCode: r.status, problems: [`vitest wrote no report (exit ${r.status}): ${String(r.stderr).slice(-2000)}`] };
-    const report = JSON.parse(readFileSync(out, 'utf8'));
-    const results = new Map();
-    for (const f of report.testResults) {
-      const rel = path.relative(ROOT, f.name);
-      for (const a of f.assertionResults) {
-        const k = `${rel} > ${a.title}`;
-        // Several expansions of a template title: the reference passes only if none failed and one passed.
-        results.set(k, [...(results.get(k) ?? []), a.status]);
-      }
+/**
+ * Run every referenced file once and require each referenced test to have passed (not skipped, not failed). PPE repair
+ * 7.4: the run as a whole must also be green. A nonzero or missing Vitest exit status, any failed test (referenced or
+ * not) and any failed suite (an import or setup error, whose tests never run) are problems too, each named with its
+ * file, title and first failure line. The Vitest JSON report is kept at `reportPath` (default: a new file under the
+ * system temporary directory) and its path is returned, so a failure can be diagnosed after the run.
+ */
+export function runReferenced(manifest, files, { reportPath } = {}) {
+  const out = reportPath ? path.resolve(reportPath) : path.join(mkdtempSync(path.join(tmpdir(), 'orch-ppe-acceptance-')), 'vitest.json');
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'node_modules/vitest/vitest.mjs'), 'run', '--reporter=json', `--outputFile=${out}`, ...files], { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'], maxBuffer: 64 * 1024 * 1024 });
+  const stderrTail = String(r.stderr ?? '').slice(-4000);
+  if (!existsSync(out)) return { exitCode: r.status, signal: r.signal, report: null, problems: [`vitest wrote no report (exit ${r.status}${r.signal ? `, signal ${r.signal}` : ''}): ${stderrTail}`] };
+  const report = JSON.parse(readFileSync(out, 'utf8'));
+  const firstLine = (m) => String(m ?? '').split('\n').find((l) => l.trim()) ?? '';
+  const results = new Map();
+  const failedTests = [];
+  const failedSuites = [];
+  for (const f of report.testResults) {
+    const rel = path.relative(ROOT, f.name);
+    if (f.status === 'failed' && f.assertionResults.every((a) => a.status !== 'failed')) failedSuites.push({ file: rel, message: firstLine(f.message) });
+    for (const a of f.assertionResults) {
+      const k = `${rel} > ${a.title}`;
+      // Several expansions of a template title: the reference passes only if none failed and one passed.
+      results.set(k, [...(results.get(k) ?? []), a.status]);
+      if (a.status === 'failed') failedTests.push({ file: rel, title: a.fullName ?? a.title, message: firstLine((a.failureMessages ?? [])[0]) });
     }
-    const problems = [];
-    const statuses = {};
-    for (const e of manifest.entries) {
-      for (const ev of e.evidence) {
-        const hits = [...results.entries()].filter(([k]) => {
-          const [file, ...rest] = k.split(' > ');
-          // A manifest title with `%s` names every expansion of an it.each title: all must pass.
-          return file === ev.file && templateMatches(rest.join(' > '), ev.test);
-        });
-        const s = hits.flatMap(([, v]) => v);
-        statuses[`${ev.file} > ${ev.test}`] = s;
-        if (s.length === 0) problems.push(`${keyOf(e)}: "${ev.test}" did not run in ${ev.file}`);
-        else if (s.includes('failed')) problems.push(`${keyOf(e)}: "${ev.test}" failed`);
-        else if (!s.includes('passed')) problems.push(`${keyOf(e)}: "${ev.test}" was ${s.join('/')}, not passed`);
-      }
-    }
-    return { exitCode: r.status, numPassedTests: report.numPassedTests, numFailedTests: report.numFailedTests, numPendingTests: report.numPendingTests, numTotalTests: report.numTotalTests, problems };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
   }
+  const problems = [];
+  const statuses = {};
+  for (const e of manifest.entries) {
+    for (const ev of e.evidence) {
+      const hits = [...results.entries()].filter(([k]) => {
+        const [file, ...rest] = k.split(' > ');
+        // A manifest title with `%s` names every expansion of an it.each title: all must pass.
+        return file === ev.file && templateMatches(rest.join(' > '), ev.test);
+      });
+      const s = hits.flatMap(([, v]) => v);
+      statuses[`${ev.file} > ${ev.test}`] = s;
+      if (s.length === 0) problems.push(`${keyOf(e)}: "${ev.test}" did not run in ${ev.file}`);
+      else if (s.includes('failed')) problems.push(`${keyOf(e)}: "${ev.test}" failed`);
+      else if (!s.includes('passed')) problems.push(`${keyOf(e)}: "${ev.test}" was ${s.join('/')}, not passed`);
+    }
+  }
+  for (const t of failedTests) problems.push(`failed test: ${t.file} > ${t.title}: ${t.message}`);
+  for (const t of failedSuites) problems.push(`failed suite: ${t.file}: ${t.message}`);
+  if (report.numFailedTestSuites > 0 && failedSuites.length === 0 && failedTests.length === 0) problems.push(`vitest reports ${report.numFailedTestSuites} failed suites`);
+  if (r.status !== 0) problems.push(`vitest exited ${r.status === null ? `by signal ${r.signal}` : r.status}${failedTests.length || failedSuites.length ? '' : `: ${stderrTail}`}`);
+  return {
+    exitCode: r.status,
+    report: out,
+    numTotalTestSuites: report.numTotalTestSuites,
+    numFailedTestSuites: report.numFailedTestSuites,
+    numPassedTests: report.numPassedTests,
+    numFailedTests: report.numFailedTests,
+    numPendingTests: report.numPendingTests,
+    numTotalTests: report.numTotalTests,
+    failedTests,
+    failedSuites,
+    problems,
+  };
 }
 
 const SPEC_TITLE = { 'graph-import': 'graph-import', 'model-selection': 'model-selection', 'pull-runner': 'pull-runner', 'adversarial-review': 'Adversarial review P1 counterexamples' };
@@ -153,7 +179,7 @@ export function renderDoc(manifest, expected) {
     '',
     '<!-- Generated by `node scripts/verify-profile-equivalence.mjs --write-docs` from test/fixtures/equivalence/e2e/acceptance-manifest.json; do not edit by hand. -->',
     '',
-    'Every scenario of the three delta specs in `openspec/changes/provider-profile-equivalence/specs/` and every P1 counterexample of its `adversarial-review.md` is listed below with the tests that assert it. `node scripts/verify-profile-equivalence.mjs` checks that the list is complete and every named test exists; `--run` also runs the referenced files once and requires every named test to pass. The scripted end-to-end graph is `test/profile-equivalence-e2e/graph.test.ts` over `test/fixtures/equivalence/e2e/graph.yaml`.',
+    'Every scenario of the three delta specs in `openspec/changes/provider-profile-equivalence/specs/` and every P1 counterexample of its `adversarial-review.md` is listed below with the tests that assert it. `node scripts/verify-profile-equivalence.mjs` checks that the list is complete and every named test exists; `--run` also runs the referenced files once and requires every named test to pass, Vitest to exit 0 and no test or suite in those files to fail; it keeps the Vitest JSON report (`--report FILE`). Evidence from the real worker paths (the local work loop `hosts/codex/bin/work.mjs` and the remote `runWorkerLoop`) is in the task-7.1 and task-7.2 tests; task-4.4 adapter tests are helper/capture fixtures and are noted as such. The scripted end-to-end graph is `test/profile-equivalence-e2e/graph.test.ts` over `test/fixtures/equivalence/e2e/graph.yaml`.',
     '',
     'The end-to-end graph has one task per case and runs on a real daemon (HTTP API with tokens, git worktrees, the real Codex/OpenCode work loop with a fake codex):',
     '',
@@ -195,8 +221,9 @@ if (isMain) {
     writeFileSync(path.join(ROOT, DOC), s.doc);
     s.problems = s.problems.filter((p) => !p.startsWith(DOC));
   }
+  const rp = argv.indexOf('--report');
   const summary = { scenarios: s.scenarios, p1: s.p1, tests: s.tests, files: s.files.length, structural: s.problems };
-  if (args.has('--run') && s.problems.length === 0) summary.run = runReferenced(s.manifest, s.files);
+  if (args.has('--run') && s.problems.length === 0) summary.run = runReferenced(s.manifest, s.files, rp >= 0 ? { reportPath: argv[rp + 1] } : {});
   const ok = s.problems.length === 0 && (!summary.run || summary.run.problems.length === 0);
   process.stdout.write(`${JSON.stringify({ ok, ...summary }, null, 2)}\n`);
   process.exit(ok ? 0 : 1);

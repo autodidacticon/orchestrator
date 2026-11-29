@@ -232,7 +232,8 @@ describe.skipIf(archived)('task 6.3: the change deltas (no CLI)', () => {
         for (const s of req.scenarios) scenarios.add(`${cap}/${req.name}/${s}`);
       }
     }
-    expect(scenarios.size).toBe(120);
+    // 120 original scenarios plus the 8 of the two repair requirements (task 7.4: route enforcement in pull workers, recovery across policy changes).
+    expect(scenarios.size).toBe(128);
     expect([...listed].sort()).toEqual([...scenarios].sort());
   });
 

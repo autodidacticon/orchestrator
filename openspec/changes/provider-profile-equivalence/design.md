@@ -193,6 +193,26 @@ Normalize the OpenCode prefix through the explicit catalog identity when matchin
 
 See adversarial-review.md. The review rejects a warning-only string substitution as insufficient: claim routing, execution policy, durable ownership, work discovery, and explicit pin intent must all be handled. The proposed design translates issue runner preferences only on the negotiated pull path and leaves spawn/mixed exact.
 
+## Review v1 repairs
+
+Review v1 at `2f529ed` was rejected, and four repairs answer it.
+
+- **Workers did not enforce bound OpenCode routes.** The acceptance manifest had counted adapter helper fixtures as proof that they did.
+  - Repair 7.1: both pull workers build the route from worker-held route material and the inventory, never from daemon digests alone.
+  - They verify OpenCode's resolved configuration with the agent's exact environment before the model process starts.
+- **A negotiated owner lost its binding when the policy changed.**
+  - Repair 7.2: the preview has an additive `recovery` field.
+  - Ownership is unchanged: credential, claim key and profile digest.
+- **Twelve real-worker tests failed under an inherited environment.**
+  - Repair 7.3: work.mjs keeps inherited empty variables.
+- **The route-command parser was a denylist.**
+  - The 7.1 parser could be bypassed by quoting, escaping and attached flags.
+  - Repair 7.4 replaces it with a closed token grammar. It refuses rather than interprets anything outside the default template's vocabulary.
+- **The acceptance runner checked only the named tests.**
+  - It now also requires the whole Vitest run to be green, and it keeps the report.
+
+The spec deltas gained three requirements for the repaired behaviour, so the manifest traces each one to worker-path tests.
+
 ## Risks / Trade-offs
 
 - Role pairs are subjective and become stale → versioned policy, repository overrides, explicit alias inventory, and a small optional evaluation suite before adopting a new revision.

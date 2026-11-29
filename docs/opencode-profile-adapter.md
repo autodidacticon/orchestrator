@@ -120,13 +120,32 @@ bound to runner `opencode`) runs only when every step below passes:
 
    The daemon's digests alone never build a route.
 2. `runner.opencode.pure` must be on.
-3. The command template must be one plain OpenCode invocation (`openCodeTemplateProgram`):
-   - its first word is `opencode`, or an absolute path ending in `/opencode`;
-   - no variable assignment comes before it;
-   - it has no `;`, `&`, `|`, line break, backtick or `$`. Redirections (`< {brief}`) are allowed;
-   - it passes no flag that runs somewhere else: `--attach`, `--dir`, `--agent`, `--session`/`-s`, `--continue`/`-c`,
-     `--fork`, `--command`, `--port`, `--share`, or server credentials;
-   - it names no model other than `-m {model}`.
+3. The command template must be in the supported route-command grammar (`openCodeTemplateProgram`, closed since
+   repair 7.4). This is an allowlist, not a list of forbidden flags:
+
+   ```
+   PROGRAM run ( --format json | --print-logs | --log-level DEBUG|INFO|WARN|ERROR
+               | {pure} | --pure | -m {model} | {variant} )*  < {brief}
+   ```
+
+   - `PROGRAM` is `opencode`, or an absolute path ending in `/opencode` made only of letters, digits and `._+@-/`.
+     Nothing comes before it, so a variable assignment or a wrapper such as `env` is refused.
+   - Words are printable ASCII separated by spaces or tabs. The template has no quote, backslash, `;`, `&`, `|`, line
+     break (a single trailing one is ignored), backtick, `$`, or any other control or non-ASCII character. The shell
+     would strip or split those differently from the check, so `--ag'ent'`, `--d\ir` and a no-break space are refused.
+   - It has exactly one `-m {model}` and exactly one pure token (`{pure}` or `--pure`). `{variant}`, `--format json`,
+     `--print-logs` and `--log-level` each appear at most once.
+   - It ends with `< {brief}`, and nothing else is redirected.
+   - Everything else is refused, with a message naming the word. That includes an attached or `=` value
+     (`-mother/model`, `--model=x`, `--dir=/x`), a negated or valued boolean (`--no-pure`, `--pure=false`), `--`, a
+     positional word or glob, another subcommand (`opencode serve`), and the flags that run somewhere else
+     (`--attach`, `--dir`, `--agent`, `--session`/`-s`, `--continue`/`-c`, `--fork`, `--command`, `--port`,
+     `--share`, server credentials).
+
+   The supported default template (`DEFAULT_OPENCODE_COMMAND`) is in the grammar. The cases are listed in
+   `test/provider-profile-equivalence/task-7.4/bypass-cases.ts`, and both workers run each of them in
+   `task-7.1/local-loop.test.ts` and `task-7.1/remote-loop.test.ts`. A legacy exact claim does not use this
+   grammar: its custom command runs as before.
 
    It must also carry the route (`routeCommandProblem`): the model from `{model}`, `--pure`, and `{variant}` on a
    controlled route, or no effort at all on an omission route. A custom command such as `claude …`, `env X=… opencode …`
@@ -151,7 +170,10 @@ When a step fails, the launch is released before the agent starts:
 In the remote loop, a bound launch's command is composed by `composeOpenCodeCommand` (it fills `{pure}` and
 `{variant}`). The agent environment adds `ORCH_ACCESS=remote` and `ORCH_BRANCH`, so the OpenCode MCP child (the shim)
 reports from the clone. `OpenCodeRunner.spawn` runs the same resolved-configuration check for a daemon-spawned launch
-with a route.
+with a route. The daemon itself never gives its runner a route: `src/main.ts` constructs `OpenCodeRunner` without the
+`route` option, and negotiated bindings exist only in pull mode. So bound routes run only in the two pull workers. The
+runner applies `routeCommandProblem` but not the step-3 grammar; wiring a route into the spawn path would need that
+grammar as well.
 
 ## Route material
 

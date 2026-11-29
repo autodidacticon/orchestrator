@@ -37,6 +37,7 @@ import {
   type Invocation,
   type RouteCaseName,
 } from './fixtures.js';
+import { BYPASS_CASES, SAFE_CASES } from '../task-7.4/bypass-cases.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workMjs = path.resolve(here, '../../../hosts/codex/bin/work.mjs');
@@ -308,10 +309,30 @@ describe('work.mjs --runner opencode: refusals fail closed before opencode run',
     ['a global config agent model (user config not ignored)', { name: 'local-controlled-medium', settings: { ignoreUserConfig: false }, globalConfig: { agent: { plan: { model: 'openrouter/other/model' } } } }, /agent.plan.model is openrouter\/other\/model/],
     ['an OPENCODE_CONFIG file adding a fallback model list', { name: 'local-controlled-medium', envConfig: { provider: { vllm: { models: { 'openai/gpt-oss-20b': { options: { reasoningEffort: 'high' } } } } } } }, /provider.vllm differs from the bound route/],
   ];
+  // PPE repair 7.4: the route-command grammar bypasses, through this real worker path.
+  for (const c of BYPASS_CASES) cases.push([`7.4 grammar: ${c.what}`, { name: c.name, template: c.template }, c.detail]);
   for (const [what, s, detail] of cases) {
     it(`${what}: released before opencode run, nothing run`, async () => {
       const o = await runScenario(s);
       expectRefused(o, detail);
+    }, 60_000);
+  }
+});
+
+describe('work.mjs --runner opencode: safe templates inside the 7.4 grammar still run on the bound route', () => {
+  for (const c of SAFE_CASES) {
+    it(`${c.what}: verified, then run with --pure and the bound model`, async () => {
+      const o = await runScenario({ name: c.name, template: c.template });
+      expect(o.releases.filter((r) => /not started/.test(String(r['reason'])))).toEqual([]);
+      expect(o.calls.filter((x) => x.kind === 'debug-config')).toHaveLength(1);
+      const runs = o.calls.filter((x) => x.kind === 'run');
+      expect(runs).toHaveLength(1);
+      const route = routeFor(c.name);
+      const argv = runs[0]!.argv;
+      expect(argv.filter((a) => a === '--pure')).toHaveLength(1);
+      expect(argv[argv.indexOf('-m') + 1]).toBe(route.model);
+      if (route.variant) expect(argv[argv.indexOf('--variant') + 1]).toBe(route.variant);
+      else expect(argv).not.toContain('--variant');
     }, 60_000);
   }
 });

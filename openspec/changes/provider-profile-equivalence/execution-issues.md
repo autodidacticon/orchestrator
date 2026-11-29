@@ -56,3 +56,10 @@ Review v1 at `2f529ed4fa32bd9164e59a6832e2311e99758b4b` was rejected. The four r
 | 7.2 | [#241](https://github.com/autodidacticon/orchestrator/issues/241) | #240 |
 | 7.3 | [#242](https://github.com/autodidacticon/orchestrator/issues/242) | None |
 | 7.4 | [#243](https://github.com/autodidacticon/orchestrator/issues/243) | #240, #241, #242 |
+
+Task 7.4 reconciliation (2026-11-29):
+
+- Each repair's integrated commit is recorded in tasks.md: 7.1 at 338182e, 7.2 at caa1884, and 7.3 at ce2831b with fix ddbe28b.
+- On the coordinator's review of the 7.1 submission, #243 was extended to own the remaining route-command bypasses. Its scope was extended to `src/runner/opencode-policy.ts`, `src/runner/opencode.ts`, the two task-7.1 loop tests, `docs/opencode-profile-adapter.md` and `docs/claims-preview.md`.
+- 7.4 edited only those files and its declared planning, spec, doc and test paths.
+- `docs/remote-profile-negotiation.md` (owned by 7.1/7.2) still calls the route command "one plain opencode invocation". The grammar it must follow is defined in `docs/opencode-profile-adapter.md`.

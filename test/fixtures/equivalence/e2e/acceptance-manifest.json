@@ -1,6 +1,6 @@
 {
  "change": "provider-profile-equivalence",
- "task": "6.1",
+ "task": "7.4",
  "entries": [
   {
    "spec": "graph-import",
@@ -489,6 +489,14 @@
     {
      "file": "test/runner/resolve-profile.test.ts",
      "test": "an authorized omission binds null effort, unadjustable, and says so"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-omit: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "gateway-omit: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
     }
    ]
   },
@@ -508,8 +516,25 @@
     {
      "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
      "test": "a repository config layer that widens routing, reintroduces effort or re-points an agent is refused"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-omit: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "gateway-omit: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a .opencode/opencode.json agent variant: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "a command that sends an effort on an omission route: route-refused, released, no agent-start and no opencode run"
     }
-   ]
+   ],
+   "note": "The task-4.4 evidence is a helper/capture fixture (adapter functions called directly); worker execution is proved by the task-7.1 entries, which run work.mjs and runWorkerLoop."
   },
   {
    "spec": "model-selection",
@@ -527,8 +552,17 @@
     {
      "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
      "test": "generates the routing object from the policy: allowlist, fallback control, parameter enforcement"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-controlled-high: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "gateway-controlled-high: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
     }
-   ]
+   ],
+   "note": "The task-4.4 evidence is a helper/capture fixture (adapter functions called directly); worker execution is proved by the task-7.1 entries, which run work.mjs and runWorkerLoop."
   },
   {
    "spec": "model-selection",
@@ -546,9 +580,13 @@
     {
      "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
      "test": "local-only, server down: the run fails and nothing reaches another endpoint"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "bounded fallback: a within-allowlist policy runs with allow_fallbacks true, the allowlist and require_parameters"
     }
    ],
-   "note": "Asserted: an exhausted allowlist ends the route with nothing widened, fallback stays inside the allowlist and the same model, and the recorded server-down run exits non-zero with no stray request. Not asserted: a daemon-level launch failure when every endpoint is down."
+   "note": "Asserted: an exhausted allowlist ends the route with nothing widened, fallback stays inside the allowlist and the same model, and the recorded server-down run exits non-zero with no stray request. Not asserted: a daemon-level launch failure when every endpoint is down. The task-4.4 evidence is a helper/capture fixture (adapter functions called directly); worker execution is proved by the task-7.1 entries, which run work.mjs and runWorkerLoop."
   },
   {
    "spec": "model-selection",
@@ -562,8 +600,21 @@
     {
      "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
      "test": "gateway controls never transfer to a local route: a level needs explicitly declared options"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "local-controlled-medium: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "local-controlled-medium: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a deployment the material states differently from the inventory: released before opencode run, nothing run"
     }
-   ]
+   ],
+   "note": "The task-4.4 evidence is a helper/capture fixture (adapter functions called directly); worker execution is proved by the task-7.1 entries, which run work.mjs and runWorkerLoop."
   },
   {
    "spec": "model-selection",
@@ -581,8 +632,13 @@
     {
      "file": "test/runner/endpoint-policy.test.ts",
      "test": "when the chosen local-only route fails, the same weights on OpenRouter are not substituted"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "local-controlled-medium: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
     }
-   ]
+   ],
+   "note": "The worker-path run proves the local route uses only the declared base URL; the unreachable server itself is still the recorded task-4.4 capture."
   },
   {
    "spec": "model-selection",
@@ -1332,8 +1388,17 @@
     {
      "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
      "test": "the brief, claim and generated settings name the full model id, effort action, endpoint-policy digest and the credential reference"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-controlled-high: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "gateway-controlled-high: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
     }
-   ]
+   ],
+   "note": "Since repair 7.1 the bound policy is also asserted in the configuration the real local and remote workers run OpenCode with."
   },
   {
    "spec": "pull-runner",
@@ -1500,6 +1565,327 @@
   },
   {
    "spec": "pull-runner",
+   "requirement": "Bound OpenCode route enforcement in pull workers",
+   "scenario": "Gateway route runs in a pull worker",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-controlled-high: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "gateway-controlled-high: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "bounded fallback: a within-allowlist policy runs with allow_fallbacks true, the allowlist and require_parameters"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Bound OpenCode route enforcement in pull workers",
+   "scenario": "Omission and local routes run in a pull worker",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-omit: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "gateway-omit: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "local-controlled-medium: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "local-controlled-medium: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Bound OpenCode route enforcement in pull workers",
+   "scenario": "Conflicting configuration layer refused",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a project opencode.json adding provider.order: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a .opencode/opencode.json agent variant: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a global config agent model (user config not ignored): released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "an OPENCODE_CONFIG file adding a fallback model list: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "a committed opencode.json that adds a fallback provider order: route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "a committed .opencode agent that sets reasoning options: route-refused, released, no agent-start and no opencode run"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Bound OpenCode route enforcement in pull workers",
+   "scenario": "Worker without route material refused",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "no route material: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "an edited policy body in the material: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "material without the bound model: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "an inventory without the bound route: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a claim digest the inventory does not pin: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a bound OpenCode claim without opencode.profile: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a deployment the material states differently from the inventory: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "an inventory adapter digest other than the bound one: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "no route material: route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-controlled-high: with the worker's material the adapter verifies once and composes the route; without it, prepare refuses"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Supported OpenCode route command grammar",
+   "scenario": "Unsafe route command refused",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: the literal -mother/model: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "7.4 grammar: the literal -mother/model: route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: a quoted flag name the shell turns into --agent (--ag'ent' alternate): released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "7.4 grammar: a quoted flag name the shell turns into --agent (--ag'ent' alternate): route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: an escaped flag name the shell turns into --dir (--d\\ir /tmp/another): released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "7.4 grammar: an escaped flag name the shell turns into --dir (--d\\ir /tmp/another): route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: --pure=false after {pure}: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "7.4 grammar: --pure=false after {pure}: route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: --no-pure after {pure}: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "7.4 grammar: --no-pure after {pure}: route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: a no-break space between {pure} and -m: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "7.4 grammar: a no-break space between {pure} and -m: route-refused, released, no agent-start and no opencode run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: -- before the model (ends flag parsing): released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: a positional word before the flags: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "7.4 grammar: another opencode subcommand (serve): released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "pure off: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a template that runs another program: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a template with a command list: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a template that attaches to another server: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a literal --pure, reordered, no --format: verified, then run with --pure and the bound model"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "a literal --pure, reordered, no --format: debug config, then opencode run with --pure and the bound model"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.4/route-grammar.test.ts",
+     "test": "accepts the supported default template and answers its program"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated claim recovery across policy changes",
+   "scenario": "Equivalence turned off with a held binding",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "policy off, held: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "policy off, pending: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/local-loop.test.ts",
+     "test": "policy off, held: previews, repeats the negotiated claim with its key, runs the one binding; nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/local-loop.test.ts",
+     "test": "policy off, pending: previews, repeats the negotiated claim with its key, runs the one binding; nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/remote-loop.test.ts",
+     "test": "policy off, held: previews, repeats the negotiated claim with its key, runs the one binding; nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/remote-loop.test.ts",
+     "test": "policy off, pending: previews, repeats the negotiated claim with its key, runs the one binding; nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/claude-workflow.test.ts",
+     "test": "policy off: the owner's preview matches rule (a) and the negotiated claim with its key continues; nobody else gets the launch"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "a mode change on a live binding keeps its recovery; a pending one cannot be stranded by a mode change"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated claim recovery across policy changes",
+   "scenario": "Target removed from allowedTargets",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "codex target removed, held: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "codex target removed, pending: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/local-loop.test.ts",
+     "test": "codex target removed, held: previews, repeats the negotiated claim with its key, runs the one binding; nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/remote-loop.test.ts",
+     "test": "codex target removed, held: previews, repeats the negotiated claim with its key, runs the one binding; nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/claude-workflow.test.ts",
+     "test": "claude target removed: the owner's preview matches rule (a) and the negotiated claim with its key continues; nobody else gets the launch"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "a held exact launch: after its target is narrowed away the preview still answers, and the exact claim hands it back to its worker id only"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated claim recovery across policy changes",
+   "scenario": "Another worker cannot recover",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "policy off, held: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "policy off, pending: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "codex target removed, held: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "codex target removed, pending: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "policy off, lost 200: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "codex target removed, lost 200: preview offers recovery, the owner's repeat continues, nothing new is allocated, nobody else gets it"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.2/daemon.test.ts",
+     "test": "a changed execution profile recovers nothing: the narrowed preview refuses it, and the claim answers profileChanged"
+    }
+   ],
+   "note": "Every case asserts that another worker id, another key, another credential and an exact request get no token, and that a fresh worker cannot take new work under the policy in force."
+  },
+  {
+   "spec": "pull-runner",
    "requirement": "Claim",
    "scenario": "Oldest first",
    "evidence": [
@@ -1594,8 +1980,13 @@
     {
      "file": "test/slice/codex-work.test.ts",
      "test": "a codex claim carries the commit policy, the runner.codex settings, and the agent environment"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.3/inherited-env.test.ts",
+     "test": "an inherited empty GIT_CONFIG_VALUE_0 reaches the agent unchanged, names the claim blanks are removed, and the task is done"
     }
-   ]
+   ],
+   "note": "Repair 7.3: the twelve v1 failures (one cause, inherited empty variables dropped by work.mjs) are the referenced codex-work, work-loop, task-4.1 and e2e graph tests, which must pass in the --run."
   },
   {
    "spec": "pull-runner",
@@ -1605,6 +1996,10 @@
     {
      "file": "test/host/work-loop.test.ts",
      "test": "an opencode claim carries the runner.opencode settings, the allowedTools, the long-poll ceiling, and the agent environment"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "the legacy exact OpenCode claim (no binding, no profile) runs as before: no route, no check, no route material needed"
     }
    ]
   },
@@ -2061,9 +2456,25 @@
     {
      "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
      "test": "gateway, controlled high: every request is pinned to the model, routed, parameter-enforced and carries the variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "gateway-controlled-high: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "gateway-controlled-high: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "a project opencode.json adding provider.order: released before opencode run, nothing run"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "a committed opencode.json that adds a fallback provider order: route-refused, released, no agent-start and no opencode run"
     }
    ],
-   "note": "A gateway that silently drops a parameter at runtime is not simulated; the defence asserted is require_parameters plus refusing adapters that cannot enforce it."
+   "note": "A gateway that silently drops a parameter at runtime is not simulated; the defence asserted is require_parameters plus refusing adapters that cannot enforce it. The task-4.4 evidence is a helper/capture fixture (adapter functions called directly); worker execution is proved by the task-7.1 entries, which run work.mjs and runWorkerLoop."
   },
   {
    "spec": "adversarial-review",
@@ -2085,9 +2496,21 @@
     {
      "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
      "test": "local-only, server down: the run fails and nothing reaches another endpoint"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "local-controlled-medium: verified with the exact child environment, then run with the same config, --pure, the bound model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
+     "test": "local-controlled-medium: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+     "test": "an OPENCODE_CONFIG file adding a fallback model list: released before opencode run, nothing run"
     }
    ],
-   "note": "The unreachable-server case replays a recorded OpenCode capture; the claim-time cases cover every deployment fixture."
+   "note": "The unreachable-server case replays a recorded OpenCode capture; the claim-time cases cover every deployment fixture. The task-4.4 evidence is a helper/capture fixture (adapter functions called directly); worker execution is proved by the task-7.1 entries, which run work.mjs and runWorkerLoop."
   }
  ]
 }

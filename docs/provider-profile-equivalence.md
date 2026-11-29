@@ -200,7 +200,9 @@ The matching OpenCode inventory entry pins the endpoint policy by its digest and
   capabilities and, on a local route, its variant options. Pass it with `--opencode-routes FILE` to
   `orchestrator-work --runner opencode`, or with `ORCH_WORKER_OPENCODE_ROUTES[_FILE]` to `orchestrator-worker`.
   Both loops build the bound route from that material and the inventory, and refuse a digest that is not the bound
-  one. They require `runner.opencode.pure` and a plain `opencode` command that carries the route. They check
+  one. They require `runner.opencode.pure`, and a command template in the supported route-command grammar that
+  carries the route. The default template qualifies. Quoting, escaping, attached or duplicate overriding flags, negated
+  booleans, `--` and positional words are refused (task 7.4). They check
   `opencode debug config --pure` in the worktree, with the agent's exact environment, against the route. A bound claim
   that fails any step is released before OpenCode starts. The gateway allowlist, `require_parameters`, the fallback
   setting, a pinned local base URL, the bound variant options and an omitted effort are therefore in the configuration
@@ -308,3 +310,22 @@ and the label, and the active graph is left unchanged.
 
 Set `mode: off` (or clear the override). Pending bindings settle or roll back first; a bound launch keeps its profile
 until it finishes. Only later claims are affected.
+
+The worker that owns a held or pending negotiated binding still recovers it after the policy is turned off, the mode
+changes or its target is removed from `allowedTargets`. Its preview names the binding in `recovery`, and its
+negotiated claim, sent with the same key and profile, continues the same launch. No other worker gets it (task 7.2;
+see `docs/claims-preview.md`).
+
+## Limitations
+
+- **Policy, not measured equivalence.** No live provider calibration was run. The role matrix is a routing policy. No
+  model was called by any recorded acceptance run, and no candidate is a calibrated replacement until its own
+  deployment or route has been evaluated (`docs/provider-profile-evaluation.md`).
+- **Stand-in OpenCode in the route tests.** Route enforcement is tested with an OpenCode stand-in that emulates
+  `opencode debug config` layering. A real `opencode` is used only when `ORCH_E2E_OPENCODE_DEBUG_CONFIG=1`, and that
+  test was not run in the recorded validation.
+- **Gateway behaviour is not simulated.** A gateway that silently drops a parameter at runtime, and an unreachable
+  local server, are covered by recorded captures and policy checks, not by a live gateway.
+- **Bound routes run only in pull workers.** The daemon's spawn path is never given a route (see
+  `docs/opencode-profile-adapter.md`).
+- Validation results: `docs/profile-equivalence-validation.md`.

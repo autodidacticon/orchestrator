@@ -65,6 +65,32 @@ The preview decides each candidate with the same rule the claim it advertises us
 Launches that another negotiated claim has reserved are listed under `reserved` and are never candidates. A negotiating
 worker's own reservation is reported as `pendingBinding`, with the claim-key hash removed.
 
+### Recovery of the worker's own negotiated binding
+
+Since PPE repair 7.2 the preview keeps recovering existing work apart from eligibility for new work. Suppose this
+worker id holds a negotiated launch, or has an unexpired reservation of its own, and the record was made for the same
+execution-profile digest. Then the preview answers 200 with:
+
+```json
+"recovery": { "claim": "negotiated", "state": "held", "launchId": "d3e4716c-…", "taskId": "T1", "bindingId": "…" }
+```
+
+- **`state`** is `"held"` for a bound launch and `"pending"` for a reservation still being prepared.
+- **When it applies:** with equivalence turned off, after the run left pull mode, and after the bound target was
+  removed from `allowedTargets`.
+- **Target removed:** `negotiation` reads `{ "available": false, "code": "disallowedTarget" }` and `eligible` is
+  empty, so no new candidate is offered. The worker's own reservation counts as claimable, not as reserved.
+- **Fields:** only public identifiers. There is no token, key, brief or worktree.
+
+The worker continues by sending the negotiated claim with its original credential, claim key and profile digest. That
+claim reuses the one reservation, binding, launch and attempt. Another worker id, another key, a changed profile or an
+exact request gets no token.
+
+A worker with nothing to recover still gets 409 `disallowedTarget`. A worker that holds an exact launch gets a 200
+preview with `held` and no `recovery`, and its exact claim hands the launch back. All three host loops act on
+`recovery` first; see docs/local-profile-negotiation.md "Recovery across policy changes" and
+docs/remote-profile-negotiation.md.
+
 A preview is not a reservation. The claim rechecks mode, policy, graph revision and eligibility. A launch that another
 worker claims or reserves after the preview is refused, with 409 `reserved` or `notClaimable`. Send the preview's
 `graphRev` and `policyDigest` with a negotiated claim to have a stale preview refused (`staleGraph`, `stalePolicy`).
@@ -163,4 +189,4 @@ Equivalence off (the default), the same profile:
 - A missing source default (`missing-source-default`) is normally kept from parked launches, because the profile hold
   leaves such tasks unprepared. When one does reach a parked launch, it is listed under `incompatible` with that reason.
   Tasks still being prepared are counted, not listed.
-- Worker loops do not call the preview yet. Tasks 4.1 and 4.2 switch the three host loops and the remote worker to it.
+- The three host loops and the remote worker call the preview (tasks 4.1 and 4.2) and honor `recovery` (task 7.2).

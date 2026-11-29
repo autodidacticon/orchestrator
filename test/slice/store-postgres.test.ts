@@ -375,7 +375,15 @@ describe.skipIf(!pgAvailable)('daemon on store.kind postgres', () => {
     const run = await makeRun([...STORE(600_000), 'leaseTtlMs: 1800000']);
     runIds.push(runIdOfRepo(run));
     const d = foreground(run);
-    await urlOfFg(run, d);
+    const url = await urlOfFg(run, d);
+    // The startup warning (postgres without git.pushIntegration) is appended as a config.warning event just after
+    // "listening": a batch still in flight when the session dies is counted, and unflushedBatches 1 is then right.
+    // This case is the fence of an idle daemon, so it waits for that event to be durable and nothing to be pending.
+    await waitFor(async () => {
+      const ev = await api(url, 'GET', '/v1/events?kinds=config.warning');
+      const durable = (ev.body['events'] as { payload?: { code?: string } }[] | undefined)?.some((e) => e.payload?.code === 'postgresWithoutPushIntegration');
+      return durable === true && (await api(url, 'GET', '/v1/status')).body['storePendingBatches'] === 0;
+    });
     const line = d
       .stderr()
       .split('\n')

@@ -379,28 +379,78 @@ export function claimedOpenCodeRoute(c: OpenCodeClaimFacts, worker: { material?:
 
 /**
  * Why a command template cannot be verified as the process that will run, or undefined. The resolved-configuration
- * check runs the template's own program (`<program> debug config --pure`), so the template must be one plain `opencode`
- * invocation: its first word is `opencode` or a path ending in `/opencode`, with no variable assignment before it and
- * no command list, pipe, line break, expansion or substitution (`;`, `&`, `|`, a newline, a backtick, `$`) that could run
- * anything else, change its environment or add arguments. `<` (the brief on stdin) and `>` redirections are allowed.
- * It must not pass a flag that moves the run off what the check verified (`OPENCODE_RUN_UNVERIFIED_FLAGS`: another
- * server, directory, agent, session or command) nor a second model (`-m`/`--model` other than `-m {model}`). Answers
- * the program on success.
+ * check runs the template's own program (`<program> debug config --pure`), so a bound route's template is parsed by a
+ * closed grammar (PPE repair 7.4), not by a denylist of bad flags. Tokens are separated by spaces and tabs only (any
+ * other control or non-ASCII character is refused, since the shell would not split there); nothing is quoted,
+ * escaped or expanded, so the tokens the shell passes are exactly the tokens checked:
+ *
+ *   PROGRAM run ( --format json | --print-logs | --log-level LEVEL | {pure} | --pure | -m {model} | {variant} )* < {brief}
+ *
+ * PROGRAM is `opencode` or an absolute path ending in `/opencode` (letters, digits, `._+@-/` only). LEVEL is DEBUG,
+ * INFO, WARN or ERROR. Exactly one `-m {model}` and exactly one pure token; `{variant}` and each other option at
+ * most once; `< {brief}` ends the command. Refused, among everything else the grammar does not name: a command list,
+ * pipe, line break, expansion or substitution (`;`, `&`, `|`, a newline, a backtick, `$`); any quote or backslash
+ * (the shell would remove it and pass a different token, e.g. `--ag'ent'` or `--d\\ir`); glob and other shell
+ * characters; a variable assignment or second program; an attached or `=` value (`-mother/model`, `--model=x`);
+ * a second model; a negated or valued boolean (`--no-pure`, `--pure=false`); `--` and positional words (which
+ * would end or move flag parsing); the flags that move the run elsewhere (`OPENCODE_RUN_UNVERIFIED_FLAGS`); any other
+ * redirection. The supported default template (`DEFAULT_OPENCODE_COMMAND`) is in the grammar. Answers the program.
  */
 export function openCodeTemplateProgram(template: string): { ok: true; program: string } | { ok: false; detail: string } {
-  const t = template.trim();
-  if (/[;&|`$\r\n]/.test(t)) return { ok: false, detail: 'the OpenCode command template runs more than one plain opencode command (a ;, &, |, line break, backtick or $ would run or pass something the route check never saw)' };
-  const words = t.split(/\s+/);
+  const no = (detail: string) => ({ ok: false as const, detail: `the OpenCode command template ${detail}` });
+  // A trailing line break (a YAML block scalar) ends the one command; any other one starts a second.
+  template = template.replace(/\n+$/, '');
+  if (/[;&|`$\r\n]/.test(template)) return no('runs more than one plain opencode command (a ;, &, |, line break, backtick or $ would run or pass something the route check never saw)');
+  if (/['"\\]/.test(template)) return no('quotes or escapes a word; the shell would pass a different word than the route check parsed');
+  // The shell separates words only at space and tab: any other control or non-ASCII character (form feed, NBSP,
+  // U+2028) would be one blank here and part of a word there.
+  if (/[^\x20-\x7e\t]/.test(template)) return no('contains a character other than printable ASCII, space or tab; the shell would split its words differently');
+  const t = template.replace(/^[ \t]+|[ \t]+$/g, '');
+  const words = t.split(/[ \t]+/);
   const program = words[0] ?? '';
-  if (program !== 'opencode' && !/^\/[^\s'"]*\/opencode$/.test(program))
-    return { ok: false, detail: `the OpenCode command template runs ${program || 'nothing'}, not opencode; the route check cannot verify another program` };
-  for (let i = 1; i < words.length; i++) {
-    const flag = (words[i] ?? '').replace(/^['"]|['"]$/g, '').split('=')[0]!;
-    if (OPENCODE_RUN_UNVERIFIED_FLAGS.includes(flag)) return { ok: false, detail: `the OpenCode command template passes ${flag}, which runs somewhere the route check did not verify` };
-    if ((flag === '-m' || flag === '--model') && (words[i] ?? '').includes('=')) return { ok: false, detail: 'the OpenCode command template sets the model itself' };
-    if ((flag === '-m' || flag === '--model') && words[i + 1] !== '{model}') return { ok: false, detail: 'the OpenCode command template names a model other than the {model} slot' };
+  if (program !== 'opencode' && !/^\/[A-Za-z0-9._+@/-]*\/opencode$/.test(program)) return no(`runs ${program || 'nothing'}, not opencode; the route check cannot verify another program`);
+  if (words[1] !== 'run') return no(`runs opencode ${words[1] ?? '(nothing)'}, not opencode run`);
+  const seen = new Map<string, number>();
+  const once = (k: string): string | undefined => {
+    const n = (seen.get(k) ?? 0) + 1;
+    seen.set(k, n);
+    return n > 1 ? no(`passes ${k} more than once; a later one would override what the route check verified`).detail : undefined;
+  };
+  for (let i = 2; i < words.length; i++) {
+    const w = words[i]!;
+    const next = words[i + 1];
+    let dup: string | undefined;
+    if (w === '<') {
+      if (next !== '{brief}' || i + 2 !== words.length) return no('must end with < {brief} and redirect nothing else');
+      return seen.get('-m') !== 1 ? no('does not pass -m {model}') : !seen.get('pure') ? no('would not run --pure; plugins could rewrite the bound parameters') : { ok: true, program };
+    }
+    const name = w.split('=')[0]!;
+    if (OPENCODE_RUN_UNVERIFIED_FLAGS.includes(name)) return no(`passes ${name}, which runs somewhere the route check did not verify`);
+    if (w === '{pure}' || w === '--pure') dup = once('pure');
+    else if (w === '{variant}') dup = once('{variant}');
+    else if (w === '--print-logs') dup = once(w);
+    else if (w === '-m' || w === '--model') {
+      if (next !== '{model}') return no('names a model other than the {model} slot');
+      if (w === '--model') return no('passes --model; the supported grammar takes the model only as -m {model}');
+      dup = once('-m');
+      i++;
+    } else if (w === '--format') {
+      if (next !== 'json') return no('passes a --format other than json');
+      dup = once(w);
+      i++;
+    } else if (w === '--log-level') {
+      if (!['DEBUG', 'INFO', 'WARN', 'ERROR'].includes(next ?? '')) return no('passes an unsupported --log-level');
+      dup = once(w);
+      i++;
+    } else if (name === '-m' || name === '--model' || /^-m./.test(w)) return no('sets the model itself (an attached or = value overrides the {model} slot)');
+    else if (/^--no-/.test(w) || name === '--pure' || name === '--print-logs') return no(`passes ${w}, which negates or sets a value on a boolean flag`);
+    else if (name === '--variant') return no('sets the variant itself');
+    else if (w === '--') return no('passes --, which ends flag parsing');
+    else if (w.startsWith('-')) return no(`passes ${w}, a flag outside the supported grammar`);
+    else return no(`passes the word ${w}, outside the supported grammar (a positional word or unknown slot)`);
+    if (dup) return { ok: false, detail: dup };
   }
-  return { ok: true, program };
+  return no('must end with < {brief}; a run whose stdin stays open hangs');
 }
 
 /** `opencode run` flags (1.18.30) that would run the task somewhere other than what `debug config` verified in the worktree. */
@@ -411,7 +461,8 @@ export const OPENCODE_RUN_UNVERIFIED_FLAGS: readonly string[] = ['--attach', '--
  * the bound model; the command must run `--pure` (a literal `--pure`, or `{pure}` with `runner.opencode.pure` on), since
  * plugins can rewrite request parameters; a controlled route's effort must be the bound variant and reach the command
  * through `{variant}` (a template without it would silently run at the model's default); an omission launch's template
- * must not send an effort.
+ * must not send an effort. A pull worker also requires the closed grammar of `openCodeTemplateProgram` first
+ * (`enforceClaimedOpenCodeRoute`); the daemon's OpenCodeRunner is given no route in production (src/main.ts).
  */
 export function routeCommandProblem(route: OpenCodeRoute, launch: { model?: string; effort?: Effort }, template: string, pure: boolean): string | undefined {
   if (launch.model !== route.model) return `the launch runs ${launch.model ?? 'no model'}, not the bound ${route.model}`;

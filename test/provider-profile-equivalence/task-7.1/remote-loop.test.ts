@@ -33,6 +33,7 @@ import {
   type Invocation,
   type RouteCaseName,
 } from './fixtures.js';
+import { BYPASS_CASES, SAFE_CASES } from '../task-7.4/bypass-cases.js';
 
 const REAL = realOpenCode();
 const saved = { ...process.env };
@@ -231,6 +232,8 @@ describe('orchestrator-worker (runWorkerLoop): refusals release the launch befor
     ['a committed opencode.json that adds a fallback provider order', { name: 'gateway-controlled-high', files: { 'opencode.json': { provider: { openrouter: { options: { order: ['cheap-host'], allow_fallbacks: true } } } } } }, /provider.openrouter differs from the bound route/],
     ['a committed .opencode agent that sets reasoning options', { name: 'local-controlled-medium', files: { '.opencode/opencode.json': { agent: { build: { options: { reasoningEffort: 'high' } } } } } }, /agent.build.options adds request options/],
   ];
+  // PPE repair 7.4: the route-command grammar bypasses, through this real worker path.
+  for (const c of BYPASS_CASES) cases.push([`7.4 grammar: ${c.what}`, { name: c.name, template: c.template }, c.detail]);
   for (const [what, s, detail] of cases) {
     it(`${what}: route-refused, released, no agent-start and no opencode run`, async () => {
       const o = await runScenario(s);
@@ -242,6 +245,25 @@ describe('orchestrator-worker (runWorkerLoop): refusals release the launch befor
       expect(String(o.releases[0]!['reason'])).toMatch(/^the worker cannot enforce the bound OpenCode route: /);
       expect(String(o.releases[0]!['reason'])).toMatch(detail);
       expect(o.err).toMatch(detail);
+    }, 60_000);
+  }
+});
+
+describe('orchestrator-worker (runWorkerLoop): safe templates inside the 7.4 grammar still run on the bound route', () => {
+  for (const c of SAFE_CASES) {
+    it(`${c.what}: debug config, then opencode run with --pure and the bound model`, async () => {
+      const o = await runScenario({ name: c.name, template: c.template });
+      expect(o.out.some((l) => / route-refused /.test(l))).toBe(false);
+      expect(o.out.some((l) => / agent-start /.test(l))).toBe(true);
+      expect(o.calls.filter((x) => x.kind === 'debug-config')).toHaveLength(1);
+      const runs = o.calls.filter((x) => x.kind === 'run');
+      expect(runs).toHaveLength(1);
+      const route = routeFor(c.name);
+      const argv = runs[0]!.argv;
+      expect(argv.filter((a) => a === '--pure')).toHaveLength(1);
+      expect(argv[argv.indexOf('-m') + 1]).toBe(route.model);
+      if (route.variant) expect(argv[argv.indexOf('--variant') + 1]).toBe(route.variant);
+      else expect(argv).not.toContain('--variant');
     }, 60_000);
   }
 });

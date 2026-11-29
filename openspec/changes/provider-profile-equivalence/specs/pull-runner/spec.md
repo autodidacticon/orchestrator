@@ -3,11 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: Negotiated claim execution profile
-A negotiated claim SHALL carry a versioned executionProfile identifying its runner, model inventory with authors, serving routes, endpoint-policy digests and controls, supported binding features, and profile digest, plus a secret claimKey. Its selected entry SHALL satisfy runner, access, and allowed-target policy. Invalid or disallowed fields SHALL be refused before reservation; one inventory entry SHALL NOT authorize the others.
+A negotiated claim SHALL carry a versioned executionProfile identifying its runner, model inventory with authors, serving routes, endpoint-policy digests and controls, supported binding features, and profile digest, plus a secret claimKey. Its selected entry SHALL satisfy runner and access policy, and allowed-target policy for new work. Invalid or disallowed fields SHALL be refused before reservation; one inventory entry SHALL NOT authorize the others.
 
 #### Scenario: Worker cannot widen its allowed targets
-- **WHEN** a worker advertises a provider outside the run's allowed-target policy
-- **THEN** its negotiated claim is refused and no launch or task state changes
+- **WHEN** a worker with no existing binding makes a new negotiated claim advertising a provider outside the run's allowed-target policy
+- **THEN** the claim is refused, nothing is reserved, and no launch or task state changes
 
 ### Requirement: Worker-specific claim preview
 `POST /v1/claims/preview` and its operator tool SHALL return eligible tasks, proposed effective profiles, warnings, incompatibility reasons, and a worker-specific work verdict for the supplied executionProfile, runner filter, and access. Preview SHALL use claim's resolver and authorization, allocate no lease or token, and make no reservation. Claim SHALL recheck current revisions and eligibility.
@@ -83,7 +83,7 @@ A negotiated runner/model/effort action, serving route, endpoint-policy digest, 
 - **THEN** the claim returns 409 without replacing the bound profile or its artifacts
 
 ### Requirement: Binding and mode changes
-A pending negotiation reservation SHALL prevent a mode change that could activate the spawn path, returning 409 without changing mode. A later mode change SHALL NOT alter a completed live binding. Mixed-mode claims SHALL remain exact-only, and no translated pending launch SHALL be eligible for timeout-driven spawning.
+A pending negotiation reservation SHALL prevent a mode change that could activate the spawn path, returning 409 without changing mode. A later mode change SHALL NOT alter a completed live binding. Mixed-mode claims SHALL remain exact-only for new work, apart from a worker recovering its own existing binding, and no translated pending launch SHALL be eligible for timeout-driven spawning.
 
 #### Scenario: Pull changes to mixed during preparation
 - **WHEN** the operator requests mixed mode while a negotiated binding is pending
@@ -102,6 +102,47 @@ Only workers declaring the supported execution-profile protocol SHALL negotiate 
 #### Scenario: Old client claims
 - **WHEN** a legacy worker sends only workerId, access, and its runner filter
 - **THEN** it receives only exact-compatible work and is never handed a translated launch or a pending-negotiation response
+
+### Requirement: Bound OpenCode route enforcement in pull workers
+The local work loop and the remote worker loop SHALL start a negotiated OpenCode claim only on a route built from the worker's own route material and execution-profile inventory, under `runner.opencode.pure`, after OpenCode's resolved configuration in the launch worktree, read with the agent's exact environment, equals the route. Any refusal SHALL release the launch before a model process starts. A claim with no binding and no OpenCode profile SHALL run as a legacy exact launch.
+
+#### Scenario: Gateway route runs in a pull worker
+- **WHEN** a local or remote worker claims a negotiated OpenRouter binding with a controlled effort
+- **THEN** OpenCode runs once, after the resolved-configuration check, with `--pure`, the bound model and variant, and a configuration whose routing allowlist, fallback control and parameter enforcement are the bound policy's
+
+#### Scenario: Omission and local routes run in a pull worker
+- **WHEN** a worker claims a negotiated gateway binding with effort omitted, or a local deployment binding
+- **THEN** the omission run sends no variant and its model block declares no reasoning variants, and the local run uses only the declared local base URL and the bound variant options
+
+#### Scenario: Conflicting configuration layer refused
+- **WHEN** a project, `.opencode`, global or `OPENCODE_CONFIG` layer changes the serving provider block or gives an agent a model, variant or request options
+- **THEN** the worker releases the launch before `opencode run` starts and names the conflict
+
+#### Scenario: Worker without route material refused
+- **WHEN** a worker holds no route material, its material or inventory lacks the bound route, or a bound digest or deployment differs from the worker's own
+- **THEN** the launch is released before any model process starts
+
+### Requirement: Supported OpenCode route command grammar
+A pull worker SHALL run a bound OpenCode route only through a command template in the supported grammar: `opencode run` or an absolute `/…/opencode run`; printable ASCII words separated by spaces or tabs, with no quoting, escaping or expansion; exactly one `-m {model}` and one pure token; at most one each of `{variant}`, `--format json`, `--print-logs` and `--log-level`; ending in `< {brief}`. Any other template SHALL be refused before a model process starts.
+
+#### Scenario: Unsafe route command refused
+- **WHEN** the command template quotes or escapes a word, attaches or `=`-assigns a value to `-m` or another flag, repeats the model or pure token, negates or assigns a boolean such as `--no-pure` or `--pure=false`, uses `--`, a positional word, another program or subcommand, a non-ASCII or control blank, or a flag that moves the run elsewhere
+- **THEN** the worker releases the launch before any model process starts, while the supported default template still runs
+
+### Requirement: Negotiated claim recovery across policy changes
+Under unchanged runner, access, credential, claim key and profile-digest checks, the worker holding a held or pending negotiated binding SHALL recover it after equivalence is turned off, the mode changes or its target leaves `allowedTargets`. The preview SHALL name it in a `recovery` field of public identifiers and offer no new work the policy in force forbids. Recovery SHALL allocate no launch, attempt, reservation or binding, and no other worker SHALL obtain the launch or its token.
+
+#### Scenario: Equivalence turned off with a held binding
+- **WHEN** the operator turns profile equivalence off while a negotiated launch is held or pending
+- **THEN** its worker's preview names the recovery, the local and remote loops repeat the negotiated claim with their claim key, and the same launch continues
+
+#### Scenario: Target removed from allowedTargets
+- **WHEN** the bound target is removed from `allowedTargets`
+- **THEN** the owner's preview answers with the recovery and no new eligible work, and the owner's claim continues the same binding
+
+#### Scenario: Another worker cannot recover
+- **WHEN** a different worker or a changed execution profile claims after the policy change
+- **THEN** it receives no token and the binding and its launch are unchanged
 
 ## MODIFIED Requirements
 
