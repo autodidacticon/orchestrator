@@ -1,0 +1,1 @@
+{ "provider": { "openrouter": { "models": { "qwen/qwen3-coder-next": { "options": { "fromGlobal": true } } } } }, "agent": { "build": { "model": "openrouter/google/gemini-nano-banana-2.1", "variant": "high" } } }

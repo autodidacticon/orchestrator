@@ -1,0 +1,110 @@
+{
+  "case": "resolved-gateway-production",
+  "opencode": "1.18.30",
+  "capturedAt": "2026-11-29",
+  "provider": {
+    "openrouter": {
+      "models": {
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "name": "deepseek/deepseek-v4.1-flash-1017",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 128000,
+            "output": 8000
+          },
+          "options": {
+            "provider": {
+              "only": [
+                "deepinfra",
+                "novita"
+              ],
+              "allow_fallbacks": false,
+              "require_parameters": true
+            }
+          },
+          "variants": {
+            "high": {
+              "reasoning": {
+                "effort": "high"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "resolvedConfig": {
+    "agent": {
+      "title": {
+        "disable": true,
+        "options": {},
+        "permission": {}
+      }
+    },
+    "mode": {},
+    "plugin": [],
+    "command": {},
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+      "orchestrator": {
+        "type": "local",
+        "command": [
+          "<shim>"
+        ],
+        "enabled": true,
+        "timeout": 120000
+      }
+    },
+    "share": "disabled",
+    "permission": {
+      "*": "deny",
+      "read": "allow",
+      "glob": "allow",
+      "grep": "allow",
+      "list": "allow",
+      "edit": "allow",
+      "write": "allow",
+      "bash": {
+        "*": "deny",
+        "git *": "allow"
+      },
+      "orchestrator_*": "allow"
+    },
+    "provider": {
+      "openrouter": {
+        "models": {
+          "deepseek/deepseek-v4.1-flash-1017": {
+            "name": "deepseek/deepseek-v4.1-flash-1017",
+            "tool_call": true,
+            "reasoning": true,
+            "limit": {
+              "context": 128000,
+              "output": 8000
+            },
+            "options": {
+              "provider": {
+                "only": [
+                  "deepinfra",
+                  "novita"
+                ],
+                "allow_fallbacks": false,
+                "require_parameters": true
+              }
+            },
+            "variants": {
+              "high": {
+                "reasoning": {
+                  "effort": "high"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "small_model": "openrouter/deepseek/deepseek-v4.1-flash-1017",
+    "snapshot": false
+  },
+  "problems": []
+}

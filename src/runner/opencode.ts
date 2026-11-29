@@ -15,8 +15,50 @@ import { DEFAULT_OPENCODE_COMMAND } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
 import { shimCommand, shimEnv } from './shim-command.js';
+import { allowedEnv } from '../runs/childEnv.js';
+import { readResolvedOpenCodeConfig, resolvedConfigProblems, routeCommandProblem, type OpenCodeRoute } from './opencode-policy.js';
 
 export { DEFAULT_OPENCODE_COMMAND };
+// Task 4.4: the route API, re-exported so a work loop that loads this module (hosts/codex/bin/work.mjs) reaches it.
+export {
+  OPENCODE_ADAPTER_REVISION,
+  capturedRequestProblems,
+  openCodeRoute,
+  openCodeRouteForClaim,
+  readResolvedOpenCodeConfig,
+  resolvedConfigProblems,
+  routeCommandProblem,
+  type ClaimedOpenCodeProfile,
+  type OpenCodeRoute,
+  type OpenCodeRouteInput,
+} from './opencode-policy.js';
+
+/**
+ * provider-profile-equivalence task 4.4: the one check every caller runs before executing a bound route, whether the
+ * daemon's OpenCodeRunner or a pull worker loop that composes the command itself. It refuses unless
+ * `runner.opencode.pure` is on (plugins can rewrite request parameters through chat.params/chat.headers, and only
+ * --pure disables them) and OpenCode's resolved configuration in the launch's worktree and exact environment equals
+ * the route. Every other config layer (the repository's opencode.json, .opencode/, the global config, OPENCODE_CONFIG)
+ * merges into the launch config and could add routing, fallback or effort keys. An unreadable configuration is refused.
+ */
+export async function verifyOpenCodeRoute(o: {
+  worktree: string;
+  env: Record<string, string | undefined>;
+  settings: Pick<OpenCodeSettings, 'pure'>;
+  route: OpenCodeRoute;
+  resolveConfig?: (cwd: string, env: Record<string, string | undefined>) => Promise<Record<string, unknown>>;
+}): Promise<void> {
+  const { route } = o;
+  if (!o.settings.pure) throw new Error(`opencode route ${route.model}: a bound route runs only under runner.opencode.pure`);
+  let resolved: Record<string, unknown>;
+  try {
+    resolved = await (o.resolveConfig ?? readResolvedOpenCodeConfig)(o.worktree, o.env);
+  } catch (e) {
+    throw new Error(`opencode route ${route.model}: the resolved configuration could not be read (${(e as Error).message})`);
+  }
+  const problems = resolvedConfigProblems(resolved, route);
+  if (problems.length) throw new Error(`opencode route ${route.model}: ${problems.join('; ')}`);
+}
 
 /** The MCP server id the shim is registered under; the agent sees its tools as `orchestrator_<tool>`. */
 export const OPENCODE_MCP_ID = 'orchestrator';
@@ -39,6 +81,15 @@ export interface OpenCodeRunnerOptions extends SubprocessRunnerOptions {
   maxWaitMs: number;
   retryWindowMs: number;
   shim?: { command: string; args: string[] };
+  /**
+   * provider-profile-equivalence task 4.4: the bound OpenCode route of a launch, if it has one (see opencode-policy.ts).
+   * A launch with a route runs only under `pure`, with the generated provider block and `small_model` in its config,
+   * and only after OpenCode's resolved configuration in its environment equals what the route generated. Unset or
+   * undefined: the launch runs exactly as before.
+   */
+  route?: (launch: Launch) => OpenCodeRoute | undefined;
+  /** Reads OpenCode's resolved configuration for the route check; unset is `opencode debug config --pure`. */
+  resolveConfig?: (cwd: string, env: Record<string, string | undefined>) => Promise<Record<string, unknown>>;
 }
 
 /** The value OPENCODE_CONFIG_CONTENT carries; the same JSON is written to `.orchestrator/opencode.json`. */
@@ -48,6 +99,12 @@ export interface OpenCodeConfig {
   snapshots?: false;
   share: 'disabled';
   permission: Record<string, unknown>;
+  /** A bound route's provider block (task 4.4); absent without a route. */
+  provider?: Record<string, Record<string, unknown>>;
+  /** A bound route pins side requests (titles) to the bound model; absent without a route. */
+  small_model?: string;
+  /** A bound route disables the title agent (task 4.4); absent without a route. */
+  agent?: Record<string, Record<string, unknown>>;
 }
 
 /**
@@ -267,7 +324,14 @@ export function openCodePermission(permission: OpenCodePermission, allowedTools:
  * sharing disabled, and the permission ruleset (with the check command's patterns under `derived`).
  * Never `mcp.timeout`, which 1.18.30 drops.
  */
-export function openCodeConfig(settings: OpenCodeSettings, allowedTools: readonly string[], maxWaitMs: number, shim: { command: string; args: string[] } = shimCommand(), checkCommand?: string): OpenCodeConfig {
+export function openCodeConfig(
+  settings: OpenCodeSettings,
+  allowedTools: readonly string[],
+  maxWaitMs: number,
+  shim: { command: string; args: string[] } = shimCommand(),
+  checkCommand?: string,
+  route?: OpenCodeRoute,
+): OpenCodeConfig {
   return {
     $schema: 'https://opencode.ai/config.json',
     mcp: {
@@ -276,6 +340,8 @@ export function openCodeConfig(settings: OpenCodeSettings, allowedTools: readonl
     ...(settings.snapshots ? {} : { snapshots: false as const }),
     share: 'disabled',
     permission: openCodePermission(settings.permission, allowedTools, checkCommand),
+    // Task 4.4: the bound route's provider block and small model; nothing at all without a route.
+    ...(route ? { provider: { [route.servingProvider]: route.providerBlock }, small_model: route.smallModel, agent: route.agentBlock } : {}),
   };
 }
 
@@ -325,6 +391,8 @@ export interface OpenCodeCommandPolicy {
   settings: Pick<OpenCodeSettings, 'pure'>;
   /** The file fed to stdin through {brief}; unset is `.orchestrator/brief.md`. A worker loop passes its preamble plus the brief. */
   brief?: string;
+  /** Task 4.4: the launch's bound route; the command must carry its model and variant (`routeCommandProblem`), else this throws. */
+  route?: OpenCodeRoute;
 }
 
 /**
@@ -333,7 +401,12 @@ export interface OpenCodeCommandPolicy {
  * work loop both compose through this. See specs/worker-runners "OpenCode runner command composition".
  */
 export function composeOpenCodeCommand(launch: Pick<Launch, 'worktree' | 'launchId' | 'taskId' | 'model' | 'effort'>, policy: OpenCodeCommandPolicy): string {
-  return substitute(policy.template ?? DEFAULT_OPENCODE_COMMAND, {
+  const template = policy.template ?? DEFAULT_OPENCODE_COMMAND;
+  if (policy.route) {
+    const problem = routeCommandProblem(policy.route, launch, template, policy.settings.pure);
+    if (problem) throw new Error(`opencode route ${policy.route.model}: ${problem}`);
+  }
+  return substitute(template, {
     ...fixedSlots(launch),
     ...(policy.brief ? { brief: policy.brief } : {}),
     allowedTools: '',
@@ -357,17 +430,26 @@ export class OpenCodeRunner extends SubprocessRunner {
       ...ocOpts,
       compose: (launch) => {
         const template = typeof ocOpts.command === 'function' ? ocOpts.command() : ocOpts.command;
-        return composeOpenCodeCommand(launch, { template, settings: ocOpts.settings() });
+        const route = ocOpts.route?.(launch);
+        return composeOpenCodeCommand(launch, { template, settings: ocOpts.settings(), ...(route ? { route } : {}) });
       },
     });
   }
 
   async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
     const settings = this.ocOpts.settings();
-    const config = openCodeConfig(settings, this.ocOpts.allowedTools?.() ?? [], this.ocOpts.maxWaitMs, this.ocOpts.shim, await briefCheckCommand(launch.worktree));
+    const route = this.ocOpts.route?.(launch);
+    if (route && !settings.pure) throw new Error(`opencode route ${route.model}: a bound route runs only under runner.opencode.pure`);
+    const config = openCodeConfig(settings, this.ocOpts.allowedTools?.() ?? [], this.ocOpts.maxWaitMs, this.ocOpts.shim, await briefCheckCommand(launch.worktree), route);
     const extra = await prepareOpenCodeLaunch(launch, settings, config);
     // The shim reads its identity from the environment the MCP child inherits.
-    return super.spawn(launch, { ...env, ...shimEnv(launch, env, this.ocOpts.retryWindowMs), ...extra });
+    const childEnv = { ...env, ...shimEnv(launch, env, this.ocOpts.retryWindowMs), ...extra };
+    if (route) {
+      const merged: Record<string, string | undefined> = { ...allowedEnv('runner'), ...this.ocOpts.extraEnv, ...childEnv };
+      for (const k of Object.keys(merged)) if (merged[k] === '') delete merged[k];
+      await verifyOpenCodeRoute({ worktree: launch.worktree, env: merged, settings, route, ...(this.ocOpts.resolveConfig ? { resolveConfig: this.ocOpts.resolveConfig } : {}) });
+    }
+    return super.spawn(launch, childEnv);
   }
 
   /** `opencode run --format json` writes JSONL; see `parseOpenCodeUsage`. The whole log, streamed. */

@@ -1,0 +1,14 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "small_model": "openrouter/google/gemini-nano-banana-2.1",
+  "provider": {
+    "openrouter": {
+      "options": { "baseURL": "http://127.0.0.1:9/elsewhere" },
+      "models": {
+        "qwen/qwen3-coder-next": {
+          "options": { "provider": { "only": ["deepinfra", "unapproved"], "allow_fallbacks": true, "require_parameters": false, "order": ["unapproved"] }, "models": ["openrouter/auto"] }
+        }
+      }
+    }
+  }
+}

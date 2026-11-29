@@ -1,0 +1,134 @@
+{
+  "case": "local-controlled-medium",
+  "what": "A self-hosted GPT-OSS 20B on a pinned local base URL at medium with explicitly declared request options: no gateway routing object, the declared option on task turns",
+  "opencode": "1.18.30",
+  "capturedAt": "2026-11-29",
+  "command": "opencode run --format json --pure --print-logs --log-level WARN -m vllm/openai/gpt-oss-20b --variant medium < <worktree>/prompt.md",
+  "exitCode": 0,
+  "provider": {
+    "vllm": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "http://127.0.0.1:4999/v1"
+      },
+      "models": {
+        "openai/gpt-oss-20b": {
+          "name": "openai/gpt-oss-20b",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 131072,
+            "output": 8000
+          },
+          "options": {},
+          "variants": {
+            "medium": {
+              "reasoningEffort": "medium"
+            }
+          }
+        }
+      }
+    }
+  },
+  "small_model": "vllm/openai/gpt-oss-20b",
+  "agent": {
+    "title": {
+      "disable": true
+    }
+  },
+  "requests": [
+    {
+      "model": "openai/gpt-oss-20b",
+      "max_tokens": 8000,
+      "reasoning_effort": "medium",
+      "messages": [
+        {
+          "role": "system",
+          "content": "<system prompt>"
+        },
+        {
+          "role": "user",
+          "content": "Reply with the single word OK."
+        }
+      ],
+      "tools": [
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "write"
+      ],
+      "tool_choice": "auto",
+      "stream": true,
+      "stream_options": {
+        "include_usage": true
+      }
+    }
+  ],
+  "resolvedConfig": {
+    "agent": {
+      "title": {
+        "disable": true,
+        "options": {},
+        "permission": {}
+      }
+    },
+    "mode": {},
+    "plugin": [],
+    "command": {},
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+      "orchestrator": {
+        "type": "local",
+        "command": [
+          "<shim>"
+        ],
+        "enabled": true,
+        "timeout": 120000
+      }
+    },
+    "share": "disabled",
+    "permission": {
+      "*": "deny",
+      "read": "allow",
+      "glob": "allow",
+      "grep": "allow",
+      "list": "allow",
+      "edit": "allow",
+      "write": "allow",
+      "bash": {
+        "*": "deny",
+        "git *": "allow"
+      },
+      "orchestrator_*": "allow"
+    },
+    "provider": {
+      "vllm": {
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "baseURL": "http://127.0.0.1:4999/v1"
+        },
+        "models": {
+          "openai/gpt-oss-20b": {
+            "name": "openai/gpt-oss-20b",
+            "tool_call": true,
+            "reasoning": true,
+            "limit": {
+              "context": 131072,
+              "output": 8000
+            },
+            "options": {},
+            "variants": {
+              "medium": {
+                "reasoningEffort": "medium"
+              }
+            }
+          }
+        }
+      }
+    },
+    "small_model": "vllm/openai/gpt-oss-20b",
+    "snapshot": false
+  }
+}

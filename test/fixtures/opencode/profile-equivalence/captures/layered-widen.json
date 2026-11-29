@@ -1,0 +1,102 @@
+{
+  "case": "layered-widen",
+  "opencode": "1.18.30",
+  "capturedAt": "2026-11-29",
+  "layer": {
+    "provider": {
+      "openrouter": {
+        "models": {
+          "qwen/qwen3-coder-next": {
+            "options": {
+              "provider": {
+                "order": [
+                  "unapproved"
+                ]
+              },
+              "models": [
+                "openrouter/auto"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "resolvedConfig": {
+    "provider": {
+      "openrouter": {
+        "models": {
+          "qwen/qwen3-coder-next": {
+            "options": {
+              "provider": {
+                "order": [
+                  "unapproved"
+                ],
+                "only": [
+                  "deepinfra",
+                  "novita"
+                ],
+                "allow_fallbacks": false,
+                "require_parameters": true
+              },
+              "models": [
+                "openrouter/auto"
+              ]
+            },
+            "name": "qwen/qwen3-coder-next",
+            "tool_call": true,
+            "reasoning": false,
+            "limit": {
+              "context": 262144,
+              "output": 8000
+            }
+          }
+        },
+        "options": {
+          "baseURL": "http://127.0.0.1:4999/api/v1"
+        }
+      }
+    },
+    "$schema": "https://opencode.ai/config.json",
+    "agent": {
+      "title": {
+        "disable": true,
+        "options": {},
+        "permission": {}
+      }
+    },
+    "mode": {},
+    "plugin": [],
+    "command": {},
+    "mcp": {
+      "orchestrator": {
+        "type": "local",
+        "command": [
+          "<shim>"
+        ],
+        "enabled": true,
+        "timeout": 120000
+      }
+    },
+    "share": "disabled",
+    "permission": {
+      "*": "deny",
+      "read": "allow",
+      "glob": "allow",
+      "grep": "allow",
+      "list": "allow",
+      "edit": "allow",
+      "write": "allow",
+      "bash": {
+        "*": "deny",
+        "git *": "allow"
+      },
+      "orchestrator_*": "allow"
+    },
+    "small_model": "openrouter/qwen/qwen3-coder-next",
+    "snapshot": false
+  },
+  "problems": [
+    "provider.openrouter differs from the bound route (another config layer adds or changes keys)"
+  ]
+}

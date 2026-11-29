@@ -1,0 +1,91 @@
+{
+  "case": "layered-agent",
+  "opencode": "1.18.30",
+  "capturedAt": "2026-11-29",
+  "layer": {
+    "agent": {
+      "build": {
+        "model": "openrouter/google/gemini-nano-banana-2.1",
+        "variant": "high"
+      }
+    }
+  },
+  "resolvedConfig": {
+    "agent": {
+      "build": {
+        "model": "openrouter/google/gemini-nano-banana-2.1",
+        "variant": "high",
+        "options": {},
+        "permission": {}
+      },
+      "title": {
+        "disable": true,
+        "options": {},
+        "permission": {}
+      }
+    },
+    "$schema": "https://opencode.ai/config.json",
+    "mode": {},
+    "plugin": [],
+    "command": {},
+    "mcp": {
+      "orchestrator": {
+        "type": "local",
+        "command": [
+          "<shim>"
+        ],
+        "enabled": true,
+        "timeout": 120000
+      }
+    },
+    "share": "disabled",
+    "permission": {
+      "*": "deny",
+      "read": "allow",
+      "glob": "allow",
+      "grep": "allow",
+      "list": "allow",
+      "edit": "allow",
+      "write": "allow",
+      "bash": {
+        "*": "deny",
+        "git *": "allow"
+      },
+      "orchestrator_*": "allow"
+    },
+    "provider": {
+      "openrouter": {
+        "options": {
+          "baseURL": "http://127.0.0.1:4999/api/v1"
+        },
+        "models": {
+          "qwen/qwen3-coder-next": {
+            "name": "qwen/qwen3-coder-next",
+            "tool_call": true,
+            "reasoning": false,
+            "limit": {
+              "context": 262144,
+              "output": 8000
+            },
+            "options": {
+              "provider": {
+                "only": [
+                  "deepinfra",
+                  "novita"
+                ],
+                "allow_fallbacks": false,
+                "require_parameters": true
+              }
+            }
+          }
+        }
+      }
+    },
+    "small_model": "openrouter/qwen/qwen3-coder-next",
+    "snapshot": false
+  },
+  "problems": [
+    "agent.build.model is openrouter/google/gemini-nano-banana-2.1",
+    "agent.build.variant is high"
+  ]
+}

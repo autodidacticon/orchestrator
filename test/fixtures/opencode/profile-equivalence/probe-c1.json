@@ -1,0 +1,21 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "share": "disabled",
+  "snapshots": false,
+  "permission": { "*": "deny" },
+  "provider": {
+    "openrouter": {
+      "options": { "baseURL": "__BASE__" },
+      "models": {
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "name": "probe",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": { "context": 128000, "output": 8000 },
+          "options": { "provider": { "only": ["deepinfra"], "allow_fallbacks": false, "require_parameters": true } },
+          "variants": { "high": { "reasoning": { "effort": "high" } } }
+        }
+      }
+    }
+  }
+}

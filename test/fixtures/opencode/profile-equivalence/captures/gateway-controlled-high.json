@@ -1,0 +1,232 @@
+{
+  "case": "gateway-controlled-high",
+  "what": "DeepSeek V4.1 Flash (class A) through OpenRouter at high: routing on every request, the variant options on task turns, tools, and reasoning continuation across a tool call",
+  "opencode": "1.18.30",
+  "capturedAt": "2026-11-29",
+  "command": "opencode run --format json --pure --print-logs --log-level WARN -m openrouter/deepseek/deepseek-v4.1-flash-1017 --variant high < <worktree>/prompt.md",
+  "exitCode": 0,
+  "provider": {
+    "openrouter": {
+      "options": {
+        "baseURL": "http://127.0.0.1:4999/api/v1"
+      },
+      "models": {
+        "deepseek/deepseek-v4.1-flash-1017": {
+          "name": "deepseek/deepseek-v4.1-flash-1017",
+          "tool_call": true,
+          "reasoning": true,
+          "limit": {
+            "context": 128000,
+            "output": 8000
+          },
+          "options": {
+            "provider": {
+              "only": [
+                "deepinfra",
+                "novita"
+              ],
+              "allow_fallbacks": false,
+              "require_parameters": true
+            }
+          },
+          "variants": {
+            "high": {
+              "reasoning": {
+                "effort": "high"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "small_model": "openrouter/deepseek/deepseek-v4.1-flash-1017",
+  "agent": {
+    "title": {
+      "disable": true
+    }
+  },
+  "requests": [
+    {
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "max_tokens": 8000,
+      "messages": [
+        {
+          "role": "system",
+          "content": "<system prompt>"
+        },
+        {
+          "role": "user",
+          "content": "Reply with the single word OK."
+        }
+      ],
+      "reasoning": {
+        "effort": "high"
+      },
+      "usage": {
+        "include": true
+      },
+      "provider": {
+        "only": [
+          "deepinfra",
+          "novita"
+        ],
+        "allow_fallbacks": false,
+        "require_parameters": true
+      },
+      "tools": [
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "write"
+      ],
+      "tool_choice": "auto",
+      "stream": true
+    },
+    {
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "max_tokens": 8000,
+      "messages": [
+        {
+          "role": "system",
+          "content": "<system prompt>"
+        },
+        {
+          "role": "user",
+          "content": "Reply with the single word OK."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_cap_1",
+              "type": "function",
+              "function": {
+                "name": "glob",
+                "arguments": "{\"pattern\":\"*.md\"}"
+              }
+            }
+          ],
+          "reasoning": "CONTINUATION-MARKER thinking",
+          "reasoning_details": [
+            {
+              "type": "reasoning.text",
+              "text": "CONTINUATION-MARKER thinking",
+              "signature": "sig-continuation-1",
+              "format": "unknown",
+              "index": 0
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "call_cap_1",
+          "content": "<tool output>",
+          "name": "glob"
+        }
+      ],
+      "reasoning": {
+        "effort": "high"
+      },
+      "usage": {
+        "include": true
+      },
+      "provider": {
+        "only": [
+          "deepinfra",
+          "novita"
+        ],
+        "allow_fallbacks": false,
+        "require_parameters": true
+      },
+      "tools": [
+        "bash",
+        "edit",
+        "glob",
+        "grep",
+        "read",
+        "write"
+      ],
+      "tool_choice": "auto",
+      "stream": true
+    }
+  ],
+  "resolvedConfig": {
+    "agent": {
+      "title": {
+        "disable": true,
+        "options": {},
+        "permission": {}
+      }
+    },
+    "mode": {},
+    "plugin": [],
+    "command": {},
+    "$schema": "https://opencode.ai/config.json",
+    "mcp": {
+      "orchestrator": {
+        "type": "local",
+        "command": [
+          "<shim>"
+        ],
+        "enabled": true,
+        "timeout": 120000
+      }
+    },
+    "share": "disabled",
+    "permission": {
+      "*": "deny",
+      "read": "allow",
+      "glob": "allow",
+      "grep": "allow",
+      "list": "allow",
+      "edit": "allow",
+      "write": "allow",
+      "bash": {
+        "*": "deny",
+        "git *": "allow"
+      },
+      "orchestrator_*": "allow"
+    },
+    "provider": {
+      "openrouter": {
+        "options": {
+          "baseURL": "http://127.0.0.1:4999/api/v1"
+        },
+        "models": {
+          "deepseek/deepseek-v4.1-flash-1017": {
+            "name": "deepseek/deepseek-v4.1-flash-1017",
+            "tool_call": true,
+            "reasoning": true,
+            "limit": {
+              "context": 128000,
+              "output": 8000
+            },
+            "options": {
+              "provider": {
+                "only": [
+                  "deepinfra",
+                  "novita"
+                ],
+                "allow_fallbacks": false,
+                "require_parameters": true
+              }
+            },
+            "variants": {
+              "high": {
+                "reasoning": {
+                  "effort": "high"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "small_model": "openrouter/deepseek/deepseek-v4.1-flash-1017",
+    "snapshot": false
+  }
+}

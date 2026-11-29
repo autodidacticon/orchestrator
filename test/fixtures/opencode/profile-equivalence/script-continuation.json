@@ -1,0 +1,4 @@
+[
+  { "reasoning": "CONTINUATION-MARKER thinking", "reasoningDetails": [{ "type": "reasoning.text", "text": "CONTINUATION-MARKER thinking", "signature": "sig-continuation-1", "format": "unknown", "index": 0 }], "toolCall": { "name": "glob", "arguments": { "pattern": "*.md" } } },
+  { "text": "OK" }
+]
