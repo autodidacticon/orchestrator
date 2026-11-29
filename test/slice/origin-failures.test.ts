@@ -3,6 +3,8 @@
  * tags held at another sha. See openspec/changes/origin-failure-paths.
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,7 +14,7 @@ import type { VerifierContext } from '../../src/verify/job.js';
 import { pushRetryDue, readPushRetry, recordPushRetry } from '../../src/verify/push-retry.js';
 import { GitVerifierBackend, TRAILER_TASK } from '../../src/verify/verifier.js';
 import { GitWorkspace } from '../../src/workspace/git-workspace.js';
-import { classifyFetchFailure, classifyPushFailure, Origin } from '../../src/workspace/origin.js';
+import { classifyFetchFailure, classifyPushFailure, Origin, OriginFetchError } from '../../src/workspace/origin.js';
 import { gitIn, makeRepo, makeSlice, single, type SliceHarness } from './harness.js';
 
 let h: SliceHarness | undefined;
@@ -434,6 +436,128 @@ describe('origin failure paths', () => {
     expect(classifyFetchFailure('ssh: connect to host x port 22: Connection refused\nfatal: Could not read from remote repository.\n')).toBe('unreachable');
     expect(classifyFetchFailure("fatal: unable to access 'https://x/': Could not resolve host: x\n")).toBe('unreachable');
     expect(classifyFetchFailure('Authentication failed', true)).toBe('unreachable');
+  });
+
+  it('ORC-107 criterion 1: a fetch origin answers with "Repository not found" counts against git.pushRefusalLimit and blocks as pushRefused with origin\'s text', async () => {
+    const f = fixture();
+    // Every fetch is answered as GitHub answers a credential without access, or a deleted repository.
+    gitIn(f.repo, 'config', 'remote.origin.uploadpack', `echo "remote: Repository not found." >&2; echo "fatal: repository 'https://github.com/o/r.git/' not found" >&2; exit 1; :`);
+    const before = gitIn(f.bare, 'rev-parse', 'main');
+    h = await makeSlice({ graph: single('commitAndSubmit'), realVerifier: true, dir: f.dir, repo: f.repo, config: pushOn(f.bare, { pushRefusalLimit: 3, pushRetryBackoffMs: 100 }) });
+    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'blocked', 30_000);
+    const status = h.orch.entry('T1').status;
+    expect(status).toMatchObject({ kind: 'blocked', reason: { kind: 'pushRefused' } });
+    const message = (status as { reason: { message: string } }).reason.message;
+    expect(message).toContain('fetch from origin was refused');
+    expect(message).toContain('Repository not found.');
+    expect(message).toContain("repository 'https://github.com/o/r.git/' not found");
+    const requeued = h.store.listEvents({ kinds: ['verify.requeued'], taskId: 'T1' });
+    expect(requeued.map((e) => [e.payload?.['retry'], e.payload?.['refusals']])).toEqual([
+      ['refused', 1],
+      ['refused', 2],
+    ]);
+    expect(h.orch.entry('T1').attempts).toBe(0);
+    expect(gitIn(f.bare, 'rev-parse', 'main')).toBe(before);
+  }, 60_000);
+
+  it('ORC-107 criterion 2: a fetch that cannot reach the host is retried past git.pushRefusalLimit as unreachable and never blocks', async () => {
+    const f = fixture();
+    // Port 1 on loopback: nothing listens, the connection is refused at once.
+    h = await makeSlice({ graph: single('commitAndSubmit'), realVerifier: true, dir: f.dir, repo: f.repo, config: pushOn('http://127.0.0.1:1/o/r.git', { pushRefusalLimit: 2, pushRetryBackoffMs: 50 }) });
+    await h.waitFor(() => h!.store.listEvents({ kinds: ['verify.requeued'], taskId: 'T1' }).length >= 4, 30_000);
+    const requeued = h.store.listEvents({ kinds: ['verify.requeued'], taskId: 'T1' });
+    expect(requeued.every((e) => e.payload?.['retry'] === 'unreachable' && e.payload?.['refusals'] === 0)).toBe(true);
+    expect(String(requeued[0]!.payload?.['reason'])).toMatch(/could not reach it: .*Failed to connect/);
+    expect(h.orch.entry('T1').status.kind).toBe('submitted');
+  }, 60_000);
+
+  for (const [name, uploadpack, extra, reason] of [
+    ['cannot resolve the host', `echo "fatal: unable to access 'https://nohost.invalid/o/r.git/': Could not resolve host: nohost.invalid" >&2; exit 1; :`, {}, /could not reach it: .*Could not resolve host/],
+    ['times out', 'sleep 30; :', { remoteTimeoutMs: 300 }, /could not reach it: .*timed out after 300ms/],
+  ] as const) {
+    it(`ORC-107 criterion 2: a fetch that ${name} is retried past git.pushRefusalLimit as unreachable and never blocks`, async () => {
+      const f = fixture();
+      gitIn(f.repo, 'config', 'remote.origin.uploadpack', uploadpack);
+      h = await makeSlice({ graph: single('commitAndSubmit'), realVerifier: true, dir: f.dir, repo: f.repo, config: pushOn(f.bare, { pushRefusalLimit: 2, pushRetryBackoffMs: 50, ...extra }) });
+      await h.waitFor(() => h!.store.listEvents({ kinds: ['verify.requeued'], taskId: 'T1' }).length >= 4, 30_000);
+      const requeued = h.store.listEvents({ kinds: ['verify.requeued'], taskId: 'T1' });
+      expect(requeued.every((e) => e.payload?.['retry'] === 'unreachable' && e.payload?.['refusals'] === 0)).toBe(true);
+      expect(String(requeued[0]!.payload?.['reason'])).toMatch(reason);
+      expect(h.orch.entry('T1').status.kind).toBe('submitted');
+      // Origin answers again: the task publishes.
+      gitIn(f.repo, 'config', '--unset', 'remote.origin.uploadpack');
+      await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 30_000);
+      expect(taskCommits(f.bare, 'T1').length).toBe(1);
+    }, 60_000);
+  }
+
+  it('ORC-107: Origin.fetch against a fake http host is refused for a 404 and unreachable for a closed port or a timeout', async () => {
+    const f = fixture();
+    const server = http.createServer((req, res) => {
+      if (req.url?.startsWith('/slow/')) return; // never answers
+      res.writeHead(404, { 'content-type': 'text/plain' });
+      res.end('Repository not found.');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const fetchFrom = async (url: string, remoteTimeoutMs = 10_000): Promise<OriginFetchError> => {
+        gitIn(f.repo, 'remote', 'remove', 'origin');
+        gitIn(f.repo, 'remote', 'add', 'origin', url);
+        const err = await new Origin({ repo: f.repo, integrationBranch: 'main', remoteTimeoutMs }).fetch().then(() => undefined, (e: unknown) => e);
+        expect(err).toBeInstanceOf(OriginFetchError);
+        return err as OriginFetchError;
+      };
+      gitIn(f.repo, 'remote', 'add', 'origin', f.bare);
+      const notFound = await fetchFrom(`http://127.0.0.1:${port}/nf/o/r.git`);
+      expect(notFound.kind).toBe('refused');
+      expect(notFound.message).toContain('Repository not found.');
+      expect(notFound.message).toMatch(/repository 'http:\/\/127\.0\.0\.1:\d+\/nf\/o\/r\.git\/' not found/);
+      const closed = await fetchFrom('http://127.0.0.1:1/o/r.git');
+      expect(closed.kind).toBe('unreachable');
+      const slow = await fetchFrom(`http://127.0.0.1:${port}/slow/o/r.git`, 800);
+      expect(slow.kind).toBe('unreachable');
+      expect(slow.message).toMatch(/timed out after 800ms/);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  }, 30_000);
+
+  it('ORC-107: fetch failure texts per host and transport (see openspec/changes/fetch-refusal-texts)', () => {
+    const refused = [
+      // git over https, HTTP 404 with a text body: observed against a local fake server.
+      "remote: Repository not found.\nfatal: repository 'http://127.0.0.1:5000/nf/o/r.git/' not found\n",
+      // GitHub https and ssh.
+      "remote: Repository not found.\nfatal: repository 'https://github.com/o/r.git/' not found\n",
+      'ERROR: Repository not found.\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n',
+      // GitLab https and ssh.
+      "remote: The project you were looking for could not be found or you don't have permission to view it.\nfatal: repository 'https://gitlab.com/o/r.git/' not found\n",
+      "remote: \nremote: ========================================================================\nremote: \nremote: The project you were looking for could not be found or you don't have permission to view it.\nremote: \nremote: ========================================================================\nremote: \nfatal: Could not read from remote repository.\n",
+      // Gitea https (a 404) and ssh.
+      "fatal: repository 'https://gitea.example/o/r.git/' not found\n",
+      'Gitea: Repository does not exist\nfatal: Could not read from remote repository.\n',
+      // Bitbucket Cloud https and ssh.
+      "remote: Repository not found\nfatal: repository 'https://bitbucket.org/o/r.git/' not found\n",
+      'repository does not exist.\nfatal: Could not read from remote repository.\n',
+      'conq: repository access denied.\nfatal: Could not read from remote repository.\n',
+    ];
+    for (const text of refused) expect(classifyFetchFailure(text), text).toBe('refused');
+    const unreachable = [
+      // A missing local path and a closed port: observed.
+      "fatal: '/tmp/x/missing.git' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n",
+      "fatal: unable to access 'http://127.0.0.1:1/o/r.git/': Failed to connect to 127.0.0.1 port 1 after 0 ms: Couldn't connect to server\n",
+      // An unknown host and an ssh connection failure.
+      "fatal: unable to access 'https://nohost.invalid/o/r.git/': Could not resolve host: nohost.invalid\n",
+      'ssh: Could not resolve hostname nohost.invalid: nodename nor servname provided, or not known\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n',
+      'ssh: connect to host x port 22: Operation timed out\nfatal: Could not read from remote repository.\n',
+      // A text the classifier does not know.
+      'fatal: the remote end hung up unexpectedly\n',
+      'error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502\n',
+    ];
+    for (const text of unreachable) expect(classifyFetchFailure(text), text).toBe('unreachable');
+    // A timeout is unreachable whatever the text.
+    expect(classifyFetchFailure('remote: Repository not found.\n', true)).toBe('unreachable');
   });
 
   it('ORC-97 criterion 2: a tag push slower than the tick wait is recorded as pushed once it completes, without pushing it again', async () => {

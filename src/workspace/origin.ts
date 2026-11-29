@@ -60,14 +60,27 @@ export function classifyPushFailure(stderr: string, timedOut = false): 'lease' |
 /**
  * Classify a failed fetch from git's stderr (read under LC_ALL=C). `refused`: origin answered and declined the
  * credentials or the access (an expired or revoked credential, a missing permission): counted against
- * `git.pushRefusalLimit` like a refused push. Anything else, a timeout included, is `unreachable`.
+ * `git.pushRefusalLimit` like a refused push. Origin answering that the repository was not found is a refusal too:
+ * hosts answer a credential without access that way, and a deleted or renamed repository the same. Anything else,
+ * a timeout or a text not named here included, is `unreachable` and retried without a limit, because a network
+ * failure must not block a task. A missing local path ("does not appear to be a git repository") and git's ssh hint
+ * ("Could not read from remote repository ... the repository exists") stay `unreachable`: git prints them for
+ * failures that are not refusals. The texts checked per host are listed in openspec/changes/fetch-refusal-texts.
  * See specs/integration-pipeline "Fetch failures are classified".
  */
 export function classifyFetchFailure(stderr: string, timedOut = false): 'refused' | 'unreachable' {
   if (timedOut) return 'unreachable';
   if (/Authentication failed|Permission denied|access denied|denied to|returned error: 40[13]|could not read (Username|Password)|terminal prompts disabled|Invalid username or password/i.test(stderr)) return 'refused';
+  if (FETCH_NOT_FOUND.test(stderr)) return 'refused';
   return 'unreachable';
 }
+
+/**
+ * Origin answering that the repository does not exist: GitHub and Bitbucket ("Repository not found"), git's own text
+ * for an HTTP 404 ("repository '<url>' not found"), GitLab ("could not be found or you don't have permission"), and
+ * Gitea or Bitbucket over ssh ("repository does not exist").
+ */
+const FETCH_NOT_FOUND = /Repository not found|repository '[^'\n]*' not found|could not be found or you don't have permission|repository does not exist/i;
 
 /** The only refs `deleteRef` deletes: the verify refs of remote verification. See specs/verifier-pool "Verify ref: deletion". */
 export const VERIFY_REF_PREFIX = 'refs/verify/';
