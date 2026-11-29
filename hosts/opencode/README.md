@@ -122,6 +122,88 @@ loops' first claims by 300 ms. `dataDir: launch` removes the lock, but each laun
 its own login. Like the Codex loop, starting it as a background command of an OpenCode
 session is unverified.
 
+### Provider profile equivalence (taking other runners' tasks)
+
+Profile equivalence is off by default. Leave it off unless the user asks for it. The full guide,
+with every example below run by the test suite, is `docs/provider-profile-equivalence.md` in the
+repository; OpenRouter and self-hosted details are in `docs/opencode-profile-adapter.md`.
+
+- **Pull substitution.** When the run sets `runner.profileEquivalence.mode: pull-equivalent`, a
+  loop started with an execution profile also takes tasks that ask for Claude Code or Codex. The
+  daemon translates runner, model and effort through the matrix and the target cells the policy
+  selects. The issue's own selectors are not changed. Before `opencode run` starts, a translated
+  launch prints one `WARNING profile translated` line naming the requested and executing profiles.
+- **The run policy** must authorize each OpenCode author with its serving provider and a named
+  endpoint policy, and select one target cell per role and route:
+
+  <!-- example: opencode-policy -->
+  ```yaml
+  runner:
+    mode: pull
+    profileEquivalence:
+      mode: pull-equivalent
+      matrix: coding-v1
+      allowedTargets:
+        - { runner: claude-code, provider: anthropic }
+        - { runner: opencode, provider: deepseek, servingProvider: openrouter, endpointPolicy: team-openrouter }
+      endpointPolicies:
+        - { id: team-openrouter, route: gateway, servingProvider: openrouter, endpoints: [deepinfra, together] }
+      targets:
+        - { id: general-openrouter, role: general, runner: opencode, author: deepseek, servingProvider: openrouter,
+            endpointPolicy: team-openrouter, model: openrouter/deepseek/deepseek-v4.1-flash-1017,
+            effortControl: { kind: levels, levels: [low, high, max] } }
+  ```
+
+- **The execution profile** is operator configuration: the models this OpenCode install is set
+  up and authorized to run. It is never taken from the chat model. Pass it with
+  `--execution-profile FILE` or `ORCH_EXECUTION_PROFILE=FILE`:
+
+  ```sh
+  node /path/to/orchestrator/hosts/codex/bin/work.mjs --runner opencode --workers 2 --run-tag oc --execution-profile ~/.config/orchestrator/opencode-profile.json
+  ```
+
+  <!-- example: opencode-profile -->
+  ```json
+  {
+    "protocol": 1,
+    "runner": "opencode",
+    "inventory": [
+      { "runner": "opencode", "author": "deepseek", "model": "openrouter/deepseek/deepseek-v4.1-flash-1017",
+        "servingProvider": "openrouter", "endpointPolicy": "team-openrouter",
+        "endpointPolicyDigest": "sha256:e66ae5c152611b5b805abed0d6a4c97aaf422f97057ba56201d5e5394b23f730",
+        "routeEnforcement": ["model-pin", "provider-only", "require-parameters", "fallback-control"],
+        "effortControl": { "kind": "levels", "levels": ["low", "high", "max"] } }
+    ]
+  }
+  ```
+
+  **Model inventory setup:** `author` is the model's author, never the gateway. `model` is the full
+  OpenCode selector (the direct OpenRouter API ID drops `openrouter/`). `endpointPolicyDigest` is
+  the digest of the run's endpoint policy; the one above belongs to `team-openrouter` exactly as
+  written. For another policy, preview with any well-formed digest and copy the run's digest from
+  the `incompatible` detail (`… but the run's is sha256:…`). Declare only the effort levels the
+  model honours. A model with no adjustable effort is `{ "kind": "unadjustable" }` and binds only
+  through an exact `effortAction: omit` rule, with `"features": { "effortOmission": true }`. For a
+  self-hosted server register the real deployment (provider key, checkpoint, quantization,
+  runtime, pinned local base URL), not the weight repository. A route needs `runner.opencode.pure`.
+- **Known limitation: the work loop does not apply the route yet.** The loop negotiates the
+  binding and runs the bound model, but it builds the OpenCode config and command without the
+  endpoint-policy route: it does not call `openCodeRouteForClaim` or `verifyOpenCodeRoute`, so
+  `provider.only`, `require_parameters`, the pinned base URL and the bound variant options are
+  not enforced on its requests. Do not rely on the loop for OpenRouter or self-hosted route
+  constraints until it does; the route functions and their checks are described in
+  `docs/opencode-profile-adapter.md`.
+- With a profile, each cycle reads `POST /v1/claims/preview` and stops on that worker-specific
+  verdict, not on `workByKind.opencode`. A `202` is repeated with the same claim key for up to
+  `--bind-wait-ms`.
+- **Exact tasks.** A task labelled `profile-policy:exact` is never translated; a matching worker
+  takes it.
+- **Spawn preservation.** Spawn and mixed runs never translate. In spawn mode the daemon runs the
+  issue's requested runner. When that runner is provably missing, the task is held without an
+  attempt, and `status.runnerAvailability` lists **missing-runner alternatives** from the matrix.
+  None is applied. Install the runner and refresh (`status { refreshRunners: true }`), relabel and
+  re-import, or switch to pull with `pull-equivalent` and run this loop with a profile.
+
 ## 3. Session plugin (optional)
 
 `plugins/orchestrator.js` gives an OpenCode session the start notice the Claude Code and Codex

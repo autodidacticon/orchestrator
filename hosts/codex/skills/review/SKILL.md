@@ -63,6 +63,12 @@ decides how you read, not the tool's argument list.
 - For the milestone, check its own criteria, such as a demo scenario, against the integrated
   result. Run it if the repository offers a way to; under a `read-only` sandbox, ask the user
   to run it or to allow the command.
+- A closure entry with `profileWarning` (in the index) or `profileResolution` (in the task and
+  full views) ran under a translated profile: the run's provider profile equivalence policy
+  bound it to another runner or model than its issue asked for. That is not a defect by itself.
+  Judge the work against its criteria as usual, and name the requested and effective profiles
+  when you report the decision, since the effort level may have been remapped or, for a target
+  without an adjustable effort, omitted.
 
 ## 3. Decide
 

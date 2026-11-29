@@ -173,6 +173,15 @@ One record per issue you fetched, including the root:
   value is never ignored: the import fails naming the issue and the label, and the active
   graph is left unchanged. Correct the label on the issue and import again; deleting it would
   make the task portable.
+- Import keeps the provider request exactly as the issue states it. Whichever host or model
+  runs this session, and whatever the run's mode, never rewrite a `runner:`, `model:` or
+  `effort:` label, or a task payload, to another provider's equivalent: two hosts importing the
+  same issue produce the same selectors. A nested OpenCode selector such as
+  `model:openrouter/deepseek/deepseek-v4.1-flash-1017` is kept whole. Translation happens later,
+  and only in a `pull` run whose `runner.profileEquivalence.mode` is `pull-equivalent` (pull
+  substitution, with a warning); `spawn` and `mixed` runs launch the requested profile (spawn
+  preservation). Whether a worker can take a translated task depends on the model inventory in
+  its execution profile (run skill, section 1c), never on this session's model.
 
 ## 4. Import
 
@@ -211,5 +220,12 @@ launch them, ask for the keys in `missing`, naming the entry's value as one opti
 the answer with `configure` (`model` and `effort` for the kind in force, or the `claude`,
 `codex`, or `opencode` object for another kind). Never choose the values from the model of
 this session, and never without the user's answer.
+
+**Unavailable runners.** In a `spawn` or `mixed` run the same `status` also has
+`runnerAvailability`. When its `unavailable` list is not empty, a task's requested runner is
+provably missing on this machine, and the daemon holds the task before launch without spending
+an attempt. Tell the user which runner, model and effort are held, for how many tasks, and the
+`alternatives` (each with the `selectors` that would request it), and say that none is applied.
+The remedies are the run skill's missing-runner alternatives (the `runnerUnavailable` item).
 
 Then offer to run it with the `orchestrator-run` skill.

@@ -155,6 +155,57 @@ Launches worked by this session's subagents record no usage with the daemon: the
 none, so once each ends it counts in `cost.unmeteredLaunches` and its cost is outside
 `budgets.maxRunCostUsd`.
 
+In a `pull` run whose `runner.profileEquivalence.mode` is `pull-equivalent` (section 1c), and
+only when the user gives the workers' execution profile, add `executionProfile` and `claimKey`
+to the `args`, for example `args: { workers: 2, runTag: "work-1", capacity: <capacity>,
+claimKey: "<16 to 240 characters, new for this run>", executionProfile: { protocol: 1, runner:
+"claude-code", inventory: [...] } }`. The workers then also take tasks that ask for `codex` or
+`opencode` when the matrix maps them to a model in the inventory, each translated launch shows
+one `profile warning` line before its worker starts, and each loop stops on its own preview
+verdict instead of `workByKind["claude-code"]`. So the codex-default and opencode-default
+exception above does not apply to such a workflow. Without a profile the workers claim only
+`claude-code` launches, exactly.
+
+## 1c. Provider profile equivalence
+
+`runner.profileEquivalence` is off by default, and then nothing in this section applies: every
+claim is exact and every spawn runs the task's own profile. Turn it on only when the user asks
+for tasks to run on another provider. Never turn it on, and never relabel tasks, because this
+session's provider differs from the runners the issues ask for: attaching a session changes
+nothing.
+
+- **Spawn preservation.** `spawn` and `mixed` runs never translate. Each task runs the runner,
+  model and effort it asks for, whichever provider operates the run.
+- **Pull substitution.** On the user's request, in a `pull` run, set the complete policy with
+  `configure { profileEquivalence: { mode: "pull-equivalent", matrix: "coding-v1",
+  allowLossyEffort: false, allowedTargets: [{ runner: "claude-code", provider: "anthropic" },
+  { runner: "codex", provider: "openai" }] } }`. It replaces the whole policy (`null` clears the
+  override), and an invalid policy is refused naming its field. An OpenCode target also needs
+  `servingProvider` and `endpointPolicy` in its `allowedTargets` entry, a matching
+  `endpointPolicies` entry and a selected `targets` cell (see the README). Set it before the import when
+  you can: a launch parked before the policy stays exact-only (`legacyLaunch`).
+  `config.profileEquivalence` in `status` reports the policy in force and its digest. Workers
+  then take tasks that ask for another runner when the matrix maps them to a model they
+  declare; the task's labels are not changed. Show the user each new entry of
+  `status.substitutionWarnings` (task, requested and effective profile): a translation is the
+  policy working, not a failure.
+- **Execution profiles and model inventory.** Only a worker given an execution profile
+  negotiates. For this session's workflow, pass `executionProfile` (runner `claude-code`) and a
+  `claimKey` (16 to 240 characters, new for each workflow run) in its `args` (section 1a); the
+  Codex/OpenCode work loop takes `--execution-profile FILE`, and the remote worker loop
+  `ORCH_WORKER_EXECUTION_PROFILE`. The inventory lists the models and effort levels that worker is
+  configured and authorized to run; OpenCode entries also name the serving route and its
+  endpoint policy. The inventory narrows what a worker takes and never widens
+  `allowedTargets`. Ask the user for the profile; never build it from this session's model or
+  the claimer's. Setup and examples are in the plugin's README.md, "Provider profile
+  equivalence".
+- **Exact tasks.** A task labelled `profile-policy:exact` keeps its profile in every mode; an
+  alternate worker's preview names it `exact-policy`, and a matching worker takes it.
+- **Ineligible work.** A worker that cannot map a task is not given it. The task stays
+  available to other workers and no attempt is spent. The worker's preview names the reason
+  (`incompatible`), such as `missing-cell`, `unsupported-effort` or `lossy-effort-disallowed`.
+  Report it, and change the policy only on the user's word.
+
 ## 2. Monitor loop
 
 Loop on `wait` with `afterSeq` set to the `seq` returned by the previous call (omit it the
@@ -181,6 +232,16 @@ answers (section 2b), then act on the digest:
   check command is set. Follow section 1b now; do not call the run slow or stalled.
 - **profileHeld** non-empty: tasks are held until their model or effort is set. Follow the
   Worker profile paragraph of section 1 now; do not call the run slow or stalled.
+- **runnerUnavailable** non-empty (`spawn` or `mixed` mode): a task's requested runner is
+  provably missing (no adapter, or its executable is in no PATH directory). The task is held
+  before launch without an attempt, or its parked launch is not spawned. Show each group's
+  runner, model, effort, reason and held count with its `alternatives` (their `selectors`), and
+  say that none is applied. Offer the missing-runner alternatives: install or log in to the
+  runner, then call `status` with `refreshRunners: true`; apply an alternative the user picks
+  by relabelling the issue with its selectors and importing again; or, if the user wants
+  translation, switch to `pull` with `pull-equivalent` (section 1c) and start a worker with an
+  execution profile. A runner reported `unknown` is never held; a later login failure arrives
+  as a normal launch failure.
 - **awaitingReview** non-empty: invoke the `review` skill for each milestone.
 - **finished** true: report the final state (done tasks, milestones) and stop.
 - **stalled** true: report `stallRoots` with their reasons. Offer the options that apply:

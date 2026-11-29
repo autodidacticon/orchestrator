@@ -76,6 +76,15 @@ For each free slot:
    it stops, then release with `keep: true`. Keep a pending cleanup entry if interruption
    fails and do not launch replacement work into that worktree.
 
+Native claims carry no execution profile, so they stay exact even when the run's
+`runner.profileEquivalence.mode` is `pull-equivalent`: the coordinator takes only `codex`
+launches as prepared and never a translated one. Tasks that ask for another runner are left to
+their own workers. When the user wants this machine's Codex to take them too, offer the shell
+work loop with `--execution-profile FILE` (Codex README, "Provider profile equivalence"); its
+profile is operator configuration listing the models this Codex install runs, never this chat's
+model. Spawn and mixed runs never translate, and a `profile-policy:exact` task is never
+translated in any mode.
+
 ### Child prompt
 
 Fill every placeholder; send credentials only to the assigned child, not in visible summaries.

@@ -238,6 +238,60 @@ node /path/to/orchestrator/hosts/codex/bin/work.mjs --workers 2 --run-tag cx --c
 The shell path supports independent CLI workers. For visible workers in the current chat,
 use the native skill below. Neither path implies that a native child survives host shutdown.
 
+### Provider profile equivalence (taking other runners' tasks)
+
+Profile equivalence is off by default. Leave it off unless the user asks for it. The full guide,
+with every example below run by the test suite, is `docs/provider-profile-equivalence.md` in the
+repository.
+
+- **Pull substitution.** When the run sets `runner.profileEquivalence.mode: pull-equivalent`
+  (for example `mode: pull-equivalent`, `matrix: coding-v1` and `allowedTargets` for
+  `{ runner: claude-code, provider: anthropic }` and `{ runner: codex, provider: openai }`), a
+  loop started with an execution profile also takes tasks that ask for Claude Code or OpenCode.
+  The daemon translates runner, model and effort through the matrix: for example a Claude Code
+  task at the run default (Opus at `medium`) runs as `codex/gpt-6.2-astra/medium` under rule
+  `coding-v1.complex.codex`. The issue's own selectors are not changed.
+- **The execution profile** is operator configuration: the models this loop's `codex` is set up
+  and authorized to run. It is never taken from the chat model. Pass it with
+  `--execution-profile FILE` or `ORCH_EXECUTION_PROFILE=FILE`:
+
+  ```sh
+  node /path/to/orchestrator/hosts/codex/bin/work.mjs --workers 2 --run-tag cx --execution-profile ~/.config/orchestrator/codex-profile.json
+  ```
+
+  <!-- example: codex-profile -->
+  ```json
+  {
+    "protocol": 1,
+    "runner": "codex",
+    "inventory": [
+      { "runner": "codex", "author": "openai", "model": "gpt-6.2-astra",
+        "effortControl": { "kind": "levels", "levels": ["low", "medium", "high", "xhigh", "max", "ultra"] } },
+      { "runner": "codex", "author": "openai", "model": "gpt-6.2-sol",
+        "effortControl": { "kind": "levels", "levels": ["low", "medium", "high", "xhigh", "max", "ultra"] } }
+    ]
+  }
+  ```
+
+  **Model inventory setup:** list only the models and effort levels this Codex install really
+  runs. The inventory can narrow what the loop takes; it never widens the run's
+  `allowedTargets`. Without a profile the loop is the exact, legacy loop.
+- With a profile, each cycle reads `POST /v1/claims/preview` and stops on that worker-specific
+  verdict, not on `workByKind.codex`. A `202` from the claim is repeated with the same claim key
+  for up to `--bind-wait-ms` (default 120000). Before `codex exec` starts, a translated launch
+  prints one line:
+  `cx-1: T1 WARNING profile translated (warning pw-…, rule coding-v1.complex.codex): requested claude-code/claude-opus-5-5/medium, executing codex/gpt-6.2-astra/medium: …`.
+- **Exact tasks.** A task labelled `profile-policy:exact` is never translated: the preview lists it
+  as `exact-policy` and a matching worker takes it.
+- **Spawn preservation.** Spawn and mixed runs never translate. In spawn mode the daemon runs the
+  issue's requested runner whatever provider operates the run. When that runner is provably
+  missing, the task is held without an attempt, and `status.runnerAvailability` lists
+  **missing-runner alternatives** (for example a `codex` profile for a missing `claude`). None is
+  applied. Install the runner and refresh (`status { refreshRunners: true }`), relabel and
+  re-import, or switch to pull with `pull-equivalent` and run this loop with a profile.
+- The native `orchestrator-work` skill claims exactly; for translated work use this loop with a
+  profile.
+
 ## Native pull workers
 
 Invoke the `orchestrator-work` skill in an interactive Codex chat to work a pull/mixed run

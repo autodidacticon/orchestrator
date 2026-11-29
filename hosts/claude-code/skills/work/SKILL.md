@@ -78,6 +78,34 @@ the run directory (`~/.orchestrator/runs/<id>/worktrees`, outside the repository
 in `acceptEdits` mode prompts for each file there unless it was started with
 `--add-dir ~/.orchestrator`; tell the user when the first such prompt appears.
 
+## 2a. Taking other runners' tasks (provider profile equivalence)
+
+Profile equivalence is off by default, and without it the workers claim only `claude-code`
+launches, exactly, as described above. When the run is `pull` with
+`runner.profileEquivalence.mode: pull-equivalent` (the run skill's section 1c) and the user
+gives the workers' execution profile, add it with a claim key to the `args`:
+
+```
+Workflow({ script: "<the whole text of <plugin dir>/workflows/work.js>", args: { workers: 2, runTag: "work-1", capacity: <status.config.capacity.value>, claimKey: "<16 to 240 characters, new for this run>", executionProfile: { protocol: 1, runner: "claude-code", inventory: [{ runner: "claude-code", author: "anthropic", model: "claude-sonnet-5-5", effortControl: { kind: "levels", levels: ["low", "medium", "high", "xhigh", "max"] } }] } } })
+```
+
+- The profile describes the worker subagents: the Claude models and effort levels they may run.
+  It is never this chat's model or the claimer's. Ask the user; never infer it. The inventory
+  narrows what the workers take and never widens the run's `allowedTargets`.
+- The workers then also take tasks that ask for `codex` or `opencode` when the matrix maps them
+  to a model in the inventory, for example a Codex `gpt-6.2-sol` task at `high` as
+  `claude-sonnet-5-5` at `high`. The task's labels are not changed. Each translated launch shows
+  one `profile warning` line before its worker starts; relay it to the user in your next note.
+- Each loop stops on its own preview verdict, so it keeps working while every parked task names
+  another runner but maps to Claude.
+- So the rule in section 1 not to run the workflow when only `codex` or `opencode` launches
+  are parked does not apply to a workflow given a profile on a `pull-equivalent` run.
+- A task labelled `profile-policy:exact` is never translated; it is taken only by a worker whose
+  runner matches it.
+- Spawn and mixed runs never translate. In spawn mode, a task whose requested runner is
+  missing is held with alternatives that are never applied; follow the run skill's
+  `runnerUnavailable` item.
+
 ## 3. Monitor while it runs
 
 Do not wait for the workflow's completion notice; monitor the run yourself. Loop on `wait`

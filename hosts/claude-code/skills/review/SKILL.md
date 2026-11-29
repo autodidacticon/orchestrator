@@ -55,6 +55,12 @@ decides how you read, not the tool's argument list.
   merely restates the criterion is not evidence.
 - For the milestone, check its own criteria, such as a demo scenario, against the integrated
   result. Run it if the repository offers a way to.
+- A closure entry with `profileWarning` (in the index) or `profileResolution` (in the task and
+  full views) ran under a translated profile: the run's provider profile equivalence policy
+  bound it to another runner or model than its issue asked for. That is not a defect by itself.
+  Judge the work against its criteria as usual, and name the requested and effective profiles
+  when you report the decision, since the effort level may have been remapped or, for a target
+  without an adjustable effort, omitted.
 - If workflows are enabled in this session, you may fan the closure out to reviewers, one per
   task, and verify their findings before deciding. Each reviewer fetches its own task with
   `review` and `task`.  Keep the final decision yours.
