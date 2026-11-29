@@ -167,10 +167,10 @@ export interface StoredReport {
   createdAt: number;
 }
 
-export type EffectKind = 'setState' | 'comment';
+export type EffectKind = 'setState' | 'comment' | 'assign';
 export type EffectStatus = 'pending' | 'applied' | 'failed';
 
-/** A tracker-bound effect derived from a transition. See specs/tracker-sync "Durable outbox". */
+/** A tracker-bound effect derived from a transition or assignment request. See specs/tracker-sync. */
 export interface OutboxEffect {
   id: number;
   /** Sequence of the transition event that produced it. */
@@ -195,6 +195,8 @@ export interface TrackerRecord {
   workspace?: string;
   /** GitHub only: the label that stands for the in-progress state. See specs/graph-import "Tracker record". */
   inProgressLabel?: string;
+  /** Concrete vendor identity responsible for task issues. Enables ownership admission. */
+  assignee?: string;
   recordedAt: number;
 }
 

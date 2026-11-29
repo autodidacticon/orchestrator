@@ -22,6 +22,7 @@ import { expireVerifyLeases } from '../verify/claims.js';
 import { ceilingUsd, checkTimeBudget, runCostUsd } from '../health/budgets.js';
 import { observeFingerprint, recordSignal } from '../health/progress.js';
 import { checkStuck } from '../health/stuck.js';
+import { ensureOwnership, reconcileOwnership } from '../tracker/ownership.js';
 
 export async function runTick(o: Orchestrator): Promise<void> {
   // A gap noted since the last tick is written first. See specs/health-monitoring "Gap in the daemon's clock".
@@ -29,6 +30,7 @@ export async function runTick(o: Orchestrator): Promise<void> {
   o.recordGaps();
   await o.loadGraph();
   if (!o.hasGraph()) return;
+  reconcileOwnership(o);
 
   await reconcile(o);
   // Outcomes of prepare commands are applied here, never by their callbacks. See specs/pull-runner "Prepare command".
@@ -532,6 +534,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
  * unstarted and propagates as before. See specs/pull-runner "Failed launch at admission".
  */
 async function launchOrAbandon(o: Orchestrator, id: Id): Promise<void> {
+  if (!ensureOwnership(o, id)) return;
   const before = o.entry(id).lease?.launchId;
   try {
     await startLaunch(o, id);

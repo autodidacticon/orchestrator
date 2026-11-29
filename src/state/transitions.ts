@@ -21,6 +21,7 @@ export interface TransitionRow {
 const NON_TERMINAL: readonly StatusKind[] = ['unstarted', 'running', 'waiting', 'submitted', 'failed', 'blocked'];
 
 export const TRANSITIONS: readonly TransitionRow[] = [
+  { from: 'unstarted', to: 'blocked', actor: 'orchestrator', nodeKind: 'task', trigger: 'trackerOwnership', effects: [] },
   { from: 'unstarted', to: 'blocked', actor: 'orchestrator', nodeKind: 'task', trigger: 'briefValidationFailed', effects: [] },
   // A remote run's task whose runner kind has commit policy daemon: no daemon holds its tree to commit. See specs/pull-runner "Remote run requirements".
   { from: 'unstarted', to: 'blocked', actor: 'orchestrator', nodeKind: 'task', trigger: 'remoteNeedsAgentCommit', effects: [] },

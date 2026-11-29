@@ -5,6 +5,7 @@
  * comments under a question as the answer. See specs/tracker-sync "Drainer contract".
  */
 import type { OutboxEffect } from '../../src/state/store.js';
+import { hasOtherAssignee } from '../../src/tracker/identity.js';
 
 export type StateType = 'unstarted' | 'started' | 'completed' | 'canceled';
 
@@ -20,6 +21,7 @@ export interface FakeIssue {
   stateType: StateType;
   history: StateType[];
   comments: FakeComment[];
+  assignees: string[];
 }
 
 const MARKER = '— orchestrator run ';
@@ -28,6 +30,8 @@ export class FakeTracker {
   readonly issues = new Map<string, FakeIssue>();
   /** Issue id -> error text: setState on that issue is rejected until cleared. */
   readonly rejectState = new Map<string, string>();
+  readonly rejectAssignment = new Map<string, string>();
+  assignmentWrites = 0;
   hasCanceledType = true;
   private nextComment = 1;
   private clock = 1;
@@ -35,7 +39,7 @@ export class FakeTracker {
   issue(id: string): FakeIssue {
     let i = this.issues.get(id);
     if (!i) {
-      i = { id, stateType: 'unstarted', history: [], comments: [] };
+      i = { id, stateType: 'unstarted', history: [], comments: [], assignees: [] };
       this.issues.set(id, i);
     }
     return i;
@@ -50,6 +54,18 @@ export class FakeTracker {
     i.stateType = type;
     i.history.push(type);
     return { stateId: `state-${type}` };
+  }
+
+  assign(id: string, target: string, kind: 'linear' | 'atlassian' | 'github'): Record<string, unknown> {
+    const issue = this.issue(id);
+    if (hasOtherAssignee(issue.assignees, target, kind)) return { assigned: false, assignees: [...issue.assignees], reason: 'another account owns this issue' };
+    const error = this.rejectAssignment.get(id);
+    if (error) throw new Error(error);
+    if (!issue.assignees.length) {
+      issue.assignees.push(target);
+      this.assignmentWrites++;
+    }
+    return { assigned: true, assignees: [...issue.assignees] };
   }
 
   postComment(id: string, body: string, author: 'bot' | 'human' = 'bot'): { commentId: string } {
@@ -102,7 +118,10 @@ export async function drainOnce(base: string, tracker: FakeTracker): Promise<Dra
     }
     try {
       let result: Record<string, unknown>;
-      if (e.kind === 'setState') {
+      if (e.kind === 'assign') {
+        const policy = list.body['policy'] as { tracker: { kind: 'linear' | 'atlassian' | 'github' } };
+        result = tracker.assign(issue, String(e.payload['assignee']), policy.tracker.kind);
+      } else if (e.kind === 'setState') {
         const state = String(e.payload['state']);
         if (state === 'cancelled' && !tracker.hasCanceledType) {
           result = { ...tracker.postComment(issue, `Cancelled by the orchestrator.\n\n${String(e.payload['marker'] ?? '')}`), stateLeft: true };
@@ -114,7 +133,8 @@ export async function drainOnce(base: string, tracker: FakeTracker): Promise<Dra
         const existing = tracker.issue(issue).comments.find((c) => c.body.includes(marker));
         result = existing ? { commentId: existing.id, found: true } : tracker.postComment(issue, `${String(e.payload['body'])}\n\n${marker}`);
       }
-      await http(base, 'POST', `/v1/outbox/${e.id}/ack`, { result });
+      const ack = await http(base, 'POST', `/v1/outbox/${e.id}/ack`, { result });
+      if (ack.status !== 200) throw new Error(`ack rejected: ${JSON.stringify(ack.body)}`);
       report.applied.push(e.id);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
