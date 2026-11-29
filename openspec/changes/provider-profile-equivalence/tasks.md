@@ -28,7 +28,7 @@
 ## 4. Worker and session integration
 
 - [x] 4.1 Update the Codex/OpenCode local work loop to supply its configured execution profile, preserve its claim key, handle 202 with bounded backoff, and read worker-specific verdicts; verify it discovers source tasks naming another runner and prints a single warning before executing the returned target profile.
-- [ ] 4.2 Update the Claude workflow and remote worker loop with the same protocol and warning/stop behavior; verify the worker's actual execution profile is used rather than the claimer or operator chat model, and legacy daemon/client compatibility remains intact.
+- [x] 4.2 Update the Claude workflow and remote worker loop with the same protocol and warning/stop behavior; verify the worker's actual execution profile is used rather than the claimer or operator chat model, and legacy daemon/client compatibility remains intact.
 - [ ] 4.3 Update all host import/run skills and host READMEs with pull substitution, spawn preservation, missing-runner alternatives, exact-task policy, and model-inventory setup; verify host contract tests and runnable documented request examples.
 - [x] 4.4 Carry the selected OpenCode model, actual variant/options, and endpoint policy through the installed adapter; verify captured outgoing requests enforce routing and required parameters, omission sends no variant or effort setting, and required tools/context/modalities and reasoning continuation are supported. Document direct API versus OpenCode model IDs and self-hosted inventory setup.
 
