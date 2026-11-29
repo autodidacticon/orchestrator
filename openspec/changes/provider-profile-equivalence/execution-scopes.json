@@ -575,7 +575,8 @@
         "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
         "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts",
         "docs/claims-preview.md",
-        "test/slice/store-postgres.test.ts"
+        "test/slice/store-postgres.test.ts",
+        "test/provider-profile-equivalence/task-7.2/local-loop.test.ts"
       ],
       "note": "Review v1 remediation; see issue for failure evidence and acceptance criteria.",
       "blockedBy": [
