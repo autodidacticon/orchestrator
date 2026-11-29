@@ -114,7 +114,12 @@
         "openspec/changes/provider-profile-equivalence/execution-scopes.json",
         "openspec/changes/provider-profile-equivalence/evidence/task-7.4.md",
         "test/fixtures/equivalence/e2e/acceptance-manifest.json",
-        "test/provider-profile-equivalence/task-6.3/merged-specs.test.ts"
+        "test/provider-profile-equivalence/task-6.3/merged-specs.test.ts",
+        "src/runner/opencode-policy.ts",
+        "src/runner/opencode.ts",
+        "docs/opencode-profile-adapter.md",
+        "test/provider-profile-equivalence/task-7.1/local-loop.test.ts",
+        "test/provider-profile-equivalence/task-7.1/remote-loop.test.ts"
       ],
       "assignees": [
         "autodidacticon"
