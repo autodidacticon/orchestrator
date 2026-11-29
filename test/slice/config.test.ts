@@ -386,6 +386,64 @@ describe('orchestrator-ctl config', () => {
   }, 90_000);
 });
 
+// See openspec/changes/provider-profile-equivalence specs/model-selection "Profile equivalence configuration surfaces".
+describe('runner.profileEquivalence on a spawned daemon', () => {
+  it('file A, start --set B, a refused route patch, a restart, config --set in another key order, then --clear: B from argument, then A from the file', async () => {
+    env = { ...process.env, ORCH_HOME: fresh('orch-pe-home-') };
+    const repo = realpathSync(makeRepo(fresh('orch-pe-repo-')));
+    const policyA = { mode: 'off', allowedTargets: [{ runner: 'claude-code', provider: 'anthropic' }, { runner: 'codex', provider: 'openai' }] };
+    const policyB = { allowLossyEffort: true, mode: 'off', allowedTargets: [{ provider: 'openai', runner: 'codex' }] };
+    const policyBReordered = { allowedTargets: [{ runner: 'codex', provider: 'openai' }], mode: 'off', allowLossyEffort: true };
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), ['checkCommand: "true"', `runner: { mode: spawn, profileEquivalence: ${JSON.stringify(policyA)} }`, ''].join('\n'));
+    const paths = runPaths(repo, env);
+    type PE = { value: Record<string, unknown>; source: string; revision: string; digest: string; matrixDigest?: string };
+    const peOf = (body: Record<string, unknown> | { config?: unknown } | undefined) => (body as { config?: { profileEquivalence?: PE } } | undefined)?.config?.profileEquivalence;
+
+    // A bad policy is refused before any daemon is spawned, naming the field.
+    await expect(startDaemon({ repo, env, overrides: { profileEquivalence: { matrix: 'coding-v9' } as never } })).rejects.toThrow(/invalid configuration argument profileEquivalence\.matrix/);
+    // start passes the policy as a --set flag to the daemon it spawns.
+    const first = await startDaemon({ repo, env, overrides: { profileEquivalence: policyB as never } });
+    expect(first.started).toBe(true);
+    expect(first.applied).toEqual(['profileEquivalence']);
+    const b = peOf(first)!;
+    expect(b).toMatchObject({ source: 'argument', revision: 'coding-v1', value: { mode: 'off', allowLossyEffort: true } });
+    expect(b.digest).toMatch(/^sha256:/);
+    expect(b.matrixDigest).toMatch(/^sha256:/);
+    expect(readConfigJson(paths.runDir)?.config.profileEquivalence).toMatchObject({ source: 'argument', digest: b.digest });
+
+    // The route refuses an invalid policy whole, naming its field.
+    const refused = await http(first.url, 'PUT', '/v1/config', { capacity: 3, profileEquivalence: { ...policyB, aliases: [{ alias: 'gpt-6-astra', author: 'openrouter', model: 'gpt-6-astra', runner: 'codex' }] } });
+    expect(refused.status).toBe(400);
+    expect(String(refused.body['key'])).toMatch(/^profileEquivalence\.aliases\.0\./);
+    expect(peOf((await http(first.url, 'GET', '/v1/config')).body)).toEqual(b);
+    expect(peOf((await http(first.url, 'GET', '/v1/status')).body)).toEqual(b);
+    await stopDaemon({ repo, env });
+
+    // The override survives a restart with its source and digest.
+    const second = await startDaemon({ repo, env });
+    expect(second.started).toBe(true);
+    expect(peOf(second)).toEqual(b);
+    // config --set with the same policy in another key order stores the same digest.
+    const set = await runCli(['--url', second.url, 'config', '--set', `profileEquivalence=${JSON.stringify(policyBReordered)}`]);
+    expect(set.status).toBe(200);
+    expect(peOf(set.body as Record<string, unknown>)?.digest).toBe(b.digest);
+    // One field is never cleared alone; the whole override is.
+    await expect(runCli(['--url', second.url, 'config', '--clear', 'profileEquivalence.mode'])).rejects.toThrow(/cleared whole/);
+    const cleared = await runCli(['--url', second.url, 'config', '--clear', 'profileEquivalence']);
+    expect(cleared.status).toBe(200);
+    const a = peOf(cleared.body as Record<string, unknown>)!;
+    expect(a).toMatchObject({ source: 'file', revision: 'coding-v1', value: { mode: 'off', allowLossyEffort: false, allowedTargets: policyA.allowedTargets } });
+    expect(a.digest).not.toBe(b.digest);
+    expect((cleared.body as { overrides?: Record<string, unknown> }).overrides).toEqual({});
+    await stopDaemon({ repo, env });
+    const store = new SqliteStore(path.join(paths.runDir, 'store.sqlite'));
+    const resolvedEvents = store.listEvents({ kind: 'config.resolved' }).map((e) => (e.payload as { profileEquivalence?: { source: string; digest: string } }).profileEquivalence);
+    expect(resolvedEvents.at(-1)).toMatchObject({ source: 'file', digest: a.digest });
+    expect(resolvedEvents.some((p) => p?.source === 'argument' && p.digest === b.digest)).toBe(true);
+    store.close();
+  }, 90_000);
+});
+
 // See specs/toolchain-discovery "Resolved configuration record" and "Integration branch detection and pinning".
 describe('the daemon resolves, records, and pins', () => {
   it('writes config.json at boot and after an override, keeps overrides across a restart, and keeps the pinned branch against detection but refuses an explicit change mid-run', async () => {

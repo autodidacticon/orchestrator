@@ -8,6 +8,8 @@ import { z } from 'zod';
 import { type Config, configSchema, redactUrl, storeSchemaOf, storeUrlSource, type StoreUrlSource } from '../config.js';
 import { hasAllowedToolsSlot, hasEffortSlot, hasModelSlot } from '../runner/command.js';
 import { storeWithholding } from './childEnv.js';
+import { DEFAULT_PROFILE_EQUIVALENCE_DIGEST, matrixDigestOf, policyDigestOf, profileEquivalenceConfigSchema } from '../runner/equivalence-config.js';
+import type { ProfileEquivalencePolicy } from '../runner/equivalence.js';
 import {
   anyModelSchema,
   CODEX_SANDBOXES,
@@ -31,7 +33,7 @@ import {
 import type { ToolchainRecord } from '../toolchain/detect.js';
 import { type AllowedToolsParts, composeAllowedTools, isSafeRule } from '../toolchain/tools.js';
 
-export const OVERRIDABLE_KEYS = ['checkCommand', 'integrationBranch', 'capacity', 'allowedTools', 'runnerCommand', 'runnerKind', 'model', 'effort', 'claude', 'codex', 'opencode', 'budgets', 'health'] as const;
+export const OVERRIDABLE_KEYS = ['checkCommand', 'integrationBranch', 'capacity', 'allowedTools', 'runnerCommand', 'runnerKind', 'model', 'effort', 'claude', 'codex', 'opencode', 'budgets', 'health', 'profileEquivalence'] as const;
 export type OverridableKey = (typeof OVERRIDABLE_KEYS)[number];
 export const START_ONLY_KEYS: readonly OverridableKey[] = ['integrationBranch'];
 
@@ -118,6 +120,8 @@ export const overridesSchema = z
     opencode: opencodeOverridesSchema.nullable().optional(),
     budgets: z.object({ maxLaunchMs: limitMs.nullable().optional() }).strict().nullable().optional(),
     health: z.object({ stuckAfterMs: limitMs.nullable().optional(), stuckFailAfterMs: limitMs.nullable().optional() }).strict().nullable().optional(),
+    /** The whole provider profile equivalence policy: never merged per leaf, so a value replaces the object and null restores the file or the default. */
+    profileEquivalence: profileEquivalenceConfigSchema.nullable().optional(),
   })
   .strict();
 export type Overrides = z.infer<typeof overridesSchema>;
@@ -199,6 +203,8 @@ export interface Resolved {
   budgets: BudgetLeaves;
   /** The stuck limits in force. */
   health: HealthLeaves;
+  /** The provider profile equivalence policy in force, with its source, matrix revision and digests. */
+  profileEquivalence: ProfileEquivalenceLeaf;
   toolchain: ToolchainRecord | undefined;
   needsConfig: OverridableKey[];
   overrides: Overrides;
@@ -212,6 +218,25 @@ export interface BudgetLeaves {
 export interface HealthLeaves {
   stuckAfterMs: ConfigLeaf<number>;
   stuckFailAfterMs: ConfigLeaf<number>;
+}
+
+/**
+ * `runner.profileEquivalence` as resolved: one whole object from one layer (argument, else file, else default), never
+ * merged per field. `revision` is the matrix revision it names, `digest` the content digest of the defaults-filled
+ * policy (key order ignored), and `matrixDigest` the content digest of that bundled matrix revision.
+ */
+export interface ProfileEquivalenceLeaf extends ConfigLeaf<ProfileEquivalencePolicy> {
+  revision: string;
+  digest: string;
+  matrixDigest: string | undefined;
+}
+
+/** The policy leaf: argument over file over default, compared by digest when an in-memory config stands for the file. */
+function profileEquivalenceLeaf(argument: ProfileEquivalencePolicy | null | undefined, fileSets: boolean, base: ProfileEquivalencePolicy, noFile: boolean): ProfileEquivalenceLeaf {
+  const value = argument ?? base;
+  const digest = policyDigestOf(value);
+  const source: Source = argument !== undefined && argument !== null ? 'argument' : fileSets || (noFile && digest !== DEFAULT_PROFILE_EQUIVALENCE_DIGEST) ? 'file' : 'default';
+  return { value, source, revision: value.matrix, digest, matrixDigest: matrixDigestOf(value.matrix) };
 }
 
 const DEFAULTS = configSchema.parse({});
@@ -303,7 +328,8 @@ export function parseOverridePatch(patch: unknown, kind?: RunnerKind): PatchResu
   const issue = parsed.error.issues[0];
   const path = issue?.code === 'unrecognized_keys' ? [...issue.path, String(issue.keys[0] ?? '')] : (issue?.path ?? []);
   // A flat key bound to the kind keeps its own name in the refusal; the message names the kind.
-  const named = isBlock(path[0]) ? path.slice(0, 2) : path.slice(0, 1);
+  // The policy is one key, but its refusal names the field inside it, such as profileEquivalence.aliases.1.alias.
+  const named = path[0] === 'profileEquivalence' ? path : isBlock(path[0]) ? path.slice(0, 2) : path.slice(0, 1);
   const key = named.length === 2 && named[0] === ns && bound.has(String(named[1])) ? String(named[1]) : named.map(String).join('.');
   return { ok: false, key, error: issue?.message ?? 'invalid value' };
 }
@@ -471,6 +497,7 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
   const budgets: BudgetLeaves = {
     maxLaunchMs: leaf(overrides.budgets?.maxLaunchMs, fileHas(budgetsFile, 'maxLaunchMs'), base.budgets.maxLaunchMs, DEFAULTS.budgets.maxLaunchMs, noFile),
   };
+  const profileEquivalence = profileEquivalenceLeaf(overrides.profileEquivalence, fileHas(fileRunnerBlock(fileRaw), 'profileEquivalence'), base.runner.profileEquivalence, noFile);
   const isCodex = kind.value === 'codex';
   const isOpenCode = kind.value === 'opencode';
   const model = isCodex ? codex.model : isOpenCode ? opencode.model : claudeModel;
@@ -517,6 +544,7 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
           permission: opencode.permission.value,
           dataDir: opencode.dataDir.value,
         },
+        profileEquivalence: profileEquivalence.value,
       },
       health: { ...base.health, stuckAfterMs: health.stuckAfterMs.value, stuckFailAfterMs: health.stuckFailAfterMs.value },
       budgets: { ...base.budgets, maxLaunchMs: budgets.maxLaunchMs.value },
@@ -531,6 +559,7 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
     opencode,
     budgets,
     health,
+    profileEquivalence,
     toolchain: detected?.toolchain,
     needsConfig,
     overrides,
@@ -556,6 +585,7 @@ export interface ConfigReport {
     opencode: OpenCodeLeaves;
     budgets: BudgetLeaves;
     health: HealthLeaves;
+    profileEquivalence: ProfileEquivalenceLeaf;
   };
   toolchain: ToolchainRecord | undefined;
   overrides: Overrides;
@@ -601,6 +631,7 @@ export function configSummary(report: ConfigReport): Record<string, unknown> {
     effort: c.effort,
     budgets: c.budgets,
     health: c.health,
+    profileEquivalence: { mode: c.profileEquivalence.value.mode, revision: c.profileEquivalence.revision, source: c.profileEquivalence.source, digest: c.profileEquivalence.digest, matrixDigest: c.profileEquivalence.matrixDigest },
     toolchain: report.toolchain ? { kinds: report.toolchain.kinds, checkCommand: report.toolchain.checkCommand, checkFrom: report.toolchain.checkFrom, packageManager: report.toolchain.packageManager } : undefined,
     needsConfig: report.needsConfig,
     overrides: Object.keys(report.overrides),
@@ -637,7 +668,8 @@ const DOTTED_KEYS = BLOCKS.flatMap((b) => (BLOCK_LEAVES[b] ?? []).map((l) => `${
  * `allowedTools` as a JSON array or one rule per flag (appended), `claude.<leaf>`,
  * `codex.<leaf>` and `opencode.<leaf>` folded into their namespace, `codex.networkAccess` as exactly `true` or `false` (or
  * `claude=`/`codex=`/`opencode=` as a JSON object), `budgets.maxLaunchMs`, `health.stuckAfterMs` and
- * `health.stuckFailAfterMs` as decimal digits only (or `budgets=`/`health=` as a JSON object), the rest as strings. With a `runnerKind` flag or a `kind`, the flat
+ * `health.stuckFailAfterMs` as decimal digits only (or `budgets=`/`health=` as a JSON object), `profileEquivalence`
+ * as the complete policy in one JSON object, the rest as strings. With a `runnerKind` flag or a `kind`, the flat
  * `model` and `effort` bind to that kind and `effort` is checked against its set.
  * Throws a usage error on an unknown key or a bad value.
  */
@@ -666,6 +698,19 @@ export function parseSetFlags(flags: readonly string[], kind?: RunnerKind): Over
       const [ns, leafKey] = key.split('.') as [Namespace, string];
       if (!raw.trim()) throw new Error(`--set ${key} expects a non-empty value`);
       out[ns] = { ...(isObject(out[ns]) ? out[ns] : {}), [leafKey]: raw };
+      continue;
+    }
+    if (key === 'profileEquivalence') {
+      // One JSON object, the complete policy: it replaces the policy in force as a whole, so it is never merged with a second flag.
+      if (out[key] !== undefined) throw new Error('--set profileEquivalence is given twice; give the complete policy once');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = undefined;
+      }
+      if (!isObject(parsed)) throw new Error(`--set profileEquivalence expects the complete policy as a JSON object, not ${JSON.stringify(raw)}`);
+      out[key] = parsed;
       continue;
     }
     if (!(OVERRIDABLE_KEYS as readonly string[]).includes(key)) throw new Error(`--set: unknown key ${JSON.stringify(key)}; one of ${[...OVERRIDABLE_KEYS.filter((k) => !isBlock(k)), ...DOTTED_KEYS].join(', ')}`);
@@ -736,6 +781,7 @@ export function reportOf(resolved: Resolved, now: number): ConfigReport {
       opencode: resolved.opencode,
       budgets: resolved.budgets,
       health: resolved.health,
+      profileEquivalence: resolved.profileEquivalence,
     },
     toolchain: resolved.toolchain,
     overrides: resolved.overrides,

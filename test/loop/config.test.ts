@@ -219,3 +219,52 @@ describe('limit overrides', () => {
     expect(h.store.getLaunch(a.launchId)).toMatchObject({ status: 'ended', endReason: 'timeBudget' });
   });
 });
+
+// See openspec/changes/provider-profile-equivalence specs/model-selection "Profile equivalence configuration surfaces".
+describe('runner.profileEquivalence through setConfig', () => {
+  const policyA = { mode: 'off', allowedTargets: [{ runner: 'claude-code', provider: 'anthropic' }, { runner: 'codex', provider: 'openai' }] };
+  const policyB = { mode: 'off', allowLossyEffort: true, allowedTargets: [{ runner: 'codex', provider: 'openai' }] };
+
+  it('file A, override B, a restart, then clear: B from argument with its digest, kept across a new orchestrator, then A from the file', async () => {
+    const h = harness({ runner: { profileEquivalence: policyA as never } });
+    await h.orch.loadGraph();
+    const fileReport = h.orch.configReport().config.profileEquivalence;
+    expect(fileReport).toMatchObject({ source: 'file', revision: 'coding-v1', value: { mode: 'off', allowLossyEffort: false } });
+    const r = h.orch.setConfig({ profileEquivalence: policyB });
+    expect(r).toMatchObject({ ok: true, applied: ['profileEquivalence'] });
+    const b = h.orch.configReport().config.profileEquivalence;
+    expect(b).toMatchObject({ source: 'argument', revision: 'coding-v1', value: { allowLossyEffort: true, allowedTargets: [{ runner: 'codex', provider: 'openai' }] } });
+    expect(b.digest).not.toBe(fileReport.digest);
+    // The digest is recorded with the change: operator.config holds the policy, config.resolved its source and digest.
+    expect(h.store.listEvents({ kind: 'operator.config' })[0]?.payload).toMatchObject({ overrides: { profileEquivalence: { allowLossyEffort: true } } });
+    expect(h.store.listEvents({ kind: 'config.resolved' }).at(-1)?.payload).toMatchObject({ profileEquivalence: { mode: 'off', revision: 'coding-v1', source: 'argument', digest: b.digest } });
+    expect(h.orch.status().config.profileEquivalence).toMatchObject({ source: 'argument', digest: b.digest });
+    const again = new Orchestrator({ store: h.store, config: h.orch.config, graphSource: h.source, runner: h.runner, workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+    expect(again.configReport().config.profileEquivalence).toEqual(b);
+    expect(again.setConfig({ profileEquivalence: null })).toMatchObject({ ok: true, applied: ['profileEquivalence'] });
+    expect(again.configReport().config.profileEquivalence).toEqual(fileReport);
+    expect(again.configReport().overrides).toEqual({});
+  });
+
+  it('a refused policy applies nothing of the call and names the field', async () => {
+    const h = harness();
+    expect(h.orch.setConfig({ profileEquivalence: policyB })).toMatchObject({ ok: true });
+    const stored = h.store.getKv('config.overrides');
+    const events = h.store.listEvents().length;
+    const bad = h.orch.setConfig({ capacity: 3, profileEquivalence: { ...policyB, allowedTargets: [policyB.allowedTargets[0], policyB.allowedTargets[0]] } });
+    expect(bad).toMatchObject({ ok: false, status: 400, key: 'profileEquivalence.allowedTargets.1' });
+    expect((bad as { error: string }).error).toMatch(/duplicate allowed target/);
+    expect(h.store.getKv('config.overrides')).toBe(stored);
+    expect(h.store.listEvents().length).toBe(events);
+    expect(h.orch.configReport().config.capacity).toEqual({ value: 2, source: 'default' });
+  });
+
+  it('with no policy the run reports off from the default layer and its launches keep their runner, model and effort', async () => {
+    const h = harness();
+    expect(h.orch.configReport().config.profileEquivalence).toMatchObject({ source: 'default', value: { mode: 'off' } });
+    await h.orch.tick();
+    const live = h.store.listLaunches({ status: 'live' });
+    expect(live.length).toBe(2);
+    for (const l of live) expect(l).toMatchObject({ runner: 'claude-code', model: 'claude-opus-5-5', effort: 'medium' });
+  });
+});

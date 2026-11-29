@@ -79,6 +79,14 @@ const configureLimitArgs = {
     .describe(`${LIMIT_ARG_TEXT.health} A null leaf clears that override and a null health clears both, so the value falls back to the file or the default.`),
 };
 
+/**
+ * The provider profile equivalence policy: one object, checked whole by the daemon's validator (so a refusal names the
+ * field path inside it). See openspec/changes/provider-profile-equivalence design §4.
+ */
+const PROFILE_EQUIVALENCE_ARG_TEXT =
+  'runner.profileEquivalence, the complete provider profile equivalence policy: { mode: off (the default) or pull-equivalent, matrix (a bundled revision, coding-v1), allowLossyEffort (default false), allowedTargets, endpointPolicies, aliases, targets, rules }. It replaces the policy in force as a whole, never field by field; an invalid, ambiguous, or missing-reference policy is refused naming its field, and nothing of the call is applied. config.profileEquivalence reports the policy in force with its source, revision (the matrix), digest, and matrixDigest. Leave it unset unless the user asks for it.';
+const profileEquivalenceArg = z.record(z.unknown());
+
 /** The runner arguments `start` and `configure` share. See specs/operator-mcp "Start tool" and "Configure tool". */
 const RUNNER_ARG_TEXT = {
   runnerKind: 'The runner kind for launches prepared from now on: claude-code (the default), codex, or opencode. A task payload runner or a runner:<kind> label overrides it per task.',
@@ -355,6 +363,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         dataDir: z.enum(OPENCODE_DATA_DIRS).optional().describe(RUNNER_ARG_TEXT.dataDir),
         commit: z.enum(COMMIT_POLICIES).optional().describe(RUNNER_ARG_TEXT.commit),
         ...startLimitArgs,
+        profileEquivalence: profileEquivalenceArg.optional().describe(PROFILE_EQUIVALENCE_ARG_TEXT),
       },
     },
     async (a, c) =>
@@ -395,6 +404,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         dataDir: z.enum(OPENCODE_DATA_DIRS).nullable().optional().describe(RUNNER_ARG_TEXT.dataDir),
         commit: z.enum(COMMIT_POLICIES).nullable().optional().describe(RUNNER_ARG_TEXT.commit),
         ...configureLimitArgs,
+        profileEquivalence: profileEquivalenceArg.nullable().optional().describe(`${PROFILE_EQUIVALENCE_ARG_TEXT} null clears the override, so the policy falls back to orchestrator.yaml runner.profileEquivalence or the default (off).`),
         endLive: z
           .boolean()
           .optional()

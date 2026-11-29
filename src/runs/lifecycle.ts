@@ -210,7 +210,9 @@ export async function startDaemon(opts: StartOptions = {}): Promise<StartResult>
   const checked = overridesSchema.safeParse(opts.overrides ?? {});
   if (!checked.success) {
     const issue = checked.error.issues[0];
-    throw new Error(`invalid configuration argument ${String(issue?.path[0] ?? '')}: ${issue?.message ?? 'invalid value'}`);
+    // The policy's refusal names the field inside it (profileEquivalence.aliases.1.alias); other keys name the key.
+    const named = issue?.path[0] === 'profileEquivalence' ? issue.path.join('.') : String(issue?.path[0] ?? '');
+    throw new Error(`invalid configuration argument ${named}: ${issue?.message ?? 'invalid value'}`);
   }
   const overrides = checked.data;
   const state = await daemonState(paths.runDir, env);

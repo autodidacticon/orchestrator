@@ -9,7 +9,7 @@
 
 ## 2. Configuration, import, and operator preview
 
-- [ ] 2.1 Add runner.profileEquivalence to file configuration, durable overrides, HTTP, MCP start/configure, and CLI JSON settings; verify atomic replacement, null clearing, source/digest reporting, and restart persistence without changing default-off behavior.
+- [x] 2.1 Add runner.profileEquivalence to file configuration, durable overrides, HTTP, MCP start/configure, and CLI JSON settings; verify atomic replacement, null clearing, source/digest reporting, and restart persistence without changing default-off behavior.
 - [ ] 2.2 Add profilePolicy:exact validation and profile-policy:exact import handling; verify valid labels preserve all source selectors, invalid policy labels fail without replacing the graph, and an exact task cannot be translated. Document the escape hatch in import skills.
 - [ ] 2.3 Implement authenticated claims preview and worker-specific eligibility/verdicts with the same resolver used by claims; verify it allocates no secrets, launches, leases, attempts, or reservations and does not alter legacy workByKind counts. Document response examples and overlapping per-worker counts.
 - [ ] 2.4 Add bounded, non-executing spawn-runner availability diagnostics and alternative profiles; verify a missing executable holds without attempts, an unknown custom command/login is not falsely missing, refresh works, and no alternative is applied automatically. Document spawn and mixed behavior.

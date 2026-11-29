@@ -87,7 +87,9 @@ codex.model, codex.effort, codex.sandbox, codex.commit, codex.command,
 codex.networkAccess (exactly true or false; applies to launches spawned or
 claimed after the change), and the limits budgets.maxLaunchMs, health.stuckAfterMs and health.stuckFailAfterMs
 (milliseconds as decimal digits; 0 disables the limit; with both stuck limits
-above 0, health.stuckFailAfterMs must be above health.stuckAfterMs). An
+above 0, health.stuckFailAfterMs must be above health.stuckAfterMs), and
+profileEquivalence (the complete provider profile equivalence policy as one JSON
+object; it replaces runner.profileEquivalence whole and is off by default). An
 unknown key or a bad value is a usage error (exit 2). While checkCommand is
 unresolved, submitted work is held until it is set (orchestrator-ctl config).
 

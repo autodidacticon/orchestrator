@@ -93,7 +93,9 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
                                                runnerKind=claude-code|codex|opencode, model=..., effort=..., claude.{model,effort,commit}=...,
                                                codex.{model,effort,sandbox,commit,command,networkAccess}=... (codex.networkAccess is true or false),
                                                opencode.{model,effort,commit,command,permission,dataDir}=...,
-                                               budgets.maxLaunchMs=..., health.stuckAfterMs=..., health.stuckFailAfterMs=...
+                                               budgets.maxLaunchMs=..., health.stuckAfterMs=..., health.stuckFailAfterMs=...,
+                                               profileEquivalence='{...}' (the complete policy as one JSON object; it replaces
+                                               runner.profileEquivalence whole; --clear profileEquivalence restores the file or off)
   orchestrator-ctl stop [--reap] [--repo <path>]
   orchestrator-ctl runs                         list runs under ORCH_HOME
   orchestrator-ctl status
@@ -315,6 +317,9 @@ export async function runCli(argv: string[]): Promise<CliResult> {
   if (cmd === 'config') {
     setPatch = values.set?.length ? parseSetFlags(values.set) : {};
     refuseNamedTwice(configNamings(values, dataDirLeaf));
+    // The policy is one key: it is replaced or cleared whole, never one field.
+    const partial = (values.clear ?? []).find((k) => k.startsWith('profileEquivalence.'));
+    if (partial) throw new Error(`--clear ${partial}: profileEquivalence is cleared whole (--clear profileEquivalence) or replaced whole (--set profileEquivalence='{...}')`);
   }
   const base = await resolveUrl({ url: values.url, dataDir: dataDirLeaf === undefined ? values['data-dir'] : undefined, repo: values.repo });
   switch (cmd) {

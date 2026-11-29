@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { renewEveryMsOf } from './brief/compose.js';
 import { DEFAULT_CLAUDE_COMMAND } from './runner/command.js';
+import { profileEquivalenceConfigSchema } from './runner/equivalence-config.js';
 import { anyModelSchema, CODEX_SANDBOXES, type CommitPolicy, COMMIT_POLICIES, defaultCodexCommit, DEFAULT_EFFORT, DEFAULT_MODEL_BY_KIND, effortSchemaFor, modelSchemaFor, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS } from './runner/selection.js';
 import { isSafeRule } from './toolchain/tools.js';
 import { ENV_PATTERN } from './runs/childEnv.js';
@@ -169,6 +170,14 @@ export const configSchema = z.object({
           snapshots: z.boolean().default(false),
         })
         .default({}),
+      /**
+       * The provider profile equivalence policy: mode `off` (the default) or `pull-equivalent`, a bundled matrix
+       * revision, allowed targets, endpoint policies, aliases, selected cells and exact rules. A durable override
+       * (`profileEquivalence` on the configuration route, MCP start/configure, and `--set`) replaces the whole object;
+       * null restores this layer. Reported with its source, revision and content digest. Nothing reads it to translate
+       * a launch yet. See openspec/changes/provider-profile-equivalence design §4.
+       */
+      profileEquivalence: profileEquivalenceConfigSchema.default({}),
     })
     .default({}),
   /** Who checks verify jobs. Read from the file at start only, never an override. See specs/verifier-pool "Verifier mode". */

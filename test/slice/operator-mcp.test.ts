@@ -82,7 +82,12 @@ describe('operator MCP server', () => {
     // The wait description quotes the cap in force, which a Codex registration sizes tool_timeout_sec against. See specs/operator-mcp "Wait tool".
     expect(tools.tools.find((t) => t.name === 'wait')?.description).toContain(`cap ${WAIT_CAP_MS}`);
     const configure = tools.tools.find((t) => t.name === 'configure');
-    expect(Object.keys((configure?.inputSchema as { properties: Record<string, unknown> }).properties).sort()).toEqual(['allowedTools', 'budgets', 'capacity', 'checkCommand', 'claude', 'codex', 'commit', 'dataDir', 'effort', 'endLive', 'health', 'model', 'networkAccess', 'opencode', 'permission', 'repo', 'runnerCommand', 'runnerKind', 'sandbox']);
+    expect(Object.keys((configure?.inputSchema as { properties: Record<string, unknown> }).properties).sort()).toEqual(['allowedTools', 'budgets', 'capacity', 'checkCommand', 'claude', 'codex', 'commit', 'dataDir', 'effort', 'endLive', 'health', 'model', 'networkAccess', 'opencode', 'permission', 'profileEquivalence', 'repo', 'runnerCommand', 'runnerKind', 'sandbox']);
+    // The provider profile equivalence policy on both tools. See openspec/changes/provider-profile-equivalence "Profile equivalence configuration surfaces".
+    for (const t of [configure, tools.tools.find((x) => x.name === 'start')]) {
+      const pe = (t?.inputSchema as { properties: Record<string, { description?: string }> }).properties['profileEquivalence'];
+      for (const word of ['runner.profileEquivalence', 'off (the default)', 'pull-equivalent', 'replaces the policy in force as a whole', 'digest']) expect(pe?.description, `${t?.name}: ${word}`).toContain(word);
+    }
     // See specs/worker-runners "Codex network access override".
     const netStart = tools.tools.find((t) => t.name === 'start');
     for (const tool of [configure, netStart]) {
@@ -155,6 +160,18 @@ describe('operator MCP server', () => {
     expect((await client.callTool({ name: 'configure', arguments: { budgets: { maxLaunchMs: -1 } } })).isError).toBe(true);
     expect(await tool('start', { budgets: { maxLaunchMs: 10_800_000 } })).toMatchObject({ started: false, applied: ['budgets'], config: { budgets: { maxLaunchMs: { value: 10_800_000, source: 'argument' } } } });
     expect(await tool('configure', { health: null, budgets: { maxLaunchMs: null } })).toMatchObject({ status: 200, ok: true, config: { health: { stuckFailAfterMs: { value: 2_700_000, source: 'default' } }, budgets: { maxLaunchMs: { value: 7_200_000, source: 'default' } } } });
+    // runner.profileEquivalence: off by default; start (on a running daemon, through the route) and configure replace it whole; null restores the default; a bad field is refused by path.
+    expect(started['config']).toMatchObject({ profileEquivalence: { value: { mode: 'off', matrix: 'coding-v1' }, source: 'default', revision: 'coding-v1' } });
+    const policyB = { allowLossyEffort: true, allowedTargets: [{ runner: 'codex', provider: 'openai' }] };
+    const peStart = await tool('start', { profileEquivalence: policyB });
+    expect(peStart).toMatchObject({ started: false, applied: ['profileEquivalence'], config: { profileEquivalence: { value: { mode: 'off', allowLossyEffort: true, allowedTargets: [{ runner: 'codex', provider: 'openai' }] }, source: 'argument', revision: 'coding-v1' } } });
+    const digestB = (peStart['config'] as { profileEquivalence: { digest: string } }).profileEquivalence.digest;
+    expect(digestB).toMatch(/^sha256:/);
+    const badPolicy = await client.callTool({ name: 'configure', arguments: { capacity: 3, profileEquivalence: { matrix: 'coding-v9' } } });
+    expect(badPolicy.isError).toBe(true);
+    expect(parse(badPolicy)).toMatchObject({ status: 400, key: 'profileEquivalence.matrix' });
+    expect((await tool('status'))['config']).toMatchObject({ capacity: { value: 2, source: 'file' }, profileEquivalence: { source: 'argument', digest: digestB } });
+    expect(await tool('configure', { profileEquivalence: null })).toMatchObject({ status: 200, ok: true, config: { profileEquivalence: { value: { mode: 'off', allowLossyEffort: false, allowedTargets: [] }, source: 'default' } } });
 
     const imported = await importAdopted('import_graph', {
       content: ['nodes:',
