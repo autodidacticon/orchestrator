@@ -36,6 +36,8 @@ export async function runTick(o: Orchestrator): Promise<void> {
   await reconcile(o);
   // Outcomes of prepare commands are applied here, never by their callbacks. See specs/pull-runner "Prepare command".
   await settlePrepareJobs(o);
+  // Negotiated bindings are staged and completed here, never by the claim request (provider-profile-equivalence 3.3).
+  await o.settleNegotiatedBindings();
   crashPoint('tick.afterPhase1');
 
   await drainVerification(o);

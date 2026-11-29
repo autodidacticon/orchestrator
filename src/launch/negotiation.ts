@@ -13,6 +13,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { secretHash } from '../agent/auth.js';
 import { CLAIM_KEY_MAX, CLAIM_KEY_MIN } from '../verify/claims.js';
 import {
+  canonicalJson,
+  contentDigest,
   EXECUTION_PROFILE_PROTOCOL,
   parseExecutionProfile,
   type EffectiveProfile,
@@ -238,6 +240,27 @@ export interface PendingBinding {
   reservedAt: number;
   /** After this the reservation no longer excludes others (3.4 rolls it back). */
   expiresAt: number;
+  /**
+   * Task 3.3: the target artifacts staged for this reservation, recorded durably before they are promoted into place.
+   * Digests only, never content: this record is served (`publicBinding`) and logged. Absent until staging succeeded.
+   */
+  artifacts?: BindingArtifacts;
+}
+
+/**
+ * The record of a binding's rebuilt target artifacts (task 3.3). `digest` covers the target brief (JSON without its
+ * token, and Markdown) and the target settings the claim response carries; `files` names the local files staged and
+ * removed. Nothing here is a secret.
+ */
+export interface BindingArtifacts {
+  /** The artifact revision: the binding id, so a repeat of the same reservation names the same revision. */
+  revision: string;
+  digest: string;
+  stagedAt: number;
+  access: 'local' | 'remote';
+  /** Local only: the staged files, relative to the worktree's `.orchestrator/`, and the stale runner files removed. */
+  staged?: string[];
+  removed?: string[];
 }
 
 /** What a reservation records besides the resolver's answer. */
@@ -417,4 +440,186 @@ export function ownershipRefusal(
     });
   }
   return undefined;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Target artifacts (task 3.3)
+
+/**
+ * The runner-specific files a launch's `.orchestrator/` directory can hold besides the brief: the Claude Code MCP
+ * config, the Codex shim environment and the OpenCode per-launch config. Each carries a runner's settings and the
+ * launch token, so a negotiated binding removes every one that is not its target's before handover; the target's own
+ * file is written by the worker loop from the claim response.
+ */
+export const RUNNER_ARTIFACT_FILES: Readonly<Record<RunnerKind, readonly string[]>> = {
+  'claude-code': ['mcp.json'],
+  codex: ['shim.env'],
+  opencode: ['opencode.json'],
+};
+
+/** The staged name of a brief file for one artifact revision: renamed into place only at completion. */
+export const stagedName = (file: 'brief.json' | 'brief.md', revision: string): string => `${file}.${revision}.staged`;
+
+/** The launch fields a binding fixes: the target's runner, model, controlled effort (absent for an omission) and commit policy. */
+export function boundFields(target: BindingTarget): { runner: RunnerKind; model: string; effort: Effort | undefined; commitPolicy: CommitPolicy } {
+  return { runner: target.runner, model: target.model, effort: target.effort ?? undefined, commitPolicy: target.commitPolicy };
+}
+
+/** A launch as its binding executes it: the source row with the target's runner, model, effort and commit policy. */
+export function boundView<L extends { runner?: RunnerKind; model?: string; effort?: Effort; commitPolicy?: CommitPolicy }>(launch: L, target: BindingTarget): L {
+  const f = boundFields(target);
+  const out: L = { ...launch, runner: f.runner, model: f.model, commitPolicy: f.commitPolicy };
+  if (f.effort === undefined) delete out.effort;
+  else out.effort = f.effort;
+  return out;
+}
+
+/**
+ * What a rebuilt brief states about its binding: the source and effective profiles, the rule, the policy and the
+ * warning, never a hash or a credential. The brief JSON carries it as `binding`, and its Markdown as an
+ * "Execution profile" section, so the worker reads the same warning as the claim response.
+ */
+export interface BriefBinding {
+  bindingId: string;
+  outcome: 'exact' | 'translated';
+  source?: SourceProfile;
+  effective: BindingTarget;
+  ruleId?: string;
+  effortRuleId?: string;
+  matrix: string;
+  matrixDigest: string;
+  policyDigest: string;
+  warning?: { id: string; message: string };
+}
+
+export function briefBindingOf(b: PendingBinding | BoundBinding): BriefBinding {
+  return {
+    bindingId: b.bindingId,
+    outcome: b.outcome,
+    ...(b.source ? { source: b.source } : {}),
+    effective: b.target,
+    ...(b.ruleId ? { ruleId: b.ruleId } : {}),
+    ...(b.effortRuleId ? { effortRuleId: b.effortRuleId } : {}),
+    matrix: b.matrix,
+    matrixDigest: b.matrixDigest,
+    policyDigest: b.policyDigest,
+    ...(b.warning ? { warning: { id: b.warning.id, message: b.warning.message } } : {}),
+  };
+}
+
+/** The digest of a rebuilt artifact set: the brief JSON without its token, the Markdown, and the target settings. */
+export function artifactDigest(set: { briefJson: Record<string, unknown>; briefMarkdown: string; settings: unknown }): string {
+  const { token: _token, ...brief } = set.briefJson;
+  return contentDigest({ brief, markdown: set.briefMarkdown, settings: set.settings ?? null });
+}
+
+/** Model-provider and operator credential names: never in a negotiated launch's environment (the worker brings its own). */
+export const SOURCE_CREDENTIAL_ENV: readonly string[] = ['ANTHROPIC_*', 'CLAUDE_CODE_*', 'OPENAI_*', 'OPENROUTER_*', 'CODEX_*', 'OPENCODE_*', 'GEMINI_*', 'GOOGLE_API_KEY', 'AWS_*', 'AZURE_*', '*_API_KEY', '*_SECRET', 'ORCH_WORKER_TOKEN', 'ORCH_OPERATOR_TOKEN'];
+
+const escapeRe = (s: string): string => s.replace(/[.+?^$|()[\]\\{}]/g, (c) => `\\${c}`);
+const envNameMatches = (name: string, patterns: readonly string[]): boolean =>
+  patterns.some((p) => (p.includes('*') ? new RegExp(`^${p.split('*').map(escapeRe).join('.*')}$`).test(name) : p === name));
+
+/**
+ * The runner-specific bullets the brief composer writes, by kind, as line starts: a translated brief keeps only its
+ * target's. Matched only at the start of a line in the generated sections (`generatedText`), so a task description,
+ * a dependency summary or carried context that mentions another runner never blocks a binding.
+ */
+const KIND_MARKERS: Readonly<Record<RunnerKind, readonly string[]>> = {
+  'claude-code': ['- If the orchestrator spawned you, these Bash rules are in force'],
+  codex: ['- You run under the Codex sandbox', '- Your commands have no network access in this sandbox', "- Call these operations through the `orchestrator` MCP server's tools (`heartbeat`"],
+  opencode: ['- You run with OpenCode permission rules in force', "- Call these operations through the `orchestrator` MCP server's tools, which you see as `orchestrator_heartbeat`"],
+};
+
+/** The brief sections the composer writes itself; the others carry task, dependency or carried text. */
+const GENERATED_SECTIONS = ['Execution profile', 'Definition of done', 'Workspace', 'Reporting'];
+
+/** The lines of a brief's generated sections only. */
+function generatedLines(markdown: string): string[] {
+  const out: string[] = [];
+  let keep = false;
+  for (const line of markdown.split('\n')) {
+    if (line.startsWith('## ')) keep = GENERATED_SECTIONS.includes(line.slice(3).trim());
+    else if (line.startsWith('# ')) keep = false;
+    else if (keep) out.push(line);
+  }
+  return out;
+}
+
+/**
+ * The artifact set a negotiated claim is about to hand over, as the completion gate checks it (task 3.3): the rebuilt
+ * brief JSON and Markdown, the claim response's runner fields and blocks, and the agent environment it carries.
+ */
+export interface HandoverArtifacts {
+  briefJson: Record<string, unknown>;
+  briefMarkdown: string;
+  response: Record<string, unknown>;
+  env: Record<string, string>;
+  /** Local only: the file names left in `.orchestrator/`. */
+  files?: readonly string[];
+}
+
+/**
+ * Every way a handover set contradicts its binding: a field naming another runner, model, effort or commit policy, a
+ * runner block or sentence of another kind (a stale provider block), a source-provider credential in the environment,
+ * a stale runner file, or a claim-key or credential hash anywhere. Empty when the set is consistent. The completion
+ * step refuses to make a launch live while this is not empty.
+ */
+export function staleArtifactProblems(set: HandoverArtifacts, b: PendingBinding | BoundBinding): string[] {
+  const out: string[] = [];
+  const t = b.target;
+  const f = boundFields(t);
+  const kinds = Object.keys(RUNNER_ARTIFACT_FILES) as RunnerKind[];
+  const runner = set.briefJson['runner'] as Record<string, unknown> | undefined;
+  if (runner?.['kind'] !== t.runner) out.push(`brief.json runner.kind is ${String(runner?.['kind'])}, not ${t.runner}`);
+  if (runner?.['commitPolicy'] !== t.commitPolicy) out.push(`brief.json runner.commitPolicy is ${String(runner?.['commitPolicy'])}, not ${t.commitPolicy}`);
+  if (t.runner !== 'codex' && runner && ('sandbox' in runner || 'networkAccess' in runner)) out.push('brief.json runner carries a Codex sandbox block');
+  if (t.runner !== 'opencode' && runner && 'permission' in runner) out.push('brief.json runner carries an OpenCode permission block');
+  if (t.runner !== 'claude-code' && set.briefJson['allowedTools'] !== undefined) out.push('brief.json carries Claude Code allowedTools');
+  const bb = set.briefJson['binding'] as Record<string, unknown> | undefined;
+  if (bb?.['bindingId'] !== b.bindingId) out.push('brief.json binding does not name this binding');
+  else if (canonicalJson(bb['effective']) !== canonicalJson(t)) out.push('brief.json binding.effective is not the bound target');
+  const lines = generatedLines(set.briefMarkdown);
+  for (const k of kinds) {
+    if (k === t.runner) continue;
+    for (const m of KIND_MARKERS[k]) if (lines.some((l) => l.startsWith(m))) out.push(`brief.md carries the ${k} sentence "${m}"`);
+  }
+  const daemonText = lines.some((l) => l.startsWith('- Leave your changes in this worktree on branch'));
+  const agentText = lines.some((l) => l.startsWith('- Commit all work on branch'));
+  if (t.commitPolicy === 'daemon' && (!daemonText || agentText)) out.push('brief.md lacks the daemon commit sentences or carries the agent ones');
+  if (t.commitPolicy === 'agent' && daemonText) out.push('brief.md carries the daemon commit sentences under the agent policy');
+  if (!lines.some((l) => l.startsWith(`- Run this task with runner \`${t.runner}\`, model \`${t.model}\``))) out.push(`brief.md does not name the bound runner ${t.runner} and model ${t.model}`);
+  const r = set.response;
+  if (r['runner'] !== f.runner) out.push(`response runner is ${String(r['runner'])}, not ${f.runner}`);
+  if (r['model'] !== f.model) out.push(`response model is ${String(r['model'])}, not ${f.model}`);
+  if (r['effort'] !== f.effort) out.push(`response effort is ${String(r['effort'])}, not ${String(f.effort)}`);
+  if (r['commitPolicy'] !== f.commitPolicy) out.push(`response commitPolicy is ${String(r['commitPolicy'])}, not ${f.commitPolicy}`);
+  for (const k of ['codex', 'opencode'] as const) {
+    if (k === t.runner && r[k] === undefined) out.push(`response lacks the ${k} block`);
+    if (k !== t.runner && r[k] !== undefined) out.push(`response carries a stale ${k} block`);
+  }
+  if ((t.commitPolicy === 'daemon') !== (set.env['ORCH_COMMIT_POLICY'] === 'daemon')) out.push(`environment ORCH_COMMIT_POLICY does not match ${t.commitPolicy}`);
+  // An empty value is the isolation environment's deletion marker (the runner removes it), not a credential.
+  for (const [k, v] of Object.entries(set.env)) if (v !== '' && envNameMatches(k, SOURCE_CREDENTIAL_ENV)) out.push(`environment carries the credential ${k}`);
+  for (const k of kinds) {
+    if (k === t.runner) continue;
+    for (const file of RUNNER_ARTIFACT_FILES[k]) if (set.files?.includes(file)) out.push(`.orchestrator/${file} of ${k} remains`);
+  }
+  const all = JSON.stringify([set.briefJson, set.briefMarkdown, set.response, set.env]);
+  for (const h of [b.keyHash, b.credentialHash]) if (h && all.includes(h)) out.push('a claim-key or credential hash is in the handover');
+  return out;
+}
+
+/**
+ * Every executable secret a pending (202) negotiated answer must not carry: the launch token, a brief, an
+ * environment, a runner block, a worktree path to read a token from, or a hash. Empty when the answer is safe.
+ */
+export function pendingResponseProblems(body: Record<string, unknown>, secrets: { token: string; keyHash?: string; credentialHash?: string }): string[] {
+  const out: string[] = [];
+  for (const k of ['token', 'brief', 'briefMarkdown', 'briefPath', 'worktree', 'env', 'codex', 'opencode', 'lease']) if (body[k] !== undefined) out.push(`pending answer carries ${k}`);
+  const text = JSON.stringify(body);
+  if (secrets.token && text.includes(secrets.token)) out.push('pending answer carries the launch token');
+  for (const h of [secrets.keyHash, secrets.credentialHash]) if (h && text.includes(h)) out.push('pending answer carries a hash');
+  if (text.includes('"ORCH_TOKEN"')) out.push('pending answer carries ORCH_TOKEN');
+  return out;
 }

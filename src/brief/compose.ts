@@ -6,11 +6,18 @@ import type { BriefInput, BriefLimits, BriefRunner } from '../workspace/workspac
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { checkCommandPatterns } from '../runner/opencode.js';
+import type { BriefBinding } from '../launch/negotiation.js';
 
 export interface ComposeOptions {
   fallbackPath: string;
   /** Whether the repository has an `openspec/` root; absent: whether `<worktree>/openspec` exists. See specs/agent-protocol "Standalone brief". */
   openspec?: boolean;
+  /**
+   * A negotiated binding the brief is rebuilt for (provider-profile-equivalence task 3.3): the JSON carries it as
+   * `binding` and the Markdown states the effective profile and any translation warning. The input's launch already
+   * carries the target's runner, model, effort and commit policy. Absent: no binding text, as before.
+   */
+  binding?: BriefBinding;
 }
 
 /** The definition-of-done item of a brief for a repository with an `openspec/` root. */
@@ -45,6 +52,8 @@ export interface BriefJson {
   acceptanceCriteria: string[];
   dependencies: Array<{ taskId: string; summary?: string; report?: Record<string, unknown>; cancelled?: { reason: string }; external?: { done: boolean; title?: string } }>;
   context?: Record<string, unknown>;
+  /** A negotiated launch's binding: source and effective profiles, rule, policy and warning. Absent for an exact launch. */
+  binding?: BriefBinding;
 }
 
 /** The longest a worker may go between calls: a third of the lease TTL. */
@@ -110,6 +119,26 @@ export function codexNetworkRule(runner: BriefRunner | undefined, checkCommand: 
   return [];
 }
 
+/** The "Execution profile" section of a brief rebuilt for a negotiated binding. See provider-profile-equivalence task 3.3. */
+export function bindingLines(b: BriefBinding): string[] {
+  const t = b.effective;
+  const code = (s: string): string => `\`${s}\``;
+  const policy = t.endpointPolicy ? ` under endpoint policy ${code(t.endpointPolicy)}${t.endpointPolicyDigest ? ` (${code(t.endpointPolicyDigest)})` : ''}` : '';
+  const route = t.servingProvider ? ` via ${code(t.servingProvider)}${policy}` : '';
+  const effort =
+    t.effort === null
+      ? `none: the target has no adjustable effort (requested ${b.source?.effort ?? 'none'}); pass no variant or reasoning-effort option`
+      : `${code(t.effort)}${t.effortAction === 'remap' && b.source ? ` (requested ${b.source.effort})` : ''}`;
+  const lines = ['## Execution profile', ''];
+  lines.push(`- Run this task with runner ${code(t.runner)}, model ${code(t.model)}${route}, effort ${effort}, commit policy ${code(t.commitPolicy)}.`);
+  if (b.outcome === 'translated' && b.source) {
+    lines.push(`- The task requested runner ${code(b.source.runner)}, model ${code(b.source.model)}, effort ${code(b.source.effort)}; matrix ${code(b.matrix)} rule ${code(b.ruleId ?? '')} translated it for this worker.`);
+  }
+  if (b.warning) lines.push(`- Warning ${code(b.warning.id)}: ${b.warning.message}`);
+  lines.push(`- This launch is bound to that profile (binding ${code(b.bindingId)}). Run it with your own credentials for that runner; none are supplied here.`, '');
+  return lines;
+}
+
 export function acceptanceCriteriaOf(payload: Record<string, unknown>): string[] {
   const raw = payload['acceptanceCriteria'];
   if (Array.isArray(raw)) return raw.map(String);
@@ -150,6 +179,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
       external: d.external,
     })),
     context: input.carry,
+    ...(opts.binding ? { binding: opts.binding } : {}),
   };
 
   const title = String(node.payload['title'] ?? node.id);
@@ -163,6 +193,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
   const lines: string[] = [];
   lines.push(`# Task ${node.id}: ${title}`, '');
   if (description) lines.push(description, '');
+  if (opts.binding) lines.push(...bindingLines(opts.binding));
   lines.push('## Acceptance criteria', '');
   if (criteria.length) criteria.forEach((c, i) => lines.push(`${i + 1}. ${c}`));
   else lines.push('- (none declared)');

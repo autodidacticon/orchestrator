@@ -6,7 +6,8 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { secretEquals } from '../agent/auth.js';
 import { alwaysValid, type BriefValidator, noRemediation, type Remediator } from '../brief/validate.js';
-import { renewEveryMsOf } from '../brief/compose.js';
+import { composeBrief, renewEveryMsOf } from '../brief/compose.js';
+import { remoteBrief } from '../launch/launch.js';
 import { scrubCarry } from '../brief/lost.js';
 import { checkSubmission, optionalFullSha, remoteSealedSha } from '../agent/seal.js';
 import { crashPoint } from '../crash.js';
@@ -33,7 +34,8 @@ import {
 } from '../state/status.js';
 import { git } from '../workspace/git.js';
 import { accessOf, type Attachment, commitPolicyOf, type Launch, type RunnerMode, runIdOf, runnerOf, setRunId, type Store, type TrackerRecord, trackerOf, type VerifierJob } from '../state/store.js';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { CascadeStep } from '../graph/query.js';
 import type { ReloadClassification } from '../graph/diff.js';
@@ -59,7 +61,13 @@ import { exactSelection, resolveProfile, type SourceDefault } from '../runner/re
 import type { ExecutionProfile, ResolutionResult } from '../runner/equivalence.js';
 import {
   activeBinding,
+  artifactDigest,
+  type BindingArtifacts,
   bindingOf,
+  boundFields,
+  boundView,
+  briefBindingOf,
+  completeBinding,
   checkNegotiation,
   checkRunnerFilter,
   credentialHashOf,
@@ -73,6 +81,9 @@ import {
   pendingBindingFor,
   publicBinding,
   refusal,
+  RUNNER_ARTIFACT_FILES,
+  staleArtifactProblems,
+  stagedName,
 } from '../launch/negotiation.js';
 import { codexNetworkAccess, type CommitPolicy, type Effort, isRunnerKind, type OpenCodePermission, RUNNER_KINDS, type RunnerKind, type Selection, zeroByKind } from '../runner/selection.js';
 import { isolationEnv } from '../runs/childEnv.js';
@@ -2290,6 +2301,8 @@ export class Orchestrator implements OrchestratorCore {
       return { launch: { ...cur, pendingBinding: binding } };
     });
     if ('refused' in reserved) return reserved.refused;
+    // The tick stages and completes the binding (settleNegotiatedBindings); until then every answer is this receipt.
+    this.wake();
     return { status: 202, body: this.pendingClaimResponse(reserved.launch, binding, false) };
   }
 
@@ -2577,14 +2590,274 @@ export class Orchestrator implements OrchestratorCore {
       ...(lease ? { leaseTtlMs: lease.ttlMs, leaseExpiresAt: lease.expiresAt, lease } : {}),
       // The daemon's stuck-fail threshold in force (an override applied), which a work loop takes as its silence limit (0: off). See specs/pull-runner "Silence limit in the claim" and "Claim states the limit in force".
       health: { stuckFailAfterMs: this.effective().config.health.stuckFailAfterMs },
-      // A codex worker loop composes the same `codex exec` as a spawned launch: the effective runner.codex keys, the long-poll ceiling, and the agent environment. See specs/pull-runner "Claim".
-      ...(runnerOf(launch) === 'codex' ? { codex: { settings: this.effective().config.runner.codex, maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch) } } : {}),
-      // An opencode loop likewise composes the same `opencode run` and per-launch config; `allowedTools` are the rules the derived permission ruleset comes from.
-      ...(runnerOf(launch) === 'opencode'
-        ? { opencode: { settings: this.effective().config.runner.opencode, allowedTools: this.openCodeAllowedTools(), maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch) } }
-        : {}),
+      ...this.runnerBlocks(launch),
       ...(pending ? { pending } : {}),
     };
+  }
+
+  /**
+   * The runner-specific blocks of a claim response, from the launch row alone: a negotiated launch's row carries its
+   * bound target (task 3.3), so the blocks are always the target runner's and never the source's.
+   */
+  private runnerBlocks(launch: Launch): Record<string, unknown> {
+    // A negotiated launch's blocks also name the bound route: the full model id, the effort action, the endpoint policy
+    // and its digest, and the credential reference (the worker's own configuration for that route; no secret).
+    const b = launch.binding;
+    const profile = b
+      ? {
+          profile: {
+            model: b.target.model,
+            effort: b.target.effort,
+            effortAction: b.target.effortAction,
+            effortControl: b.target.effortControl,
+            ...(b.target.servingProvider !== undefined ? { servingProvider: b.target.servingProvider } : {}),
+            ...(b.target.endpointPolicy !== undefined ? { endpointPolicy: b.target.endpointPolicy } : {}),
+            ...(b.target.endpointPolicyDigest !== undefined ? { endpointPolicyDigest: b.target.endpointPolicyDigest } : {}),
+            ...(b.target.adapterDigest !== undefined ? { adapterDigest: b.target.adapterDigest } : {}),
+            credentialRef: { runner: b.target.runner, provider: b.target.servingProvider ?? b.target.author, source: 'worker' },
+          },
+        }
+      : {};
+    return {
+      // A codex worker loop composes the same `codex exec` as a spawned launch: the effective runner.codex keys, the long-poll ceiling, and the agent environment. See specs/pull-runner "Claim".
+      ...(runnerOf(launch) === 'codex' ? { codex: { settings: this.effective().config.runner.codex, maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } } : {}),
+      // An opencode loop likewise composes the same `opencode run` and per-launch config; `allowedTools` are the rules the derived permission ruleset comes from.
+      ...(runnerOf(launch) === 'opencode'
+        ? { opencode: { settings: this.effective().config.runner.opencode, allowedTools: this.openCodeAllowedTools(), maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } }
+        : {}),
+      ...(runnerOf(launch) === 'claude-code' && b ? { claudeCode: profile } : {}),
+    };
+  }
+
+  // ---- negotiated binding artifacts (provider-profile-equivalence task 3.3) ----
+
+  /**
+   * The target artifact set of a pending binding, composed for the launch as the binding executes it (`boundView`):
+   * the brief JSON and Markdown with the binding section, the runner settings the claim response will carry, and their
+   * digest. Composed from the run's current, authorized configuration for the target runner: a worker's profile
+   * selects among allowed targets but never supplies a sandbox, permission, environment or credential.
+   */
+  private composeBindingArtifacts(launch: Launch, b: PendingBinding): { briefJson: Record<string, unknown>; briefMarkdown: string; settings: unknown; digest: string } {
+    const view = boundView(launch, b.target);
+    const binding = briefBindingOf(b);
+    let briefJson: Record<string, unknown>;
+    let briefMarkdown: string;
+    if (accessOf(launch) === 'remote') {
+      const r = remoteBrief(this, view, { binding });
+      briefJson = r.briefJson;
+      briefMarkdown = r.briefMarkdown;
+    } else {
+      const dir = path.join(launch.worktree, '.orchestrator');
+      const r = composeBrief(this.briefInput(view), { fallbackPath: path.join(dir, 'report.json'), binding });
+      briefJson = r.json as unknown as Record<string, unknown>;
+      briefMarkdown = r.markdown;
+    }
+    // The settings digest covers what a worker composes its command from; the env is left out (it holds the token).
+    const settings = { fields: boundFields(b.target), blocks: this.settingsOf(view) };
+    return { briefJson, briefMarkdown, settings, digest: artifactDigest({ briefJson, briefMarkdown, settings }) };
+  }
+
+  /** The runner settings (no environment) a claim response of this launch carries. */
+  private settingsOf(launch: Launch): unknown {
+    const kind = runnerOf(launch);
+    if (kind === 'codex') return { codex: this.effective().config.runner.codex };
+    if (kind === 'opencode') return { opencode: this.effective().config.runner.opencode, allowedTools: this.openCodeAllowedTools() };
+    return {};
+  }
+
+  /**
+   * Stage a pending binding's target artifacts (task 3.3), step one of completing it. Local: the rebuilt brief is
+   * written next to the source brief under staged names (each file through a temporary name and a rename), so the
+   * source brief stays in place while the reservation can still lapse into an exact claim. Then, in one transaction
+   * that rechecks the reservation, the artifact record (digests and file names only) is written onto the pending
+   * binding. Idempotent: the same reservation stages the same revision again. Nothing is handed to anyone here.
+   */
+  async stageBindingArtifacts(launchId: string): Promise<{ ok: true; artifacts: BindingArtifacts } | { ok: false; reason: string }> {
+    const launch = this.store.getLaunch(launchId);
+    const now = this.now();
+    const b = launch ? activeBinding(launch, now) : undefined;
+    if (!launch || launch.status !== 'claimable' || !b) return { ok: false, reason: 'no active reservation' };
+    const local = accessOf(launch) !== 'remote';
+    if (local && (!launch.worktree || !existsSync(launch.worktree))) return { ok: false, reason: `the worktree ${launch.worktree} is missing` };
+    const set = this.composeBindingArtifacts(launch, b);
+    const revision = b.bindingId;
+    const staged: string[] = [];
+    if (local) {
+      const dir = path.join(launch.worktree, '.orchestrator');
+      await writeAtomic(path.join(dir, stagedName('brief.json', revision)), JSON.stringify(set.briefJson, null, 2));
+      await writeAtomic(path.join(dir, stagedName('brief.md', revision)), set.briefMarkdown);
+      staged.push(stagedName('brief.json', revision), stagedName('brief.md', revision));
+    }
+    const artifacts: BindingArtifacts = { revision, digest: set.digest, stagedAt: now, access: local ? 'local' : 'remote', ...(local ? { staged } : {}) };
+    const recorded = this.store.transaction((): boolean => {
+      const cur = this.store.getLaunch(launchId);
+      const cb = cur ? activeBinding(cur, this.now()) : undefined;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId) return false;
+      this.store.updateLaunch(launchId, { pendingBinding: { ...cb, artifacts } });
+      this.store.appendEvent({ kind: 'launch.bindingStaged', taskId: cur.taskId, launchId, payload: { bindingId: b.bindingId, revision, digest: set.digest, access: artifacts.access } }, this.now());
+      return true;
+    });
+    if (!recorded) return { ok: false, reason: 'the reservation changed while its artifacts were staged' };
+    return { ok: true, artifacts };
+  }
+
+  /**
+   * Complete a staged binding (task 3.3's happy path; bounded retries, expiry rollback and crash recovery are 3.4's):
+   * 1. Read the staged artifacts and check their digest against the durable record; recompose a remote brief.
+   * 2. Remove every runner file of another kind from `.orchestrator/` (a stale MCP config, shim env or OpenCode config).
+   * 3. Gate: `staleArtifactProblems` over exactly what will be handed over (brief, Markdown, claim-response runner
+   *    fields and blocks, agent environment, remaining files). Any problem refuses completion; the launch stays pending.
+   * 4. Promote the staged brief over the source brief (renames), then, in one transaction that rechecks the reservation,
+   *    the mode, task ownership and the worker, write the bound row: the target's runner, model, effort and commit
+   *    policy, `binding` (frozen, with its artifact record), live with the worker, and the task's lease. A refused
+   *    transaction puts the source brief back, so a later exact claim never reads a translated brief.
+   * Only after this is a token served: the owner's repeated claim answers from the bound row.
+   */
+  async completeNegotiatedBinding(launchId: string): Promise<{ ok: true; launch: Launch } | { ok: false; reason: string; problems?: string[] }> {
+    const launch = this.store.getLaunch(launchId);
+    const b = launch ? activeBinding(launch, this.now()) : undefined;
+    if (!launch || launch.status !== 'claimable' || !b) return { ok: false, reason: 'no active reservation' };
+    if (!b.artifacts || b.artifacts.revision !== b.bindingId) return { ok: false, reason: 'the artifacts are not staged' };
+    if (this.effectiveMode() !== 'pull') return { ok: false, reason: `the run is in ${this.effectiveMode()} mode` };
+    const local = accessOf(launch) !== 'remote';
+    const view = boundView(launch, b.target);
+    const dir = path.join(launch.worktree, '.orchestrator');
+    let briefJson: Record<string, unknown>;
+    let briefMarkdown: string;
+    if (local) {
+      try {
+        briefJson = JSON.parse(await readFile(path.join(dir, stagedName('brief.json', b.bindingId)), 'utf8')) as Record<string, unknown>;
+        briefMarkdown = await readFile(path.join(dir, stagedName('brief.md', b.bindingId)), 'utf8');
+      } catch (err) {
+        return { ok: false, reason: `the staged brief cannot be read: ${String(err)}` };
+      }
+      if (artifactDigest({ briefJson, briefMarkdown, settings: { fields: boundFields(b.target), blocks: this.settingsOf(view) } }) !== b.artifacts.digest) {
+        this.unstage(launchId, b.bindingId);
+        return { ok: false, reason: 'the staged artifacts do not match their recorded digest; they are staged again' };
+      }
+    } else {
+      const set = this.composeBindingArtifacts(launch, b);
+      if (set.digest !== b.artifacts.digest) {
+        this.unstage(launchId, b.bindingId);
+        return { ok: false, reason: 'the target artifacts changed since they were staged; they are staged again' };
+      }
+      briefJson = set.briefJson;
+      briefMarkdown = set.briefMarkdown;
+    }
+    const removed: string[] = [];
+    let files: string[] | undefined;
+    if (local) {
+      for (const [kind, names] of Object.entries(RUNNER_ARTIFACT_FILES)) {
+        if (kind === b.target.runner) continue;
+        for (const name of names) {
+          if (!existsSync(path.join(dir, name))) continue;
+          await rm(path.join(dir, name), { force: true });
+          removed.push(name);
+        }
+      }
+      files = (await readdir(dir)).filter((n) => !n.endsWith('.staged'));
+    }
+    // The bound row as it will be: what the claim response and the environment are computed from.
+    const boundRow: Launch = { ...view, binding: completeBinding(b, this.now()), pendingBinding: undefined, status: 'live', worker: { id: b.workerId, claimedAt: this.now() } };
+    const response = { ...boundFields(b.target), ...this.runnerBlocks(boundRow), runner: runnerOf(boundRow), commitPolicy: commitPolicyOf(boundRow), model: boundRow.model, effort: boundRow.effort };
+    const problems = staleArtifactProblems({ briefJson, briefMarkdown, response, env: this.agentEnv(boundRow), ...(files ? { files } : {}) }, b);
+    if (problems.length) {
+      this.log.error('a negotiated binding was not completed: its rebuilt artifacts are inconsistent', { launchId, bindingId: b.bindingId, problems });
+      return { ok: false, reason: 'the rebuilt artifacts are inconsistent', problems };
+    }
+    if (local) {
+      for (const file of ['brief.json', 'brief.md'] as const) await rename(path.join(dir, stagedName(file, b.bindingId)), path.join(dir, file));
+    }
+    const now = this.now();
+    const done = this.store.transaction((): Launch | undefined => {
+      const cur = this.store.getLaunch(launchId);
+      const cb = cur ? activeBinding(cur, now) : undefined;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId || !this.ownsLaunch(cur) || this.effectiveMode() !== 'pull') return undefined;
+      if (this.heldBy(b.workerId)) return undefined;
+      const entry = this.entry(cur.taskId);
+      const bound = completeBinding({ ...cb, artifacts: { ...b.artifacts!, ...(removed.length ? { removed } : {}) } }, now);
+      const f = boundFields(b.target);
+      this.store.updateLaunch(launchId, {
+        status: 'live',
+        runner: f.runner,
+        model: f.model,
+        effort: f.effort,
+        commitPolicy: f.commitPolicy,
+        pendingBinding: undefined,
+        binding: bound,
+        ...(local ? {} : { briefJson, briefMarkdown }),
+        worker: { id: b.workerId, claimedAt: now, ...(b.attachment ? { attachment: b.attachment } : {}) },
+        progressAt: now,
+        lastSignal: 'claimed',
+      });
+      this.store.setEntry(cur.taskId, { ...entry, lease: { ...entry.lease!, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
+      this.store.appendEvent({ kind: 'launch.profileBound', taskId: cur.taskId, launchId, payload: { ...publicBinding(bound), provisional: { runner: runnerOf(cur), model: cur.model, ...(cur.effort !== undefined ? { effort: cur.effort } : {}), commitPolicy: commitPolicyOf(cur) } } }, now);
+      this.store.appendEvent({ kind: 'launch.claimed', taskId: cur.taskId, launchId, payload: { workerId: b.workerId, access: accessOf(cur), bindingId: b.bindingId } }, now);
+      return this.store.getLaunch(launchId);
+    });
+    if (!done) {
+      // Put the source brief back: the reservation lapsed or changed, and the row still describes the source.
+      if (local) await this.restoreSourceBrief(launchId);
+      return { ok: false, reason: 'the reservation changed before it could be completed' };
+    }
+    if (local) {
+      try {
+        this.store.updateLaunch(launchId, { fingerprint: await this.workspace.fingerprint(done) });
+      } catch {
+        /* no worktree in logic tests */
+      }
+    }
+    this.wake();
+    return { ok: true, launch: this.store.getLaunch(launchId) ?? done };
+  }
+
+  /** Drop a reservation's artifact record (its staged files no longer match), so the next pass stages it afresh. */
+  private unstage(launchId: string, bindingId: string): void {
+    this.store.transaction(() => {
+      const cur = this.store.getLaunch(launchId);
+      const cb = cur?.pendingBinding;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== bindingId || !cb.artifacts) return;
+      const { artifacts: _artifacts, ...rest } = cb;
+      this.store.updateLaunch(launchId, { pendingBinding: rest });
+    });
+  }
+
+  /** Recompose the brief of a still-exact launch from its row, over a promoted translated brief. */
+  private async restoreSourceBrief(launchId: string): Promise<void> {
+    const cur = this.store.getLaunch(launchId);
+    if (!cur || cur.binding || !cur.worktree) return;
+    const dir = path.join(cur.worktree, '.orchestrator');
+    const { markdown, json } = composeBrief(this.briefInput(cur), { fallbackPath: path.join(dir, 'report.json') });
+    await writeAtomic(path.join(dir, 'brief.json'), JSON.stringify(json, null, 2));
+    await writeAtomic(path.join(dir, 'brief.md'), markdown);
+  }
+
+  /**
+   * The tick's pass over pending negotiated bindings (task 3.3): stage, then complete, each active reservation of a
+   * pull run. A failure leaves the reservation pending and is tried again on the next tick; bounding those retries,
+   * rolling back an expired reservation and recovering after a crash are task 3.4's.
+   */
+  async settleNegotiatedBindings(): Promise<void> {
+    // Like both claim paths and the spawn pass: nothing is handed over while the run is paused or held.
+    if (this.effectiveMode() !== 'pull' || this.isPaused() || this.inHold()) return;
+    const now = this.now();
+    for (const l of this.store.listLaunches({ status: 'claimable' })) {
+      const b = activeBinding(l, now);
+      if (!b) continue;
+      try {
+        if (!b.artifacts) {
+          const s = await this.stageBindingArtifacts(l.launchId);
+          if (!s.ok) {
+            this.log.warn('a negotiated binding could not be staged; tried again on the next tick', { launchId: l.launchId, bindingId: b.bindingId, reason: s.reason });
+            continue;
+          }
+        }
+        const c = await this.completeNegotiatedBinding(l.launchId);
+        if (!c.ok) this.log.warn('a negotiated binding could not be completed; tried again on the next tick', { launchId: l.launchId, bindingId: b.bindingId, reason: c.reason });
+      } catch (err) {
+        this.log.error('a negotiated binding could not be settled; tried again on the next tick', { launchId: l.launchId, err: String(err) });
+      }
+    }
   }
 
   /**
@@ -3368,6 +3641,13 @@ export class Orchestrator implements OrchestratorCore {
       this.endLaunch(l, 'reaped');
     }
   }
+}
+
+/** Write a file through a temporary name and a rename, so a reader sees the old content or the new, never a part. 0600: briefs carry the launch token. */
+async function writeAtomic(file: string, content: string): Promise<void> {
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(tmp, content, { encoding: 'utf8', mode: 0o600 });
+  await rename(tmp, file);
 }
 
 /** Launches per runner kind, every kind present (zero when none). */
