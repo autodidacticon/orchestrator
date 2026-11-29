@@ -95,6 +95,27 @@ config: {}
 service:
   port: 8080
 
+# An Ingress for the operator API (docs/cloud-deployment.md). Off by default: the Service stays ClusterIP and operators
+# use kubectl port-forward. When enabled the Ingress is treated as public, so the render fails unless auth.enabled is
+# true, at least one host is given, and every host is covered by an ingress.tls entry that names an existing TLS Secret.
+# The chart never renders that Secret (create it, or let cert-manager create it through an annotation). Every path
+# routes to the Service <fullname> on its api port; apiBaseUrl and ORCH_API stay the in-cluster Service URL.
+# The daemon's ingress NetworkPolicy admits only the pools: add the ingress controller's pods (or the load balancer's
+# addresses) to networkPolicy.extraIngressFrom, or the controller's traffic is dropped.
+ingress:
+  enabled: false
+  # ingressClassName; empty: the cluster's default IngressClass.
+  className: ""
+  annotations: {}
+  # - host: orchestrator.example.com
+  #   paths:               # empty: one path /, pathType Prefix
+  #     - path: /
+  #       pathType: Prefix
+  hosts: []
+  # - secretName: orchestrator-tls    # an existing kubernetes.io/tls Secret in the release's namespace
+  #   hosts: [orchestrator.example.com]
+  tls: []
+
 daemon:
   # Empty repository or tag: image.*.
   image: {}

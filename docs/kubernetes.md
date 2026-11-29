@@ -4,6 +4,8 @@ This is the runbook for a cluster deployment made with the Helm chart in `deploy
 
 `deploy/README.md` explains each piece the chart renders: the daemon, the workers and the verifiers, probes, resources, the disruption budget, network policies, store and git credentials, and GitHub branch protection. This page links to it rather than repeating it. The specification is `openspec/specs/cluster-runtime/spec.md`.
 
+For a public cloud cluster, [`docs/cloud-deployment.md`](cloud-deployment.md) adds the opt-in TLS Ingress for the operator API, the provider-neutral `examples/cloud.yaml`, offline validation, the inputs only the operator can supply, and the live checks still open.
+
 ## What the chart installs
 
 One release in one namespace renders:
@@ -13,7 +15,8 @@ One release in one namespace renders:
 | Deployment | `orchestrator` | the daemon: one replica, `Recreate`, an `emptyDir` with no volume claim, a fresh clone of `origin.url` on every start |
 | Deployment | `orchestrator-worker` | the worker pool, `worker.replicas` (default 0) |
 | Deployment | `orchestrator-verifier` | the verifier pool, `verifier.replicas` (default 1) |
-| Service | `orchestrator` | ClusterIP on 8080, never exposed outside the cluster |
+| Service | `orchestrator` | ClusterIP on 8080; outside the cluster only through the opt-in Ingress |
+| Ingress | `orchestrator` | only with `ingress.enabled` (default off): the operator API over TLS, see [`cloud-deployment.md`](cloud-deployment.md) |
 | ConfigMap | `orchestrator-config` | `orchestrator.yaml`. The daemon pod carries its checksum, so a change rolls the daemon |
 | Cluster (CloudNativePG) | `orchestrator-postgres` | the run's state; only with `postgres.cnpg.create` (default) |
 | PodDisruptionBudget | `orchestrator` | see `deploy/README.md` "Disruption budget" |
@@ -161,6 +164,7 @@ The values a deployment sets most often:
 | `daemon.startupProbe`, `livenessProbe`, `readinessProbe` | as `deploy/README.md` "Probes" | timings |
 | `pdb.enabled`, `networkPolicy.enabled` | `true` | the disruption budget and the policies |
 | `networkPolicy.extraWorkerEgress`, `networkPolicy.extraIngressFrom` | `[]` | allowances added to the base rules |
+| `ingress.*` | off | the TLS Ingress for the operator API; refused without TLS or with auth off ([`cloud-deployment.md`](cloud-deployment.md)) |
 
 `values.yaml` documents every value. The daemon refuses to start on a bad combination: for example `runner.access: remote` with a `prepareCommand`, or `verifierMode: remote` without remote access. `test/host/chart.test.ts` runs each example's `orchestrator.yaml` through those same checks.
 
@@ -184,7 +188,7 @@ helm upgrade orchestrator deploy/chart/orchestrator -n "$NS" --reuse-values --se
 
 ## Operate the run
 
-The Service is ClusterIP, and the ingress policy admits only the pools' pods. Operators reach the API through `kubectl port-forward`, which connects inside the pod's network namespace and is not filtered by the policy (`deploy/README.md` "Network policies"):
+The Service is ClusterIP, and the ingress policy admits only the pools' pods. With the opt-in Ingress, operators use its HTTPS URL as `ORCH_URL` with the operator token instead ([`cloud-deployment.md`](cloud-deployment.md) "Reach the API through the Ingress"). Without it, operators reach the API through `kubectl port-forward`, which connects inside the pod's network namespace and is not filtered by the policy (`deploy/README.md` "Network policies"):
 
 ```sh
 kubectl -n "$NS" port-forward service/orchestrator 18080:8080 &

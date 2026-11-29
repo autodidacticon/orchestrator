@@ -1,0 +1,7 @@
+# Layered over deploy/chart/orchestrator/examples/cloud.yaml: an existing managed Postgres instead of CloudNativePG.
+# The Secret orchestrator-postgres is created by hand; its key uri holds the connection URI.
+postgres:
+  cnpg:
+    create: false
+  existingSecret: orchestrator-postgres
+  key: uri

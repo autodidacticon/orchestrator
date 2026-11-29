@@ -56,7 +56,7 @@ const parityValues = path.join(root, 'test/fixtures/chart/github-overlay.yaml');
 
 describe.skipIf(!hasHelm)('Helm chart', () => {
   it('helm lint passes for every documented example values file', () => {
-    expect(exampleFiles.map((f) => path.basename(f)).sort()).toEqual(['github.yaml', 'minimal.yaml']);
+    expect(exampleFiles.map((f) => path.basename(f)).sort()).toEqual(['cloud.yaml', 'github.yaml', 'minimal.yaml']);
     for (const f of exampleFiles) {
       const r = spawnSync('helm', ['lint', chart, '-f', f], { encoding: 'utf8' });
       expect(r.status, `${f}\n${r.stdout}${r.stderr}`).toBe(0);
@@ -65,7 +65,8 @@ describe.skipIf(!hasHelm)('Helm chart', () => {
   });
 
   it('renders the daemon, worker and verifier Deployments, the Service, the ConfigMap, the Postgres Cluster, the PDB and the two NetworkPolicies, and never a Secret or a Namespace', () => {
-    for (const f of exampleFiles) {
+    // examples/cloud.yaml adds the Ingress; test/deploy/cloud/cloud-chart.test.ts checks its set.
+    for (const f of [minimal, github]) {
       const rs = template({ files: [f] });
       expect(rs.map((r) => `${r.kind}/${r.metadata.name}`).sort(), f).toEqual([
         'Cluster/orchestrator-postgres',

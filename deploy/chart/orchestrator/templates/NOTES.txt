@@ -14,5 +14,17 @@ Reach the API from your machine (docs/kubernetes.md "Operate the run"):
 WARNING: auth.enabled is false. Every route answers any caller that reaches the Service.
 {{- end }}
   orchestrator-ctl status
+{{- if .Values.ingress.enabled }}
+
+Through the Ingress (docs/cloud-deployment.md "Reach the API through the Ingress"):
+
+  export ORCH_URL=https://{{ (first .Values.ingress.hosts).host }}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.extraIngressFrom) }}
+
+WARNING: ingress.enabled with networkPolicy.enabled and no networkPolicy.extraIngressFrom: the daemon's ingress policy
+admits only the worker and verifier pods, so the ingress controller's traffic is dropped. Add the controller's pods (or
+the load balancer's addresses) to networkPolicy.extraIngressFrom.
+{{- end }}
+{{- end }}
 
 Then load the graph with PUT /v1/graph (an import, or curl with the operator token).

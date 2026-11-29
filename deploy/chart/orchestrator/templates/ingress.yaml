@@ -1,0 +1,69 @@
+{{- if .Values.ingress.enabled }}
+{{- /* A public Ingress fails closed: API authentication on, at least one host, and TLS from an existing Secret for every host. */}}
+{{- if not .Values.auth.enabled }}
+{{- fail "ingress.enabled: the Ingress exposes the API outside the cluster, so auth.enabled must be true (with auth.existingSecret naming the token Secret)" }}
+{{- end }}
+{{- if not .Values.ingress.hosts }}
+{{- fail "ingress.hosts: give at least one host (ingress.hosts[0].host) for the Ingress" }}
+{{- end }}
+{{- if not .Values.ingress.tls }}
+{{- fail "ingress.tls: the Ingress serves the API only over TLS; add an entry naming an existing TLS Secret (secretName) and its hosts" }}
+{{- end }}
+{{- $tlsHosts := list }}
+{{- range $i, $t := .Values.ingress.tls }}
+{{- if not $t.secretName }}
+{{- fail (printf "ingress.tls[%d].secretName: name the existing kubernetes.io/tls Secret for this entry; the chart never renders it" $i) }}
+{{- end }}
+{{- if not $t.hosts }}
+{{- fail (printf "ingress.tls[%d].hosts: list the hosts the Secret %s covers" $i $t.secretName) }}
+{{- end }}
+{{- $tlsHosts = concat $tlsHosts $t.hosts }}
+{{- end }}
+{{- range $i, $h := .Values.ingress.hosts }}
+{{- if not $h.host }}
+{{- fail (printf "ingress.hosts[%d].host: every Ingress rule needs a host, so it can be covered by ingress.tls" $i) }}
+{{- end }}
+{{- if not (has $h.host $tlsHosts) }}
+{{- fail (printf "ingress.tls: the host %s has no TLS entry; add it to the hosts of an ingress.tls entry" $h.host) }}
+{{- end }}
+{{- end }}
+# The operator API from outside the cluster, over TLS. The backend is the ClusterIP Service; see docs/cloud-deployment.md.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "orchestrator.fullname" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    {{- range .Values.ingress.tls }}
+    - secretName: {{ .secretName }}
+      hosts:
+        {{- range .hosts }}
+        - {{ . | quote }}
+        {{- end }}
+    {{- end }}
+  rules:
+    {{- $svc := include "orchestrator.fullname" . }}
+    {{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range (.paths | default (list (dict "path" "/"))) }}
+          - path: {{ .path | default "/" }}
+            pathType: {{ .pathType | default "Prefix" }}
+            backend:
+              service:
+                name: {{ $svc }}
+                port:
+                  name: api
+          {{- end }}
+    {{- end }}
+{{- end }}

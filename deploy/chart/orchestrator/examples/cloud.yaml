@@ -1,0 +1,79 @@
+# A provider-neutral public cloud cluster (docs/cloud-deployment.md): images from a private registry, a storage class for
+# the CloudNativePG Cluster (or an existing managed-Postgres Secret), and the operator API behind a TLS Ingress.
+# Every value starting with set- (and every example.com host) is a placeholder to replace. Every credential is a Secret
+# created by hand and only named here; the chart renders none of them:
+#   registry-pull (kubernetes.io/dockerconfigjson)       orchestrator-api-tokens (operator, worker)
+#   orchestrator-tls (kubernetes.io/tls)                  orchestrator-git-{daemon,worker,verifier} (ssh-privatekey, known_hosts)
+#   anthropic-api-key (ANTHROPIC_API_KEY)                 orchestrator-postgres (uri), only for a managed Postgres
+# Validate offline, without a cluster:
+#   helm lint deploy/chart/orchestrator -f deploy/chart/orchestrator/examples/cloud.yaml
+#   helm template orchestrator deploy/chart/orchestrator -n orch -f deploy/chart/orchestrator/examples/cloud.yaml
+image:
+  # An explicit registry and tag; never a floating tag on a cloud cluster.
+  repository: registry.example.com/set-owner/orchestrator
+  tag: "0.7.0"
+  pullPolicy: IfNotPresent
+imagePullSecrets:
+  - name: registry-pull
+origin:
+  url: git@github.com:set-owner/set-repo.git
+auth:
+  enabled: true
+  existingSecret: orchestrator-api-tokens
+git:
+  ssh:
+    enabled: true
+postgres:
+  # CloudNativePG (its operator installed first) on the cluster's block storage.
+  cnpg:
+    create: true
+    instances: 2
+    storage:
+      size: 10Gi
+      storageClass: set-storage-class
+  # A managed Postgres instead (test/deploy/cloud/managed-postgres.yaml): turn CloudNativePG off and name the Secret
+  # whose key holds the connection URI. The URI is mounted as a file, never put in a value.
+  #   cnpg: { create: false }
+  #   existingSecret: orchestrator-postgres
+  #   key: uri
+ingress:
+  enabled: true
+  className: set-ingress-class
+  # Controller-specific settings, e.g. a cert-manager issuer that fills the TLS Secret:
+  #   cert-manager.io/cluster-issuer: set-issuer
+  annotations: {}
+  hosts:
+    - host: orchestrator.set-domain.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: orchestrator-tls
+      hosts:
+        - orchestrator.set-domain.example.com
+networkPolicy:
+  # The daemon's ingress policy admits only the pools; admit the ingress controller's pods too.
+  extraIngressFrom:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: set-ingress-namespace
+      podSelector:
+        matchLabels:
+          app.kubernetes.io/name: set-ingress-controller
+config:
+  capacity: 2
+worker:
+  replicas: 2
+  # deploy/worker-claude/Dockerfile, pushed to the same registry; the tag defaults to image.tag.
+  image:
+    repository: registry.example.com/set-owner/orchestrator-worker-claude
+  agent: command
+  # The model key reaches the workers only; the verifiers and the daemon never get it.
+  extraEnv:
+    - name: ANTHROPIC_API_KEY
+      valueFrom:
+        secretKeyRef:
+          name: anthropic-api-key
+          key: ANTHROPIC_API_KEY
+verifier:
+  replicas: 1
