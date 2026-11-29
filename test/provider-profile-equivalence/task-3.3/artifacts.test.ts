@@ -280,7 +280,7 @@ describe('Claude source binds to an OpenCode/OpenRouter cell', () => {
 
 describe('a remote launch', () => {
   it('keeps the target brief on the row and answers with it, with no worktree', async () => {
-    const h = await parked({ apiBaseUrl: 'http://orch.example:7070', runner: { access: 'remote', codex: { sandbox: 'workspace-write' } } as never });
+    const h = await parked({ apiBaseUrl: 'http://orch.example:7070', runner: { access: 'remote', codex: { sandbox: 'workspace-write', commit: 'agent' } } as never });
     const before = launchOf(h, 'T1');
     expect(before).toMatchObject({ access: 'remote', worktree: '' });
     expect((before.briefJson!['runner'] as Json)['kind']).toBe('claude-code');
@@ -288,7 +288,7 @@ describe('a remote launch', () => {
     expectSafePending(r, launchOf(h, 'T1'));
     await h.orch.tick();
     const bound = launchOf(h, 'T1');
-    expect(bound).toMatchObject({ status: 'live', runner: 'codex', commitPolicy: 'daemon', binding: { artifacts: { access: 'remote' } } });
+    expect(bound).toMatchObject({ status: 'live', runner: 'codex', commitPolicy: 'agent', binding: { artifacts: { access: 'remote' } } });
     expect((bound.briefJson!['runner'] as Json)['kind']).toBe('codex');
     const ok = await h.orch.claim({ workerId: 'codex-r', access: 'remote', negotiation: { executionProfile: CODEX_PROFILE, claimKey: KEY } });
     expect(ok.status).toBe(200);

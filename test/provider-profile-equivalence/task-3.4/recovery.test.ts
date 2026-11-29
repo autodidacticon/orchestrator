@@ -498,7 +498,7 @@ describe('handover', () => {
   });
 
   it('a remote launch interrupted after its intent keeps the source brief on the row and completes after restart', async () => {
-    const r = await parked(backends[0]!, { apiBaseUrl: 'http://orch.example:7070', runner: { access: 'remote' } as never });
+    const r = await parked(backends[0]!, { apiBaseUrl: 'http://orch.example:7070', runner: { access: 'remote', codex: { commit: 'agent' } } as never });
     const before = launchOf(r);
     r.orch.bindingFault = (p) => p === 'binding.afterIntent';
     const first = await r.orch.claim({ workerId: 'codex-r', access: 'remote', taskId: 'T1', negotiation: { executionProfile: CODEX_PROFILE, claimKey: KEY } });

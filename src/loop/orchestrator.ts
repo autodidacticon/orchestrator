@@ -76,6 +76,7 @@ import {
   type ModeChangeBlocker,
   modeChangeBlockers,
   retargetRefusal,
+  executionConstraintRefusal,
   targetKeyOf,
   undelivered,
   unexpiredBinding,
@@ -2494,7 +2495,7 @@ export class Orchestrator implements OrchestratorCore {
     let chosen: { launch: Launch; binding: PendingBinding } | undefined;
     const incompatible: Array<{ taskId: Id; launchId: string; reason: string; detail: string }> = [];
     const bind = (l: Launch): PendingBinding | { reason: string; detail: string } => {
-      const e = this.eligibilityFor(l, req.executionProfile, facts);
+      const e = this.eligibilityFor(l, req.executionProfile, facts, access);
       if (!e.ok) return { reason: e.reason, detail: e.detail };
       const binding = pendingBindingFor(e.result, {
         bindingId: `pb-${randomUUID()}`,
@@ -2574,7 +2575,7 @@ export class Orchestrator implements OrchestratorCore {
     if (held) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
     const other = this.reservedBy(workerId, now);
     if (other) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} has a pending binding for ${other.taskId}`, { launchId: other.launchId, taskId: other.taskId });
-    const again = this.eligibilityFor(cur, req.executionProfile, facts);
+    const again = this.eligibilityFor(cur, req.executionProfile, facts, binding.access);
     if (!again.ok || JSON.stringify(again.bound.target) !== JSON.stringify(binding.target)) {
       return refusal(409, 'ineligible', `launch ${launchId} no longer binds to this worker as chosen`, { launchId, ...(again.ok ? {} : { reason: again.reason, detail: again.detail }) });
     }
@@ -2615,6 +2616,7 @@ export class Orchestrator implements OrchestratorCore {
     launch: Launch,
     profile: ExecutionProfile,
     facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string },
+    workerAccess?: 'local' | 'remote',
   ): { ok: true; result: ResolutionResult; bound: NonNullable<ReturnType<typeof bindingOf>> } | { ok: false; reason: string; detail: string; alternatives: unknown[]; exact?: true } {
     // Task 3.5: only a new, portable, never-claimed parked launch may finalize its profile; a legacy one is exact work.
     const fixed = retargetRefusal(launch);
@@ -2623,6 +2625,10 @@ export class Orchestrator implements OrchestratorCore {
     const bound = bindingOf(r, profile, (k) => this.commitPolicyFor(k));
     // Task 3.4: a target whose preparation failed too often for this launch is backed off for a while.
     const backedOff = bound ? backoffFor(launch, bound.target, this.now()) : undefined;
+    // Task 3.6: the target must satisfy the launch's execution constraints (its access and, for a remote launch, the
+    // push/seal contract) under its runner's authorized commit policy; nothing is weakened to make it fit.
+    const constrained = bound ? executionConstraintRefusal({ launchAccess: accessOf(launch), ...(workerAccess ? { workerAccess } : {}), target: bound.target }) : undefined;
+    if (constrained) return { ok: false, ...constrained, alternatives: [] };
     if (bound && backedOff) return { ok: false, reason: 'bindingBackoff', detail: `preparing this launch for ${bound.target.runner} ${bound.target.model} failed repeatedly (${backedOff.reason}); it is not bound to that target again before ${new Date(backedOff.until).toISOString()}`, alternatives: [] };
     if (bound) return { ok: true, result: r, bound };
     if (r.outcome === 'unavailable') return { ok: false, reason: r.reason, detail: r.detail, alternatives: r.alternatives };
@@ -2736,7 +2742,7 @@ export class Orchestrator implements OrchestratorCore {
       }
       if (!this.ownsLaunch(l)) continue;
       if (negotiation.available) {
-        const e = this.eligibilityFor(l, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' });
+        const e = this.eligibilityFor(l, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }, access as 'local' | 'remote');
         // A gate-exact task (profilePolicy: exact) on a runner this worker takes: the negotiated claim declines it, but an
         // exact claim naming the task takes it, so it stays this worker's work instead of reading as idle.
         if (!e.ok && e.exact && exactKinds.includes(runnerOf(l))) {
@@ -2762,7 +2768,12 @@ export class Orchestrator implements OrchestratorCore {
     // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
     const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.prepareRetry.map((r) => r.taskId)];
     const preparingCount = negotiation.available
-      ? pendingTasks.filter((id) => bindingOf(this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile!, (k) => this.commitPolicyFor(k)) !== undefined).length
+      ? pendingTasks.filter((id) => {
+          const bound = bindingOf(this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile!, (k) => this.commitPolicyFor(k));
+          // Task 3.6: a target the run's access rules out is not work coming for this worker. No launch exists yet,
+          // so the run's access stands for the launch's.
+          return bound !== undefined && !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target });
+        }).length
       : exactKinds.reduce((n, k) => n + facts.preparingByKind[k], 0);
     const workingKinds = negotiation.available ? [profile!.runner] : exactKinds;
     const counts: WorkCounts = {
@@ -3101,6 +3112,8 @@ export class Orchestrator implements OrchestratorCore {
       if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId || cb.promotion?.revision !== b.bindingId || !this.ownsLaunch(cur) || this.effectiveMode() !== 'pull') return undefined;
       // Task 3.5: never retarget a launch that was ever claimed, spawned or bound, or one not parked as portable.
       if (retargetRefusal(cur)) return undefined;
+      // Task 3.6: the target still satisfies the launch's access and the commit policy its runner is authorized for.
+      if (this.constraintProblem(cur, cb)) return undefined;
       if (this.heldBy(b.workerId)) return undefined;
       const entry = this.entry(cur.taskId);
       const bound = completeBinding({ ...cb, artifacts: { ...artifacts, ...(stale.length ? { removed: stale } : {}) } }, now);
@@ -3306,6 +3319,15 @@ export class Orchestrator implements OrchestratorCore {
    * 2. In pull mode, not paused or held (task 3.3): stage, then complete, each unexpired reservation. A counted failure
    *    spends one of its `prepareFailureLimit` tries; the last one rolls the reservation back and backs the target off.
    */
+  /**
+   * Task 3.6: why a pending binding's target no longer satisfies its launch's execution constraints under the
+   * configuration in force: the reservation's access against the launch's, the commit policy the target's runner is
+   * authorized for now against the recorded one, and a remote launch's push/seal contract. Undefined when it does.
+   */
+  private constraintProblem(launch: Launch, b: PendingBinding): ReturnType<typeof executionConstraintRefusal> {
+    return executionConstraintRefusal({ launchAccess: accessOf(launch), workerAccess: b.access, target: b.target, authorizedCommitPolicy: this.commitPolicyFor(b.target.runner) });
+  }
+
   async settleNegotiatedBindings(): Promise<void> {
     const pull = this.effectiveMode() === 'pull';
     for (const l of this.store.listLaunches({ status: 'claimable' })) {
@@ -3316,6 +3338,11 @@ export class Orchestrator implements OrchestratorCore {
         // this is a restart under another configured mode): roll it back now rather than leave it until expiry.
         if (!pull) {
           if (await this.rollbackBinding(l.launchId, b.bindingId, 'modeChanged')) this.log.warn('a negotiated binding was pending outside pull mode; rolled back', { launchId: l.launchId, bindingId: b.bindingId, mode: this.effectiveMode() });
+        } else if (b.expiresAt > this.now() && !b.promotion && this.constraintProblem(l, b)) {
+          // Task 3.6: the target no longer satisfies the launch's constraints (its runner's commit policy changed while
+          // the binding was pending). It is never bound under a policy its runner is not authorized for: roll it back.
+          const why = this.constraintProblem(l, b)!;
+          if (await this.rollbackBinding(l.launchId, b.bindingId, 'constraintsChanged')) this.log.warn('a negotiated binding no longer satisfies its launch constraints; rolled back', { launchId: l.launchId, bindingId: b.bindingId, reason: why.reason });
         } else if (b.expiresAt <= this.now()) {
           if (await this.rollbackBinding(l.launchId, b.bindingId, 'expired')) this.log.warn('a negotiated binding expired before completion; rolled back', { launchId: l.launchId, bindingId: b.bindingId });
         } else if (b.promotion) {

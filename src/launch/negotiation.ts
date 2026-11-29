@@ -293,9 +293,11 @@ export function backoffFor(launch: { bindingBackoff?: BindingBackoff[] }, target
  * - `exactClaim`: an exact claim took the launch after the reservation had lapsed;
  * - `modeChanged` (task 3.5): the run is not in pull mode (a restart under another configured mode), so the binding
  *   can never complete and must not reach the spawn pass.
+ * - `constraintsChanged` (task 3.6): the target no longer satisfies the launch's execution constraints
+ *   (`executionConstraintRefusal`), for instance its runner's commit policy changed while the binding was pending.
  * Rollback never ends the launch or changes its task: launch id, token, attempts and lease owner stay.
  */
-export type BindingRollbackReason = 'expired' | 'preparationFailed' | 'exactClaim' | 'modeChanged';
+export type BindingRollbackReason = 'expired' | 'preparationFailed' | 'exactClaim' | 'modeChanged' | 'constraintsChanged';
 
 /**
  * Task 3.5: a pending binding as a refused mode change names it. Public fields only: no claim-key or credential hash,
@@ -349,6 +351,46 @@ export function retargetRefusal(launch: {
   }
   if (launch.portable !== true) {
     return { reason: 'legacyLaunch', detail: 'this launch was parked before provider profile equivalence applied to it (an older daemon, the policy off, or a spawn or mixed run); it stays exact-only until it is released and prepared again' };
+  }
+  return undefined;
+}
+
+/**
+ * Task 3.6 (pull-runner delta "Translation preserves execution constraints"): why a launch's execution constraints rule
+ * a negotiated target out, or undefined when the target satisfies them. Negotiation never weakens a constraint to fit a
+ * target: the launch keeps its access, and the target runs only under the commit policy its own runner is authorized
+ * for now.
+ * - `accessMismatch`: the claiming worker's access is not the launch's. A local launch is never handed to a remote
+ *   worker or the reverse.
+ * - `commitPolicyChanged`: the target's recorded commit policy is no longer the one its runner is authorized for (an
+ *   operator changed the `commit` key or the Codex sandbox after the reservation). It is never re-derived in place.
+ * - `remoteNeedsAgentCommit`: a remote launch is sealed through origin from the tip its worker pushed, so the agent
+ *   must commit its own work. A target whose runner commits as the daemon cannot satisfy that push/seal contract (the
+ *   same rule admission applies with the same reason), and is never turned into a local daemon commit.
+ */
+export type ConstraintReason = 'accessMismatch' | 'commitPolicyChanged' | 'remoteNeedsAgentCommit';
+
+export const commitKeyOf = (kind: RunnerKind): string => `runner.${kind === 'claude-code' ? 'claude' : kind}.commit`;
+
+export function executionConstraintRefusal(c: {
+  launchAccess: 'local' | 'remote';
+  workerAccess?: 'local' | 'remote';
+  target: Pick<BindingTarget, 'runner' | 'commitPolicy'>;
+  /** The commit policy the target's runner is authorized for now; the target's own when omitted. */
+  authorizedCommitPolicy?: CommitPolicy;
+}): { reason: ConstraintReason; detail: string } | undefined {
+  const { target } = c;
+  if (c.workerAccess !== undefined && c.workerAccess !== c.launchAccess) {
+    return { reason: 'accessMismatch', detail: `this launch has ${c.launchAccess} access; a ${c.workerAccess} worker cannot be bound to it` };
+  }
+  if (c.authorizedCommitPolicy !== undefined && c.authorizedCommitPolicy !== target.commitPolicy) {
+    return { reason: 'commitPolicyChanged', detail: `runner kind ${target.runner} is now authorized for commit policy ${c.authorizedCommitPolicy}, not the ${target.commitPolicy} this binding recorded (${commitKeyOf(target.runner)})` };
+  }
+  if (c.launchAccess === 'remote' && target.commitPolicy === 'daemon') {
+    return {
+      reason: 'remoteNeedsAgentCommit',
+      detail: `runner kind ${target.runner} has commit policy daemon, and a remote worker must commit and push its own work for the seal through origin: this target cannot run a remote launch unless ${commitKeyOf(target.runner)} is agent`,
+    };
   }
   return undefined;
 }
