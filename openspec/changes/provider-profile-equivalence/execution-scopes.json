@@ -266,9 +266,12 @@
         "test/host/claude-profile-negotiation.test.ts",
         "docs/remote-profile-negotiation.md",
         "test/provider-profile-equivalence/task-4.2/**",
-        "openspec/changes/provider-profile-equivalence/evidence/task-4.2.md"
+        "openspec/changes/provider-profile-equivalence/evidence/task-4.2.md",
+        "src/operator/mcp-server.ts",
+        "test/slice/operator-mcp.test.ts",
+        "test/slice/worker-tools.test.ts"
       ],
-      "note": "Own the Claude workflow and remote worker loop only. Reuse the completed binding protocol; leave the local harness to task 4.1 and OpenCode adapter to task 4.4. Task 4.3 integrates shared host skills/READMEs.",
+      "note": "Extended the MCP claim tool and its two schema regression tests to forward the existing negotiated claim fields; preserve omitted-field compatibility. Shared provenance work is integrated.",
       "blockedBy": [
         221,
         227
