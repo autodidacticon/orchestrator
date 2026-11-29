@@ -54,7 +54,8 @@ import { applyFingerprint, recordSignal } from '../health/progress.js';
 import { FINGERPRINT_PATTERN } from '../workspace/fingerprint.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
-import { codexNetworkAccess, type CommitPolicy, EFFORT_FALLBACK, type Effort, isEffort, isEffortFor, isModelNameFor, isRunnerKind, type OpenCodePermission, RUNNER_KINDS, type RunnerKind, type Selection, zeroByKind } from '../runner/selection.js';
+import { exactSelection } from '../runner/resolve-profile.js';
+import { codexNetworkAccess, type CommitPolicy, type Effort, isRunnerKind, type OpenCodePermission, RUNNER_KINDS, type RunnerKind, type Selection, zeroByKind } from '../runner/selection.js';
 import { isolationEnv } from '../runs/childEnv.js';
 import { bashPatterns } from '../runner/opencode.js';
 import { composeAllowedTools } from '../toolchain/tools.js';
@@ -848,26 +849,8 @@ export class Orchestrator implements OrchestratorCore {
   private selectionOf(taskId: Id): { selection: Selection; modelFromTask: boolean; effortFromTask: boolean } {
     const payload = this.payloadOf(this.requireNode(taskId));
     const eff = this.effective();
-    const runner: RunnerKind = isRunnerKind(payload['runner']) ? payload['runner'] : eff.kind.value;
-    const defaults = runner === 'codex' ? eff.config.runner.codex : runner === 'opencode' ? eff.config.runner.opencode : eff.config.runner.claude;
-    const asked = isEffort(payload['effort']);
-    const requested: Effort = asked ? (payload['effort'] as Effort) : defaults.effort;
-    const fallback = EFFORT_FALLBACK[runner]?.[requested];
-    const fits = isEffortFor(runner, requested);
-    const fallsBack = !fits && fallback !== undefined && isEffortFor(runner, fallback);
-    const effort: Effort = fits ? requested : fallsBack ? fallback : defaults.effort;
-    // A model of another kind's shape (a `provider/model` under claude-code or codex) is not bound; the kind's default applies.
-    const modelFromTask = isModelNameFor(runner, payload['model']);
-    return {
-      selection: {
-        runner,
-        model: modelFromTask ? (payload['model'] as string) : defaults.model,
-        effort,
-        ...(effort !== requested ? { effortRequested: requested } : {}),
-      },
-      modelFromTask,
-      effortFromTask: asked && (fits || fallsBack),
-    };
+    // The rule itself is pure (src/runner/resolve-profile.ts), shared with the profile-equivalence resolver.
+    return exactSelection(payload, eff.kind.value, { 'claude-code': eff.config.runner.claude, codex: eff.config.runner.codex, opencode: eff.config.runner.opencode });
   }
 
   // ---- profile hold (specs/model-selection "Profile hold at admission") ----

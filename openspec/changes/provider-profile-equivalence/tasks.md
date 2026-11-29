@@ -4,7 +4,7 @@
 
 - [x] 1.1 Define the versioned policy, source identity, target inventory, rule, warning, and resolution-result types, separating model author, serving provider, endpoint policy, and deployment identity; verify fixtures reject ambiguous cells, duplicate aliases/rules, unsupported controls, and malformed runner/route pairs.
 - [x] 1.2 Implement the coding-v1 role/effort matrix, including the twelve sourced open-weight candidates and explicit alias registry; verify every role and effort class, explicit candidate selection, reverse mapping to Claude/Codex, same-author version preservation, GPT-OSS family-change rules, upward/downward remaps, and ultra loss. Record evidence dates and weight references; document that role placement is a policy inference.
-- [ ] 1.3 Implement a pure mode-aware resolver that preserves spawn/mixed profiles and maps alternate pull profiles including runner pins; verify complete source requests are captured before legacy effort fallbacks and missing defaults remain unresolved.
+- [x] 1.3 Implement a pure mode-aware resolver that preserves spawn/mixed profiles and maps alternate pull profiles including runner pins; verify complete source requests are captured before legacy effort fallbacks and missing defaults remain unresolved.
 - [ ] 1.4 Extend OpenCode model syntax to nested safe model segments consistently across graph/import, file/CLI/MCP/HTTP configuration, inventory, and pricing keys; verify valid OpenRouter IDs, unchanged Claude/Codex rules, and rejection of empty/traversal segments, inline hash variants, whitespace, and shell syntax.
 
 ## 2. Configuration, import, and operator preview

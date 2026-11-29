@@ -12,7 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { EFFORT_LEVELS_BY_KIND, MODEL_PATTERN, RUNNER_KINDS, effortSchema, type Effort, type RunnerKind } from './selection.js';
+import { EFFORT_LEVELS_BY_KIND, MODEL_PATTERN, RUNNER_KINDS, effortSchema, type Effort, type RunnerKind, type Selection } from './selection.js';
 
 /** The policy schema version this daemon reads. */
 export const PROFILE_EQUIVALENCE_VERSION = 1 as const;
@@ -566,15 +566,41 @@ export interface TranslationWarning {
   effective: EffectiveProfile;
   matrix: string;
   policyDigest: string;
+  /** The content digest of the bundled matrix revision; the policy digest covers only its name. */
+  matrixDigest: string;
+  /** The rule that chose the target model: an exact rule id, a selected or bundled cell id, or `<matrix>.same-author`. */
   ruleId: string;
+  /** The rule that changed effort, when it is not `ruleId` (for example the bundled ultra-to-max rule). */
+  effortRuleId?: string;
   effortLoss: EffortLoss | null;
   message: string;
 }
 
-/** The pure resolver's answer for one task and one worker. */
+/**
+ * Why an exact (untranslated) selection was returned: equivalence is off or the run mode is spawn or mixed, the task
+ * is `profilePolicy: exact`, the worker is legacy (no execution profile), or a negotiating worker matches the source.
+ */
+export const EXACT_BASES = ['equivalence-off', 'spawn', 'mixed', 'exact-policy', 'legacy-worker', 'matching-worker'] as const;
+export type ExactBasis = (typeof EXACT_BASES)[number];
+
+/**
+ * The pure resolver's answer for one task and one worker. `exact` carries the existing launch selection (runner, model,
+ * effort and, when the kind's fallback applied, effortRequested); `source` is present when the portable source was
+ * captured (pull-equivalent only), and is absent for an unregistered model, which has no author.
+ */
 export type ResolutionResult =
-  | { outcome: 'exact'; source: SourceProfile; effective: EffectiveProfile }
-  | { outcome: 'translated'; source: SourceProfile; effective: EffectiveProfile; ruleId: string; matrix: string; policyDigest: string; warning: TranslationWarning }
+  | { outcome: 'exact'; basis: ExactBasis; selection: Selection; source?: SourceProfile }
+  | {
+      outcome: 'translated';
+      source: SourceProfile;
+      effective: EffectiveProfile;
+      ruleId: string;
+      effortRuleId?: string;
+      matrix: string;
+      policyDigest: string;
+      matrixDigest: string;
+      warning: TranslationWarning;
+    }
   | { outcome: 'unavailable'; reason: UnavailableReason; detail: string; alternatives: EffectiveProfile[] };
 
 // ---------------------------------------------------------------------------------------------------------------
