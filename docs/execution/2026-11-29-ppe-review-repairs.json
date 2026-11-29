@@ -1,0 +1,159 @@
+{
+  "date": "2026-11-29",
+  "run": "a96781f5ed84268e",
+  "tracker": {
+    "kind": "github",
+    "workspace": "autodidacticon/orchestrator",
+    "inProgressLabel": "in progress",
+    "assignee": "autodidacticon"
+  },
+  "profile": {
+    "runner": "claude-code",
+    "model": "claude-opus-5-5",
+    "effort": "medium",
+    "mode": "spawn"
+  },
+  "review": {
+    "sha": "2f529ed4fa32bd9164e59a6832e2311e99758b4b",
+    "version": 1,
+    "decision": "rejected",
+    "url": "https://github.com/autodidacticon/orchestrator/issues/211#issuecomment-7261523176"
+  },
+  "importMethod": "Current repository mapper validates verified GitHub records; full merged graph is atomically installed through watched graph path because the legacy daemon HTTP body limit is below the existing graph size. Preserve existing tracker record and include verified assignees on all new nodes.",
+  "tasks": [
+    {
+      "id": "GH-240",
+      "url": "https://github.com/autodidacticon/orchestrator/issues/240",
+      "deps": [],
+      "scope": [
+        "`hosts/codex/bin/work.mjs`",
+        "`src/worker/loop.ts`",
+        "`src/worker/http.ts`",
+        "`src/runner/opencode.ts`",
+        "`src/runner/opencode-policy.ts`",
+        "`src/runner/endpoint-policy.ts`",
+        "`src/runner/command.ts`",
+        "`docs/opencode-profile-adapter.md`",
+        "`docs/local-profile-negotiation.md`",
+        "`docs/remote-profile-negotiation.md`",
+        "`docs/provider-profile-equivalence.md`",
+        "`hosts/opencode/README.md`",
+        "`hosts/codex/README.md`",
+        "`test/provider-profile-equivalence/task-7.1/**`",
+        "`openspec/changes/provider-profile-equivalence/evidence/task-7.1.md`"
+      ],
+      "assignees": [
+        "autodidacticon"
+      ]
+    },
+    {
+      "id": "GH-241",
+      "url": "https://github.com/autodidacticon/orchestrator/issues/241",
+      "deps": [
+        "GH-240"
+      ],
+      "scope": [
+        "`hosts/codex/bin/work.mjs`",
+        "`hosts/claude-code/workflows/work.js`",
+        "`src/worker/loop.ts`",
+        "`src/worker/http.ts`",
+        "`src/loop/orchestrator.ts`",
+        "`src/launch/negotiation.ts`",
+        "`src/operator/routes.ts`",
+        "`docs/local-profile-negotiation.md`",
+        "`docs/remote-profile-negotiation.md`",
+        "`docs/negotiated-binding-lifecycle.md`",
+        "`test/provider-profile-equivalence/task-7.2/**`",
+        "`openspec/changes/provider-profile-equivalence/evidence/task-7.2.md`"
+      ],
+      "assignees": [
+        "autodidacticon"
+      ]
+    },
+    {
+      "id": "GH-242",
+      "url": "https://github.com/autodidacticon/orchestrator/issues/242",
+      "deps": [],
+      "scope": [
+        "`test/agents/**`",
+        "`test/slice/harness.ts`",
+        "`test/slice/codex-work.test.ts`",
+        "`test/host/work-loop.test.ts`",
+        "`test/profile-equivalence-e2e/**`",
+        "`test/provider-profile-equivalence/task-4.1/local-loop.test.ts`",
+        "`test/provider-profile-equivalence/task-7.3/**`",
+        "`openspec/changes/provider-profile-equivalence/evidence/task-7.3.md`"
+      ],
+      "assignees": [
+        "autodidacticon"
+      ]
+    },
+    {
+      "id": "GH-243",
+      "url": "https://github.com/autodidacticon/orchestrator/issues/243",
+      "deps": [
+        "GH-242",
+        "GH-240",
+        "GH-241"
+      ],
+      "scope": [
+        "`scripts/verify-profile-equivalence.mjs`",
+        "`docs/profile-equivalence-acceptance.md`",
+        "`docs/profile-equivalence-validation.md`",
+        "`docs/provider-profile-equivalence.md`",
+        "`test/profile-equivalence-e2e/**`",
+        "`test/provider-profile-equivalence/task-7.4/**`",
+        "`openspec/changes/provider-profile-equivalence/tasks.md`",
+        "`openspec/changes/provider-profile-equivalence/proposal.md`",
+        "`openspec/changes/provider-profile-equivalence/design.md`",
+        "`openspec/changes/provider-profile-equivalence/adversarial-review.md`",
+        "`openspec/changes/provider-profile-equivalence/specs/**`",
+        "`openspec/changes/provider-profile-equivalence/execution-issues.md`",
+        "`openspec/changes/provider-profile-equivalence/execution-scopes.json`",
+        "`openspec/changes/provider-profile-equivalence/evidence/task-7.4.md`"
+      ],
+      "assignees": [
+        "autodidacticon"
+      ]
+    }
+  ],
+  "validation": {
+    "beforeRev": "67a17bc23c5079d580325d2b3c5aa5ec8551b52ca60cfeadf368e08aa965b933",
+    "nextRev": "60e18f388a3574ca91c0749c79b6023400f153b66b5ca95ceed6242a8a4c0471",
+    "beforeCount": 228,
+    "nextCount": 232,
+    "reload": {
+      "compatible": true,
+      "added": [
+        "GH-240",
+        "GH-241",
+        "GH-242",
+        "GH-243"
+      ],
+      "removed": [],
+      "changed": [
+        "GH-211"
+      ],
+      "payloadChanged": [],
+      "milestoneDepsChanged": []
+    },
+    "admission": {
+      "resumes": [],
+      "launches": [
+        "GH-240",
+        "GH-242"
+      ],
+      "deferred": []
+    },
+    "summary": {
+      "tasks": 4,
+      "external": 0,
+      "milestones": 1,
+      "missingCriteria": [],
+      "unknownExternal": [],
+      "inProgressAsExternal": [],
+      "assignedAsExternal": [],
+      "ignoredLabels": []
+    }
+  }
+}

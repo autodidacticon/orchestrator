@@ -45,6 +45,13 @@
 - [x] 6.4 Provide an opt-in matrix evaluation recipe using representative tasks, recording success, cost, latency, model IDs, and matrix revision; verify its dry run creates a reproducible plan without provider calls. Keep policy off until the owner elects to enable it; live evaluations are optional and their absence must be stated.
 - [x] 6.5 Add offline catalog and gateway/adapter contract fixtures covering all twelve cells, partial ladders, absent/null effort metadata, no-effort models, ignored parameters, route exhaustion, local checkpoint/quantization changes, and forbidden cloud fallback. Evaluate each deployment/route separately before treating role candidates as calibrated replacements.
 
+## 7. Review v1 repairs
+
+- [ ] 7.1 Enforce bound OpenCode routes in local and remote workers (#240).
+- [ ] 7.2 Preserve negotiated claim recovery across policy changes (#241).
+- [ ] 7.3 Diagnose and fix 12 real-worker acceptance test failures (#242).
+- [ ] 7.4 Reconcile evidence and validate the repaired milestone (#243).
+
 ## Workflow follow-up
 
 - Workers use the issue scopes recorded in execution-scopes.json and write task-specific evidence. The coordinator updates this checklist from integrated work; task 6.3 reconciles it before final validation. The task 3.1 launch already in progress may finish its existing checklist entry.

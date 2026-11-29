@@ -45,3 +45,14 @@ Verification: `npm ci --ignore-scripts && npm run build && npm run typecheck && 
 - After binding completes, local harness (4.1), Claude/remote harness (4.2), OpenCode adapter (4.4), and daemon provenance (5.1) have disjoint ownership. Up to three can run at once under existing capacity; shared skills/READMEs are consolidated by task 4.3.
 - New tests belong in unique task directories or explicitly named regression files. The scheduler compares static glob prefixes: a filename wildcard does not isolate a file inside a shared test directory.
 - Scope extensions must be reflected in GitHub and the active graph before edits; never remove a real file collision merely to admit more work. Functional acceptance criteria, model/effort pins, verification, and milestone gates remain unchanged.
+
+## Review v1 repairs (2026-11-29)
+
+Review v1 at `2f529ed4fa32bd9164e59a6832e2311e99758b4b` was rejected. The four repairs below retain the explicit spawn profile and are assigned to `autodidacticon`. Tasks 7.1 and 7.3 have disjoint initial scopes and start in parallel; 7.2 waits for 7.1 to avoid shared worker-loop edits. Task 7.4 integrates all repair evidence and validation before coordinator review. Existing 228 graph nodes and all prior completion reports are preserved.
+
+| Task | GitHub issue | Blocked by |
+| --- | --- | --- |
+| 7.1 | [#240](https://github.com/autodidacticon/orchestrator/issues/240) | None |
+| 7.2 | [#241](https://github.com/autodidacticon/orchestrator/issues/241) | #240 |
+| 7.3 | [#242](https://github.com/autodidacticon/orchestrator/issues/242) | None |
+| 7.4 | [#243](https://github.com/autodidacticon/orchestrator/issues/243) | #240, #241, #242 |
