@@ -1,5 +1,5 @@
 {
-  "updated": "2026-11-28",
+  "updated": "2026-11-29",
   "policy": "Exact source ownership; task-specific tests/evidence; coordinator-managed checklist. Read access is unrestricted. Request scope extensions before edits. Existing completed tasks unchanged; current task 3.1 retains its checklist/test scope.",
   "tasks": [
     {
@@ -68,9 +68,11 @@
         "test/slice/claims-preview.test.ts",
         "docs/claims-preview.md",
         "test/provider-profile-equivalence/task-2.3/**",
-        "openspec/changes/provider-profile-equivalence/evidence/task-2.3.md"
+        "openspec/changes/provider-profile-equivalence/evidence/task-2.3.md",
+        "test/slice/worker-tools.test.ts",
+        "test/slice/operator-mcp.test.ts"
       ],
-      "note": null,
+      "note": "Scope extended for the two MCP tool-list count assertions required by the new claims_preview tool. Real daemon/control-plane overlaps remain serialized.",
       "blockedBy": [
         217,
         214,
