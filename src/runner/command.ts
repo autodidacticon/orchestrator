@@ -45,6 +45,22 @@ export function hasEffortSlot(template: string): boolean {
   return template.includes(EFFORT_SLOT) || template.includes(VARIANT_SLOT);
 }
 
+/**
+ * provider-profile-equivalence task 3.7: why an OpenCode command template would still send an effort to a launch whose
+ * negotiated binding omits it, or undefined when it would not. `{variant}` composes empty for such a launch and is fine;
+ * the `{effort}` slot (it would compose an empty or dangling option), a literal `--variant` option, an inline
+ * `{model}#variant`, or a reasoning-effort setting written into the template are not. Conservative on purpose: a
+ * template this flags makes omission bindings ineligible; it never changes what any other launch runs.
+ */
+export function templateEffortConflict(template: string | undefined): string | undefined {
+  if (template === undefined) return undefined;
+  if (template.includes(EFFORT_SLOT)) return `the OpenCode command template carries the ${EFFORT_SLOT} slot`;
+  if (/(^|[\s'"=])--variant\b/.test(template)) return 'the OpenCode command template passes a literal --variant';
+  if (template.includes(`${MODEL_SLOT}#`)) return 'the OpenCode command template appends an inline #variant to the model';
+  if (/reasoning[_-]?effort/i.test(template)) return 'the OpenCode command template sets a reasoning effort';
+  return undefined;
+}
+
 /** Each rule double-quoted, space-separated; rules are validated as safe before they get here. */
 export function quoteRules(rules: readonly string[]): string {
   return rules.map((r) => `"${r}"`).join(' ');

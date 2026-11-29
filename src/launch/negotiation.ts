@@ -24,6 +24,7 @@ import {
   type SourceProfile,
   type TranslationWarning,
 } from '../runner/equivalence.js';
+import { templateEffortConflict } from '../runner/command.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
 
 /** A refusal: the HTTP status and a body with a stable `code`. Nothing has been written when one is returned. */
@@ -368,16 +369,24 @@ export function retargetRefusal(launch: {
  *   must commit its own work. A target whose runner commits as the daemon cannot satisfy that push/seal contract (the
  *   same rule admission applies with the same reason), and is never turned into a local daemon commit.
  */
-export type ConstraintReason = 'accessMismatch' | 'commitPolicyChanged' | 'remoteNeedsAgentCommit';
+export type ConstraintReason = 'accessMismatch' | 'commitPolicyChanged' | 'remoteNeedsAgentCommit' | 'effortReintroduced';
 
 export const commitKeyOf = (kind: RunnerKind): string => `runner.${kind === 'claude-code' ? 'claude' : kind}.commit`;
 
+/**
+ * Task 3.7 also adds `effortReintroduced`: the target omits effort (`effortAction: omit`) but the run's authorized
+ * OpenCode command template (`opencodeCommand`) would still send one (`templateEffortConflict`). The route is refused
+ * before execution rather than run with an effort the binding says it does not have. Checked only for omission
+ * targets, so no other binding, and no exact, spawn or mixed launch, is affected.
+ */
 export function executionConstraintRefusal(c: {
   launchAccess: 'local' | 'remote';
   workerAccess?: 'local' | 'remote';
-  target: Pick<BindingTarget, 'runner' | 'commitPolicy'>;
+  target: Pick<BindingTarget, 'runner' | 'commitPolicy'> & Partial<Pick<BindingTarget, 'effortAction'>>;
   /** The commit policy the target's runner is authorized for now; the target's own when omitted. */
   authorizedCommitPolicy?: CommitPolicy;
+  /** Task 3.7: the run's `runner.opencode.command` in force (unset: the built-in template). */
+  opencodeCommand?: string;
 }): { reason: ConstraintReason; detail: string } | undefined {
   const { target } = c;
   if (c.workerAccess !== undefined && c.workerAccess !== c.launchAccess) {
@@ -391,6 +400,10 @@ export function executionConstraintRefusal(c: {
       reason: 'remoteNeedsAgentCommit',
       detail: `runner kind ${target.runner} has commit policy daemon, and a remote worker must commit and push its own work for the seal through origin: this target cannot run a remote launch unless ${commitKeyOf(target.runner)} is agent`,
     };
+  }
+  if (target.effortAction === 'omit' && target.runner === 'opencode') {
+    const conflict = templateEffortConflict(c.opencodeCommand);
+    if (conflict) return { reason: 'effortReintroduced', detail: `this target has no adjustable effort and its binding omits it, but ${conflict} (runner.opencode.command); the route is refused rather than run with an effort` };
   }
   return undefined;
 }
@@ -674,6 +687,47 @@ export function boundView<L extends { runner?: RunnerKind; model?: string; effor
 }
 
 /**
+ * Task 3.7 (model-selection delta "Explicit effort omission"): whether a binding record is an omission binding, the
+ * only kind whose final effort is absent. Keyed on the recorded action, never on a missing effort: a legacy row without
+ * an effort keeps its historical meaning.
+ */
+export function isOmissionBinding(b: { target: Pick<BindingTarget, 'effortAction'> } | undefined): boolean {
+  return b?.target.effortAction === 'omit';
+}
+
+/**
+ * Task 3.7: every way a binding record breaks the omission contract. A null effective effort is allowed exactly when
+ * the target is an OpenCode target whose control is unadjustable, the action is `omit`, the record names the exact rule
+ * that authorized it, the captured source keeps the requested level, and the warning records the loss as omitted.
+ * Conversely an `omit` action or an unadjustable control never carries a level. Empty when the record is consistent.
+ */
+export function omissionRecordProblems(b: Pick<PendingBinding, 'target' | 'source' | 'ruleId' | 'effortRuleId' | 'warning'>): string[] {
+  const t = b.target;
+  const omit = t.effortAction === 'omit';
+  const out: string[] = [];
+  if ((t.effort === null) !== omit) out.push(`effective effort ${String(t.effort)} with effort action ${t.effortAction}`);
+  if (omit !== (t.effortControl === 'unadjustable')) out.push(`effort control ${t.effortControl} with effort action ${t.effortAction}`);
+  if (!omit) return out;
+  if (t.runner !== 'opencode') out.push(`an omission binding targets ${t.runner}; only an OpenCode target may omit effort`);
+  if (b.source?.effort === undefined) out.push('an omission binding does not keep the requested source effort');
+  if ((b.effortRuleId ?? b.ruleId) === undefined) out.push('an omission binding names no exact rule');
+  if (b.warning && (b.warning.effortLoss?.direction !== 'omitted' || b.warning.effortLoss.effective !== null)) out.push('the warning does not record the effort as omitted');
+  return out;
+}
+
+/**
+ * Task 3.7: the runner settings block a claim response of an omission binding carries. The run's `runner.opencode`
+ * keys include a default `effort` for exact launches; an omission launch has none, so the block drops it and a worker
+ * loop cannot read a default back in. Any other launch gets the settings unchanged.
+ */
+export function omissionSafeSettings<S extends { effort?: unknown }>(settings: S, b: { target: Pick<BindingTarget, 'effortAction'> } | undefined): S {
+  if (!isOmissionBinding(b) || !('effort' in settings)) return settings;
+  const out = { ...settings };
+  delete out.effort;
+  return out;
+}
+
+/**
  * What a rebuilt brief states about its binding: the source and effective profiles, the rule, the policy and the
  * warning, never a hash or a credential. The brief JSON carries it as `binding`, and its Markdown as an
  * "Execution profile" section, so the worker reads the same warning as the claim response.
@@ -796,6 +850,15 @@ export function staleArtifactProblems(set: HandoverArtifacts, b: PendingBinding 
   for (const k of ['codex', 'opencode'] as const) {
     if (k === t.runner && r[k] === undefined) out.push(`response lacks the ${k} block`);
     if (k !== t.runner && r[k] !== undefined) out.push(`response carries a stale ${k} block`);
+  }
+  // Task 3.7: an omission binding hands over no effort anywhere a worker composes its command from.
+  out.push(...omissionRecordProblems(b));
+  if (isOmissionBinding(b)) {
+    const block = r['opencode'] as { settings?: Record<string, unknown>; profile?: Record<string, unknown> } | undefined;
+    if (block?.settings && 'effort' in block.settings) out.push('response opencode.settings carries a default effort for an omission binding');
+    if (block?.profile && (block.profile['effort'] !== null || block.profile['effortAction'] !== 'omit')) out.push('response opencode.profile does not state the omitted effort');
+    const conflict = templateEffortConflict(typeof block?.settings?.['command'] === 'string' ? block.settings['command'] : undefined);
+    if (conflict) out.push(`${conflict} for an omission binding`);
   }
   if ((t.commitPolicy === 'daemon') !== (set.env['ORCH_COMMIT_POLICY'] === 'daemon')) out.push(`environment ORCH_COMMIT_POLICY does not match ${t.commitPolicy}`);
   // An empty value is the isolation environment's deletion marker (the runner removes it), not a credential.

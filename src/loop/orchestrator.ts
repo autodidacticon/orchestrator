@@ -84,6 +84,8 @@ import {
   boundView,
   briefBindingOf,
   completeBinding,
+  omissionRecordProblems,
+  omissionSafeSettings,
   checkNegotiation,
   checkRunnerFilter,
   credentialHashOf,
@@ -2627,8 +2629,11 @@ export class Orchestrator implements OrchestratorCore {
     const backedOff = bound ? backoffFor(launch, bound.target, this.now()) : undefined;
     // Task 3.6: the target must satisfy the launch's execution constraints (its access and, for a remote launch, the
     // push/seal contract) under its runner's authorized commit policy; nothing is weakened to make it fit.
-    const constrained = bound ? executionConstraintRefusal({ launchAccess: accessOf(launch), ...(workerAccess ? { workerAccess } : {}), target: bound.target }) : undefined;
+    const constrained = bound ? executionConstraintRefusal({ launchAccess: accessOf(launch), ...(workerAccess ? { workerAccess } : {}), target: bound.target, ...this.opencodeCommandFact() }) : undefined;
     if (constrained) return { ok: false, ...constrained, alternatives: [] };
+    // Task 3.7: a null final effort only ever comes from an exact omission rule on an unadjustable OpenCode target.
+    const omissionProblem = bound ? omissionRecordProblems(bound)[0] : undefined;
+    if (omissionProblem) return { ok: false, reason: 'invalidOmission', detail: omissionProblem, alternatives: [] };
     if (bound && backedOff) return { ok: false, reason: 'bindingBackoff', detail: `preparing this launch for ${bound.target.runner} ${bound.target.model} failed repeatedly (${backedOff.reason}); it is not bound to that target again before ${new Date(backedOff.until).toISOString()}`, alternatives: [] };
     if (bound) return { ok: true, result: r, bound };
     if (r.outcome === 'unavailable') return { ok: false, reason: r.reason, detail: r.detail, alternatives: r.alternatives };
@@ -2772,7 +2777,7 @@ export class Orchestrator implements OrchestratorCore {
           const bound = bindingOf(this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile!, (k) => this.commitPolicyFor(k));
           // Task 3.6: a target the run's access rules out is not work coming for this worker. No launch exists yet,
           // so the run's access stands for the launch's.
-          return bound !== undefined && !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target });
+          return bound !== undefined && !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target, ...this.opencodeCommandFact() });
         }).length
       : exactKinds.reduce((n, k) => n + facts.preparingByKind[k], 0);
     const workingKinds = negotiation.available ? [profile!.runner] : exactKinds;
@@ -2884,7 +2889,7 @@ export class Orchestrator implements OrchestratorCore {
       ...(runnerOf(launch) === 'codex' ? { codex: { settings: this.effective().config.runner.codex, maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } } : {}),
       // An opencode loop likewise composes the same `opencode run` and per-launch config; `allowedTools` are the rules the derived permission ruleset comes from.
       ...(runnerOf(launch) === 'opencode'
-        ? { opencode: { settings: this.effective().config.runner.opencode, allowedTools: this.openCodeAllowedTools(), maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } }
+        ? { opencode: { settings: omissionSafeSettings(this.effective().config.runner.opencode, b), allowedTools: this.openCodeAllowedTools(), maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } }
         : {}),
       ...(runnerOf(launch) === 'claude-code' && b ? { claudeCode: profile } : {}),
     };
@@ -2922,7 +2927,7 @@ export class Orchestrator implements OrchestratorCore {
   private settingsOf(launch: Launch): unknown {
     const kind = runnerOf(launch);
     if (kind === 'codex') return { codex: this.effective().config.runner.codex };
-    if (kind === 'opencode') return { opencode: this.effective().config.runner.opencode, allowedTools: this.openCodeAllowedTools() };
+    if (kind === 'opencode') return { opencode: omissionSafeSettings(this.effective().config.runner.opencode, launch.binding ?? launch.pendingBinding), allowedTools: this.openCodeAllowedTools() };
     return {};
   }
 
@@ -3325,7 +3330,13 @@ export class Orchestrator implements OrchestratorCore {
    * authorized for now against the recorded one, and a remote launch's push/seal contract. Undefined when it does.
    */
   private constraintProblem(launch: Launch, b: PendingBinding): ReturnType<typeof executionConstraintRefusal> {
-    return executionConstraintRefusal({ launchAccess: accessOf(launch), workerAccess: b.access, target: b.target, authorizedCommitPolicy: this.commitPolicyFor(b.target.runner) });
+    return executionConstraintRefusal({ launchAccess: accessOf(launch), workerAccess: b.access, target: b.target, authorizedCommitPolicy: this.commitPolicyFor(b.target.runner), ...this.opencodeCommandFact() });
+  }
+
+  /** Task 3.7: the OpenCode command template in force, which an omission target's route must not let send an effort. */
+  private opencodeCommandFact(): { opencodeCommand?: string } {
+    const command = this.effective().config.runner.opencode.command;
+    return command === undefined ? {} : { opencodeCommand: command };
   }
 
   async settleNegotiatedBindings(): Promise<void> {
