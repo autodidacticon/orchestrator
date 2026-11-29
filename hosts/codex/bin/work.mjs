@@ -10,12 +10,19 @@
 //
 //   orchestrator-work [--runner codex|opencode] [--workers N] [--run-tag T] [--capacity C] [--url URL]
 //                     [--repo DIR] [--idle-exit-ms MS] [--poll-ms MS] [--max-failures N] [--max-silence-ms MS]
-//                     [--gap-after-ms MS]
+//                     [--gap-after-ms MS] [--execution-profile FILE] [--bind-wait-ms MS]
+//
+// With an execution profile (--execution-profile FILE or ORCH_EXECUTION_PROFILE, a JSON file the operator writes for
+// this worker environment; never derived from a chat model), each cycle reads POST /v1/claims/preview, stops on the
+// worker-specific verdict, and sends a negotiated claim with a claim key kept per worker for the process lifetime. A
+// pending binding (202) is repeated with bounded backoff, and a translated binding's warning is printed once before
+// the agent starts. See openspec/changes/provider-profile-equivalence and docs/local-profile-negotiation.md.
 //
 // Dependency-light: node built-ins plus the orchestrator package this file ships in, found the
 // way bin/orchestrator.mjs finds it (a checkout, the host-local install, else npx at the pinned
 // version). Start it from a shell; a background process outliving an agent turn is unverified.
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { createWriteStream, existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -34,6 +41,14 @@ export const DEFAULT_GAP_AFTER_MS = 60_000;
 export const REPORT_GRACE_MS = 30_000;
 /** SIGTERM to SIGKILL. */
 export const KILL_GRACE_MS = 5000;
+/** The execution-profile protocol this loop speaks (EXECUTION_PROFILE_PROTOCOL in src/runner/equivalence.ts). */
+export const EXECUTION_PROFILE_PROTOCOL = 1;
+/** How long one cycle repeats a pending negotiated claim (202) at most, whatever its receipt's expiry says (--bind-wait-ms). */
+export const DEFAULT_BIND_WAIT_MS = 120_000;
+/** The longest pause between two repeats of a pending negotiated claim. */
+export const BIND_BACKOFF_CAP_MS = 5000;
+/** How long past a receipt's expiresAt a cycle still repeats: the daemon rolls an expired reservation back on its next tick. */
+const BIND_EXPIRY_GRACE_MS = 5000;
 const hostDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 function readJson(file) {
@@ -91,6 +106,8 @@ export function parseWorkArgs(argv) {
       'max-failures': { type: 'string', default: '3' },
       'max-silence-ms': { type: 'string' },
       'gap-after-ms': { type: 'string', default: String(DEFAULT_GAP_AFTER_MS) },
+      'execution-profile': { type: 'string' },
+      'bind-wait-ms': { type: 'string', default: String(DEFAULT_BIND_WAIT_MS) },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
@@ -115,7 +132,94 @@ export function parseWorkArgs(argv) {
     maxSilenceMs: values['max-silence-ms'] === undefined ? undefined : Math.max(0, Number(values['max-silence-ms']) || 0),
     // A step of the loop's clock longer than this is a sleep and is left out of the silence. 0 turns the rule off.
     gapAfterMs: Math.max(0, Number(values['gap-after-ms']) || 0),
+    // The operator's execution profile for this worker environment, by path; undefined keeps the legacy exact loop.
+    executionProfileFile: values['execution-profile'] || process.env.ORCH_EXECUTION_PROFILE || undefined,
+    bindWaitMs: Math.max(1000, Number(values['bind-wait-ms']) || DEFAULT_BIND_WAIT_MS),
   };
+}
+
+/**
+ * The configured execution profile, parsed from the file's text and checked against the loop's kind: an object with
+ * protocol EXECUTION_PROFILE_PROTOCOL, runner equal to `kind` and a nonempty inventory. The daemon validates the rest
+ * (and computes the digest); this check only refuses at startup a file that could never negotiate for this loop.
+ * Throws with a message naming the problem.
+ */
+export function loadExecutionProfile(text, kind) {
+  let p;
+  try {
+    p = JSON.parse(text);
+  } catch (err) {
+    throw new Error(`the execution profile is not JSON: ${err?.message ?? err}`);
+  }
+  if (p === null || typeof p !== 'object' || Array.isArray(p)) throw new Error('the execution profile must be a JSON object');
+  if (p.protocol !== EXECUTION_PROFILE_PROTOCOL) throw new Error(`the execution profile's protocol ${JSON.stringify(p.protocol)} is not ${EXECUTION_PROFILE_PROTOCOL}, the protocol this loop speaks`);
+  if (p.runner !== kind) throw new Error(`the execution profile is for runner ${JSON.stringify(p.runner)}, but this loop runs ${kind}`);
+  if (!Array.isArray(p.inventory) || p.inventory.length === 0) throw new Error('the execution profile lists no inventory entry');
+  return p;
+}
+
+/** A fresh claim key: 32 random bytes, base64url (43 characters, inside the daemon's 16..256). Never logged. */
+export function newClaimKey() {
+  return randomBytes(32).toString('base64url');
+}
+
+/**
+ * What to claim after a preview (POST /v1/claims/preview), as `{ claim, taskId? }`:
+ * - `negotiated` when the run can negotiate and the worker has its own pending binding or a negotiated candidate (no
+ *   task named: the claim picks the oldest it can bind, which is the preview's order);
+ * - `exact` with the task named when the only candidates are exact ones on the negotiated path (a `profilePolicy:
+ *   exact` task on this runner, which an unnamed negotiated claim declines);
+ * - `exact` without a task when the preview says to claim exactly (equivalence off, spawn/mixed, or a held launch)
+ *   and something is claimable;
+ * - `none` when there is nothing to claim.
+ */
+export function claimPlan(p) {
+  const eligible = Array.isArray(p?.eligible) ? p.eligible : [];
+  if (p?.claimWith === 'negotiated') {
+    if (p.pendingBinding || eligible.some((e) => e.claim === 'negotiated')) return { claim: 'negotiated' };
+    const exact = eligible.find((e) => e.claim === 'exact');
+    return exact ? { claim: 'exact', taskId: exact.taskId } : { claim: 'none' };
+  }
+  // A held launch is handed back by the claim that made it: a negotiated one only to its own key, an exact one by an
+  // exact claim (a negotiated request for it is refused with workerHoldsLaunch, and the loop then claims exactly).
+  if (p?.held) return p.negotiation?.available ? { claim: 'negotiated', thenExact: true } : { claim: 'exact' };
+  return eligible.length > 0 ? { claim: 'exact' } : { claim: 'none' };
+}
+
+/**
+ * The pause before repeat `n` (0-based) of a pending negotiated claim: the receipt's `retryAfterMs` (at least 100ms),
+ * doubled each repeat, never above `capMs`.
+ */
+export function bindBackoffMs(n, retryAfterMs, capMs = BIND_BACKOFF_CAP_MS) {
+  const first = Math.max(100, Number.isFinite(Number(retryAfterMs)) ? Number(retryAfterMs) : 1000);
+  return Math.min(capMs, first * 2 ** Math.min(n, 20));
+}
+
+/**
+ * The time after which a cycle stops repeating a pending claim: `bindWaitMs` from `startedAt`, and no later than the
+ * receipt's `expiresAt` plus a short grace (the daemon rolls an expired reservation back; the next cycle previews again).
+ */
+export function bindDeadline(startedAt, receipt, bindWaitMs) {
+  const cap = startedAt + bindWaitMs;
+  const exp = Number(receipt?.expiresAt);
+  return Number.isFinite(exp) && exp > 0 ? Math.min(cap, exp + BIND_EXPIRY_GRACE_MS) : cap;
+}
+
+const profileText = (p) => (p ? `${p.runner ?? '?'}/${p.model ?? '?'}/${p.effort === null || p.effort === undefined ? 'no effort' : p.effort}` : '?');
+
+/**
+ * The single warning line for a translated binding (the claim's `binding`), or undefined for an exact binding or none:
+ * the daemon's message with the warning id, the rule, the requested and the effective profile. A target without
+ * adjustable effort reads "no effort", never the requested level.
+ */
+export function translationWarning(binding) {
+  const w = binding?.warning;
+  if (!w || binding.outcome === 'exact') return undefined;
+  const l = w.effortLoss;
+  const loss = l ? `; effort ${l.direction === 'omitted' ? `requested ${l.requested}; the target has no adjustable effort` : `${l.requested} -> ${l.effective} (${l.direction})`}` : '';
+  const requested = binding.source ?? w.requested;
+  const effective = binding.target ?? w.effective;
+  return `WARNING profile translated (warning ${w.id}, rule ${w.ruleId ?? binding.ruleId ?? '?'}): requested ${profileText(requested)}, executing ${profileText(effective)}${loss}${w.message ? `: ${w.message}` : ''}`;
 }
 
 /**
@@ -397,9 +501,9 @@ export function makeAdapter(kind, mod) {
 }
 
 /** The API credential for a route: ORCH_WORKER_TOKEN on a worker route, else ORCH_OPERATOR_TOKEN; none when unset. Mirrors src/agent/auth.ts clientAuthHeaders. */
-function authHeaders(route) {
+export function authHeaders(route) {
   const p = String(route).split('?')[0];
-  const worker = p === '/v1/claims' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
+  const worker = p === '/v1/claims' || p === '/v1/claims/preview' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
   const token = (process.env[worker ? 'ORCH_WORKER_TOKEN' : 'ORCH_OPERATOR_TOKEN'] ?? '').trim();
   return token ? { authorization: `Bearer ${token}` } : {};
 }
@@ -453,6 +557,18 @@ export async function runWork(opts, mods) {
   const active = new Map();
   let stopping = false;
   const outcomes = [];
+  // The operator's profile for this worker environment (opts.executionProfile wins over the file, for embedding callers).
+  const profile = opts.executionProfile ?? (opts.executionProfileFile ? loadExecutionProfile(await readFile(opts.executionProfileFile, 'utf8'), kind) : undefined);
+  // One claim key per worker id for the life of this process: a repeat after a 202, a network failure or a lost answer
+  // presents the same key, so the daemon hands the binding back to its owner. Never logged, never in a prompt.
+  const claimKeys = new Map();
+  const claimKeyOf = (workerId) => {
+    if (!claimKeys.has(workerId)) claimKeys.set(workerId, newClaimKey());
+    return claimKeys.get(workerId);
+  };
+  const warned = new Set();
+  // Set once a preview answered 404 (a daemon without the route): the loop then claims exactly, as before.
+  let previewMissing = false;
 
   const onSignal = (sig) => {
     if (stopping) return;
@@ -477,13 +593,26 @@ export async function runWork(opts, mods) {
 
   /** One claimed launch: compose, run, post usage, hand back what the agent did not report. 'started' | 'startFailed' | 'contended' | 'noReport' | 'hung'. */
   async function work(workerId, c) {
+    // A claim is executed only by the kind it names: a bound negotiated launch names its target runner, which must be this loop's.
+    const named = c.binding?.target?.runner ?? c.runner;
+    if (named !== undefined && named !== kind) {
+      await release(c, `the claim is for runner ${named}; this loop runs ${kind}`, true);
+      return 'startFailed';
+    }
     const blk = adapter.block(c);
     if (!blk) {
       await release(c, `the daemon sent no ${kind} settings with the claim (an older daemon)`, false);
       return 'startFailed';
     }
+    // The translation warning, once per binding, before anything of the agent runs (pull-runner "Negotiation protocol compatibility").
+    const warning = translationWarning(c.binding);
+    if (warning && !warned.has(c.binding.warning.id)) {
+      warned.add(c.binding.warning.id);
+      log(`${workerId}: ${c.taskId} ${warning}`);
+    }
     const orchDir = path.join(c.worktree, '.orchestrator');
-    const launch = { worktree: c.worktree, launchId: c.launchId, taskId: c.taskId, token: c.token, model: c.model, effort: c.effort, checkCommand: c.brief?.checkCommand };
+    // A negotiated omission binding states effort null: the agent gets no effort at all, never a default.
+    const launch = { worktree: c.worktree, launchId: c.launchId, taskId: c.taskId, token: c.token, model: c.model, effort: c.effort ?? undefined, checkCommand: c.brief?.checkCommand };
     const extraEnv = await adapter.prepare(launch, blk);
     const brief = await readFile(c.briefPath ?? path.join(orchDir, 'brief.md'), 'utf8').catch(() => '');
     const promptFile = path.join(orchDir, `${kind}-work-prompt.md`);
@@ -649,21 +778,9 @@ export async function runWork(opts, mods) {
   async function cycle(workerId) {
     const st = loopState.get(workerId) ?? { failures: 0, quietSince: undefined };
     loopState.set(workerId, st);
+    if (profile && !previewMissing) return profileCycle(workerId, st);
     const c = await http('POST', '/v1/claims', { workerId, access: 'local', runner: kind });
-    if (c.status === 200) {
-      st.quietSince = undefined;
-      const result = await work(workerId, c.body);
-      outcomes.push({ worker: workerId, taskId: c.body.taskId, launchId: c.body.launchId, result });
-      // A contended start still counts, so a database that stays locked cannot spin the loop forever.
-      st.failures = result === 'started' ? 0 : st.failures + 1;
-      if (st.failures >= opts.maxFailures) {
-        log(`${workerId}: ${st.failures} launches in a row ended without ${kind} running or reporting; this loop stops`);
-        return 'stop';
-      }
-      // Back off a little after a contended start so the other agent's startup can finish.
-      if (result === 'contended') await sleep(500 + Math.floor(Math.random() * 1000));
-      return 'continue';
-    }
+    if (c.status === 200) return afterClaim(workerId, st, c.body);
     if (c.status !== 404 && c.status !== 409) log(`${workerId}: claim -> ${c.status} ${JSON.stringify(c.body).slice(0, 200)}`);
     const s = await http('GET', '/v1/status');
     if (s.status === 200) {
@@ -674,22 +791,134 @@ export async function runWork(opts, mods) {
         return 'stop';
       }
       st.quietSince = v.quiet ? (st.quietSince ?? now) : undefined;
-      // Long-poll for a newly parked or ended launch, so a new launch is claimed promptly. Only those kinds wake the poll: every claim appends operator.claim, and idle loops would wake each other.
-      // latestSeq is the durable sequence number, so the cursor names no event a crash could give to another. See specs/state-backend "Durable cursor in the status".
-      await http('GET', `/v1/events?after=${Number(s.body.latestSeq ?? 0)}&limit=1&kinds=${WAKE_KINDS}&wait=${opts.pollMs}`);
+      await waitForWork(s.body.latestSeq);
     }
     await sleep(250);
     return 'continue';
   }
 
-  log(`${opts.workers} ${kind} loop(s) as ${opts.runTag}-1..${opts.workers} against ${base}`);
+  /** Long-poll for a newly parked or ended launch, so a new launch is claimed promptly. */
+  async function waitForWork(latestSeq) {
+    // Only those kinds wake the poll: every claim appends operator.claim, and idle loops would wake each other.
+    // latestSeq is the durable sequence number, so the cursor names no event a crash could give to another. See specs/state-backend "Durable cursor in the status".
+    await http('GET', `/v1/events?after=${Number(latestSeq ?? 0)}&limit=1&kinds=${WAKE_KINDS}&wait=${opts.pollMs}`);
+  }
+
+  /** A claim answered 200: work it, and count a launch that ended without the agent running or reporting. */
+  async function afterClaim(workerId, st, body) {
+    st.quietSince = undefined;
+    const result = await work(workerId, body);
+    outcomes.push({ worker: workerId, taskId: body.taskId, launchId: body.launchId, result, ...(body.binding ? { bindingId: body.binding.bindingId, outcome: body.binding.outcome } : {}) });
+    // A contended start still counts, so a database that stays locked cannot spin the loop forever.
+    st.failures = result === 'started' ? 0 : st.failures + 1;
+    if (st.failures >= opts.maxFailures) {
+      log(`${workerId}: ${st.failures} launches in a row ended without ${kind} running or reporting; this loop stops`);
+      return 'stop';
+    }
+    // Back off a little after a contended start so the other agent's startup can finish.
+    if (result === 'contended') await sleep(500 + Math.floor(Math.random() * 1000));
+    return 'continue';
+  }
+
+  /**
+   * A negotiated claim: the configured profile and this worker's claim key, with the revisions the preview saw. A 202
+   * (the binding is being prepared) is repeated with the identical body after the receipt's retryAfterMs, doubling to
+   * BIND_BACKOFF_CAP_MS, until it answers otherwise or bindDeadline passes. Returns the last answer, or `{ status: 0 }`
+   * when the wait ended (deadline or stop) with the binding still pending; the next cycle previews again and repeats it.
+   */
+  async function negotiate(workerId, pv) {
+    const body = {
+      workerId,
+      access: 'local',
+      runner: kind,
+      executionProfile: profile,
+      claimKey: claimKeyOf(workerId),
+      ...(typeof pv.graphRev === 'string' ? { graphRev: pv.graphRev } : {}),
+      ...(typeof pv.policyDigest === 'string' ? { policyDigest: pv.policyDigest } : {}),
+    };
+    let r = await http('POST', '/v1/claims', body);
+    if (r.status !== 202) return r;
+    const startedAt = Date.now();
+    const deadline = bindDeadline(startedAt, r.body, opts.bindWaitMs);
+    log(`${workerId}: ${r.body.taskId} binding ${r.body.bindingId} is being prepared; repeating the claim with backoff`);
+    for (let n = 0; !stopping; n++) {
+      const wait = bindBackoffMs(n, r.body.retryAfterMs);
+      if (Date.now() + wait > deadline) {
+        log(`${workerId}: ${r.body.taskId} binding ${r.body.bindingId} still pending after ${Date.now() - startedAt}ms; previewing again`);
+        return { status: 0, body: r.body };
+      }
+      await sleep(wait);
+      if (stopping) break;
+      r = await http('POST', '/v1/claims', body);
+      if (r.status !== 202) return r;
+    }
+    return { status: 0, body: r.body };
+  }
+
+  /**
+   * One cycle of a loop with an execution profile: read this worker's preview, claim what it offers (negotiated or
+   * exact), and otherwise stop or wait on the worker-specific verdict, never on workByKind. A daemon without the
+   * preview route (404) turns the loop back to the legacy exact cycle. A refused profile stops the loop: retrying the
+   * same file cannot succeed.
+   */
+  async function profileCycle(workerId, st) {
+    const pv = await http('POST', '/v1/claims/preview', { workerId, access: 'local', runner: kind, executionProfile: profile });
+    if (pv.status === 404) {
+      previewMissing = true;
+      log(`${workerId}: the daemon has no claims preview (an older daemon); claiming exactly without the execution profile`);
+      return 'continue';
+    }
+    if (pv.status >= 400 && pv.status < 500) {
+      log(`${workerId}: the daemon refused this loop's execution profile: ${pv.status} ${pv.body.code ?? ''} ${pv.body.error ?? pv.body.reason ?? ''}; this loop stops`);
+      return 'stop';
+    }
+    if (pv.status === 200) {
+      const plan = claimPlan(pv.body);
+      let r;
+      if (plan.claim === 'negotiated') {
+        r = await negotiate(workerId, pv.body);
+        if (r.status === 200) return afterClaim(workerId, st, r.body);
+        const code = r.body?.code;
+        if (r.status === 400 || code === 'disallowedTarget' || code === 'profileChanged') {
+          log(`${workerId}: negotiated claim -> ${r.status} ${code ?? ''} ${r.body?.error ?? ''}; this loop stops`);
+          return 'stop';
+        }
+        if (r.status !== 0 && r.status !== 404) log(`${workerId}: negotiated claim -> ${r.status} ${code ?? ''} ${r.body?.error ?? ''}`.trimEnd());
+        if (r.status === 0) return 'continue';
+      }
+      if (plan.claim === 'exact' || (plan.thenExact && r?.body?.code === 'workerHoldsLaunch')) {
+        r = await http('POST', '/v1/claims', { workerId, access: 'local', runner: kind, ...(plan.taskId ? { taskId: plan.taskId } : {}) });
+        if (r.status === 200) return afterClaim(workerId, st, r.body);
+        if (r.status !== 404 && r.status !== 409) log(`${workerId}: claim -> ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);
+      }
+      const now = Date.now();
+      const verdict = typeof pv.body.verdict === 'string' ? pv.body.verdict : undefined;
+      const v = stopByWorkVerdict(verdict, st.quietSince, now, opts.idleExitMs, kind);
+      if (v.stop) {
+        log(`${workerId}: stops: ${v.why} (this worker's preview verdict)`);
+        return 'stop';
+      }
+      st.quietSince = v.quiet ? (st.quietSince ?? now) : undefined;
+    } else {
+      log(`${workerId}: preview -> ${pv.status}; retrying`);
+    }
+    const s = await http('GET', '/v1/status');
+    if (s.status === 200) await waitForWork(s.body.latestSeq);
+    await sleep(250);
+    return 'continue';
+  }
+
+  log(
+    `${opts.workers} ${kind} loop(s) as ${opts.runTag}-1..${opts.workers} against ${base}${profile ? `; execution profile ${kind} with ${profile.inventory.length} inventory entr${profile.inventory.length === 1 ? 'y' : 'ies'} (${profile.inventory.map((e) => e.model).join(', ')}): stop rule from the claims preview` : ''}`,
+  );
   await Promise.all(Array.from({ length: opts.workers }, (_, i) => loop(i + 1)));
   return { runTag: opts.runTag, runner: kind, workers: opts.workers, outcomes };
 }
 
 const USAGE = `usage: orchestrator-work [--runner <codex|opencode>] [--workers N] [--run-tag T] [--capacity C]
                          [--url URL] [--repo DIR] [--idle-exit-ms MS] [--poll-ms MS] [--max-failures N]
-                         [--max-silence-ms MS] [--gap-after-ms MS]
+                         [--max-silence-ms MS] [--gap-after-ms MS] [--execution-profile FILE]
+                         [--bind-wait-ms MS]
 Claims launches of one runner kind from the orchestrator daemon and runs the agent CLI for each:
 codex exec for --runner codex (the default), opencode run for --runner opencode. The daemon is
 found by --url, ORCH_URL, or the run directory of --repo (default: the current directory).
@@ -698,7 +927,13 @@ output for the silence limit. --max-silence-ms MS fixes it (0 is off). Without i
 the daemon's health.stuckFailAfterMs: the claim's value first, then budgets.stuckFailAfterMs from
 status at every poll; 0 there, or a claim with no health field, means 45 minutes.
 A step of the loop's own clock longer than --gap-after-ms (default 60000; 0 is off) is a sleep of
-this machine, and is left out of the agent's silence.\n`;
+this machine, and is left out of the agent's silence.
+--execution-profile FILE (or ORCH_EXECUTION_PROFILE) names a JSON execution profile (protocol 1, runner
+equal to --runner, the models this worker environment runs) for profile negotiation in a pull run with
+runner.profileEquivalence on. The loop then reads POST /v1/claims/preview each cycle, stops on that
+worker-specific verdict, claims translated work with a claim key kept for the process lifetime, repeats
+a pending (202) claim with backoff for at most --bind-wait-ms (default 120000), and prints one WARNING
+line per translated binding before the agent starts. Without it the loop claims exactly, as before.\n`;
 
 async function main() {
   let opts;
@@ -711,6 +946,14 @@ async function main() {
   if (opts.help) {
     process.stdout.write(USAGE);
     return;
+  }
+  if (opts.executionProfileFile) {
+    try {
+      loadExecutionProfile(readFileSync(opts.executionProfileFile, 'utf8'), opts.runner);
+    } catch (err) {
+      process.stderr.write(`orchestrator-work: --execution-profile ${opts.executionProfileFile}: ${err?.message ?? err}\n`);
+      process.exit(2);
+    }
   }
   const mods = packageModules(opts.runner);
   if (!mods || mods.reexec) {
