@@ -324,7 +324,7 @@ export interface StatusReport {
   preparingByKind: Record<RunnerKind, number>;
   /** Per runner kind, whether a worker loop has work in sight, with the counts behind it; every kind present. See specs/operator-control "Work verdict". */
   workByKind: Record<RunnerKind, KindWork>;
-  workers: Array<{ id: string; launchId: string; taskId: Id; claimedAt: number }>;
+  workers: Array<{ id: string; launchId: string; taskId: Id; claimedAt: number; native?: { coordinator: string; child?: string } }>;
   /** Tracker sync: the recorded tracker, pending effects, and effects that failed at the retry cap. */
   tracker: TrackerRecord | undefined;
   outboxPending: number;
@@ -336,7 +336,7 @@ export interface StatusReport {
   /** The daemon's own life: quiescence, idle time, and the configured window. See specs/operator-control "Idle exit". */
   idle: { quiescent: boolean; idleMs: number; exitAfterMs: number };
   /** Live session attachments and the claimed launches each holds. See specs/operator-control "Session attachments". */
-  attachments: Array<{ id: string; pids: number[]; since: number; launches: string[] }>;
+  attachments: Array<Pick<Attachment, 'id' | 'pids' | 'since' | 'session'> & { launches: string[] }>;
   /** The effective configuration with provenance, the detection record, and the keys still unresolved. See specs/operator-control "Status report: configuration". */
   config: ConfigReport['config'];
   toolchain: ToolchainRecord | undefined;
@@ -567,13 +567,26 @@ export class Orchestrator implements OrchestratorCore {
   // ---- session attachments (specs/operator-control "Session attachments") ----
 
   /** Register or refresh a session's attachment; `attachment.started` on first sight or after an end. */
-  attach(a: { id: string; pids: number[] }): void {
+  attach(a: Pick<Attachment, 'id' | 'pids' | 'session'>): ApiResponse {
     const existing = this.store.listAttachments().find((x) => x.id === a.id);
+    if (existing?.ended) return { status: 409, body: { error: 'attachment has ended; wait for reconcile before registering again' } };
+    if (existing?.session && (a.session?.host !== existing.session.host || a.session.id !== existing.session.id)) {
+      return { status: 409, body: { error: 'attachment session identity cannot change or be removed' } };
+    }
     const now = this.now();
     this.store.transaction(() => {
-      if (!existing || existing.ended) this.store.appendEvent({ kind: 'attachment.started', payload: { id: a.id, pids: a.pids } }, now);
-      this.store.putAttachment({ id: a.id, pids: a.pids, since: existing && !existing.ended ? existing.since : now });
+      if (!existing || (!existing.session && a.session)) this.store.appendEvent({ kind: 'attachment.started', payload: { ...a } }, now);
+      this.store.putAttachment({ ...a, since: existing?.since ?? now });
     });
+    return { status: 200, body: { ok: true, ...a, nativeWorkers: 1 } };
+  }
+
+  endAttachmentsBySession(session: NonNullable<Attachment['session']>, reason: string): string[] {
+    const ended: string[] = [];
+    for (const a of this.store.listAttachments()) {
+      if (a.session?.host === session.host && a.session.id === session.id && this.endAttachment(a.id, reason)) ended.push(a.id);
+    }
+    return ended;
   }
 
   endAttachment(id: string, reason: string): boolean {
@@ -593,7 +606,7 @@ export class Orchestrator implements OrchestratorCore {
   endAttachmentsByPids(pids: number[], reason: string): string[] {
     const ended: string[] = [];
     for (const a of this.store.listAttachments()) {
-      if (a.ended || !sessionEndMatches(pids, a.pids)) continue;
+      if (a.ended || a.session || !sessionEndMatches(pids, a.pids)) continue;
       this.store.putAttachment({ ...a, ended: { at: this.now(), reason } });
       ended.push(a.id);
     }
@@ -607,12 +620,12 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /** Live attachments with the claimed launches each holds. */
-  attachments(): Array<{ id: string; pids: number[]; since: number; launches: string[] }> {
+  attachments(): Array<Pick<Attachment, 'id' | 'pids' | 'since' | 'session'> & { launches: string[] }> {
     const live = this.store.listLaunches({ status: 'live' });
     return this.store
       .listAttachments()
       .filter((a) => !a.ended)
-      .map((a) => ({ id: a.id, pids: a.pids, since: a.since, launches: live.filter((l) => l.worker?.attachment === a.id).map((l) => l.launchId) }));
+      .map((a) => ({ id: a.id, pids: a.pids, since: a.since, ...(a.session ? { session: a.session } : {}), launches: live.filter((l) => l.worker?.attachment === a.id).map((l) => l.launchId) }));
   }
 
   /** A session is attached while some live attachment's own process is alive. */
@@ -634,7 +647,7 @@ export class Orchestrator implements OrchestratorCore {
         await this.release(l.launchId, `session ended (${a.ended.reason})`, { keep: true, reasonCode: 'sessionEnded' });
       }
       this.store.transaction(() => {
-        this.store.appendEvent({ kind: 'attachment.ended', payload: { id: a.id, pids: a.pids, reason: a.ended?.reason, since: a.since } }, this.now());
+        this.store.appendEvent({ kind: 'attachment.ended', payload: { id: a.id, pids: a.pids, ...(a.session ? { session: a.session } : {}), reason: a.ended?.reason, since: a.since } }, this.now());
         this.store.deleteAttachment(a.id);
       });
     }
@@ -1445,6 +1458,33 @@ export class Orchestrator implements OrchestratorCore {
     this.storeUsage(cur, { ...read });
   }
 
+  /** Durable mapping for a single fresh native child. Identity is owned by the coordinator attachment. */
+  nativeLaunch(launchId: string, attachment: string, workerId: string): ApiResponse {
+    const launch = this.store.getLaunch(launchId);
+    const owner = this.store.listAttachments().find((a) => a.id === attachment && !a.ended);
+    if (!launch) return { status: 404, body: { error: 'no such launch' } };
+    if (!owner?.session || launch.worker?.attachment !== attachment || launch.worker.id !== workerId || launch.worker.native?.coordinator !== owner.session.id) {
+      return { status: 409, body: { error: 'native launch belongs to another coordinator or worker' } };
+    }
+    return { status: 200, body: { launchId, workerId, taskId: launch.taskId, state: launch.status, taskState: this.entry(launch.taskId).status.kind, model: launch.model, native: launch.worker.native } };
+  }
+
+  bindNativeChild(launchId: string, attachment: string, workerId: string, child: string): ApiResponse {
+    const owned = this.nativeLaunch(launchId, attachment, workerId);
+    if (owned.status !== 200) return owned;
+    const launch = this.store.getLaunch(launchId)!;
+    const native = launch.worker!.native!;
+    if (native.child === child) return { status: 200, body: { ...owned.body, repeated: true } };
+    if (launch.status !== 'live' || native.child || child === native.coordinator || this.store.listLaunches().some((l) => l.worker?.native?.child === child)) {
+      return { status: 409, body: { error: 'bind a fresh child to a live launch exactly once; this child or launch is already bound' } };
+    }
+    this.store.transaction(() => {
+      this.store.appendEvent({ kind: 'launch.childBound', launchId, taskId: launch.taskId, payload: { workerId, coordinator: native.coordinator, child } }, this.now());
+      this.store.updateLaunch(launchId, { worker: { ...launch.worker!, native: { ...native, child } } });
+    });
+    return { status: 200, body: { ...owned.body, native: { ...native, child }, repeated: false } };
+  }
+
   /**
    * Usage a worker posts for the launch it claimed, after its agent exits. Spawned launches keep
    * the runner as the sole source; the first usage recorded wins. See specs/pull-runner "Worker usage".
@@ -2012,13 +2052,18 @@ export class Orchestrator implements OrchestratorCore {
    * Hand a parked launch to a worker. Idempotent per worker id. See specs/pull-runner
    * "Claim", "Worker identity", and "Access modes".
    */
-  async claim(opts: { workerId: string; taskId?: Id; access?: string; attachment?: string; runner?: unknown }): Promise<ApiResponse> {
+  async claim(opts: { workerId: string; taskId?: Id; access?: string; attachment?: string; runner?: unknown; native?: boolean }): Promise<ApiResponse> {
     const access = opts.access ?? 'local';
     if (!(RUNNER_ACCESSES as readonly string[]).includes(access)) return { status: 400, body: { error: `unknown access ${access}` } };
     // A worker of the other access cannot work this run's launches: refused before anything changes. See specs/pull-runner "Access modes".
     const runAccess = this.config.runner.access;
     if (access !== runAccess) {
       return { status: 409, body: { ok: false, reason: `this run is ${runAccess}; a worker with access ${access} cannot claim its launches`, access, runAccess } };
+    }
+    const attachment = this.store.listAttachments().find((a) => a.id === opts.attachment && !a.ended);
+    if (opts.attachment && !attachment) return { status: 409, body: { error: 'attachment is missing or ended; register before claiming' } };
+    if (opts.native && (access !== 'local' || opts.runner !== 'codex' || !attachment?.session)) {
+      return { status: 409, body: { error: 'native claims require a live Codex session attachment, local access and runner codex' } };
     }
     const workerId = String(opts.workerId ?? '').trim();
     if (!workerId) return { status: 400, body: { error: 'workerId is required' } };
@@ -2034,6 +2079,9 @@ export class Orchestrator implements OrchestratorCore {
       return e.lease?.launchId === l.launchId && (e.status.kind === 'running' || e.status.kind === 'waiting');
     });
     if (held) {
+      if ((held.worker?.native || opts.native) && (held.worker?.attachment !== opts.attachment || !held.worker?.native || !opts.native)) {
+        return { status: 409, body: { error: 'worker id is held by a different coordinator or execution mode' } };
+      }
       if (opts.taskId && opts.taskId !== held.taskId) {
         return { status: 409, body: { ok: false, reason: `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, launchId: held.launchId, taskId: held.taskId } };
       }
@@ -2061,7 +2109,7 @@ export class Orchestrator implements OrchestratorCore {
     const now = this.now();
     const lease = entry.lease;
     this.store.transaction(() => {
-      this.store.updateLaunch(launch!.launchId, { status: 'live', worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}) }, progressAt: now, lastSignal: 'claimed' });
+      this.store.updateLaunch(launch!.launchId, { status: 'live', worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}), ...(opts.native ? { native: { coordinator: attachment!.session!.id } } : {}) }, progressAt: now, lastSignal: 'claimed' });
       this.store.setEntry(launch!.taskId, { ...entry, lease: { ...lease, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
       this.store.appendEvent({ kind: 'launch.claimed', taskId: launch!.taskId, launchId: launch!.launchId, payload: { workerId, access } }, now);
     });
@@ -2112,6 +2160,7 @@ export class Orchestrator implements OrchestratorCore {
       branch: launch.branch,
       apiUrl: this.apiBaseUrl,
       workerId: launch.worker?.id,
+      ...(launch.worker?.native ? { native: launch.worker.native } : {}),
       runner: runnerOf(launch),
       commitPolicy: commitPolicyOf(launch),
       model: launch.model,
@@ -2488,7 +2537,7 @@ export class Orchestrator implements OrchestratorCore {
       prepareRetry,
       preparingByKind,
       workByKind,
-      workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt })),
+      workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : {}) })),
       tracker: trackerOf(this.store),
       ownershipPending: ownership,
       outboxPending: this.store.countOutbox('pending'),

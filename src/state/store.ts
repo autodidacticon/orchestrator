@@ -18,11 +18,14 @@ export function accessOf(launch: Pick<Launch, 'access'>): RunnerAccess {
 }
 
 /** A session's operator MCP server registered with the daemon: its pid chain and, once ended, why. */
+export interface CodexSession { host: 'codex'; id: string }
+
 export interface Attachment {
   id: string;
   /** The registering process's pid followed by its ancestors. */
   pids: number[];
   since: number;
+  session?: CodexSession;
   ended?: { at: number; reason: string };
 }
 
@@ -44,7 +47,7 @@ export interface Launch {
   /** Pull and mixed modes: when the launch was parked for a worker. See specs/pull-runner. */
   claimableAt?: number;
   /** Set when a worker claimed the launch; such a launch has no pid and is governed by its lease. */
-  worker?: { id: string; claimedAt: number; attachment?: string };
+  worker?: { id: string; claimedAt: number; attachment?: string; native?: { coordinator: string; child?: string } };
   /** The task's kept releases when this launch was created. See specs/pull-runner "Release". */
   interruptions?: number;
   endedAt?: number;
