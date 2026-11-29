@@ -176,9 +176,11 @@
         "test/loop/negotiation.test.ts",
         "test/loop/remote-claim.test.ts",
         "test/provider-profile-equivalence/task-3.5/**",
-        "openspec/changes/provider-profile-equivalence/evidence/task-3.5.md"
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.5.md",
+        "src/launch/launch.ts",
+        "src/runs/lifecycle.ts"
       ],
-      "note": null,
+      "note": "Scope extended for atomic portable marking at launch parking and truthful start results after a refused mode change. Preserve real shared launch/lifecycle conflicts.",
       "blockedBy": [
         224
       ]
