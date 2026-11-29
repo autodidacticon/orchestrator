@@ -49,6 +49,7 @@ import { pidAlive } from '../runner/subprocess.js';
 import { runTick } from './tick.js';
 import { clearPrepareRetry, defaultPrepareRunner, pendingPrepareRetries, type PrepareJob, type PrepareRunner, startPrepareCommand, stopPrepareJobs } from '../launch/prepare.js';
 import { deriveEffects } from '../tracker/effects.js';
+import { clearOwnership, ownershipPending } from '../tracker/ownership.js';
 import { budgetOverrides, ceilingUsd, costByTask, elapsedMs, exceedsTimeBudget, priceFor, priceUsage, runCostUsd, tokensOf, unmeteredLaunches, unpricedLaunches } from '../health/budgets.js';
 import { applyFingerprint, recordSignal } from '../health/progress.js';
 import { FINGERPRINT_PATTERN } from '../workspace/fingerprint.js';
@@ -328,6 +329,8 @@ export interface StatusReport {
   tracker: TrackerRecord | undefined;
   outboxPending: number;
   trackerErrors: TrackerError[];
+  /** Tasks waiting for the tracker to confirm ownership before launch. */
+  ownershipPending: Id[];
   /** Candidates skipped by the scope filter in the last admission pass; empty while paused. See specs/operator-control "Status report: deferred candidates". */
   deferred: Deferral[];
   /** The daemon's own life: quiescence, idle time, and the configured window. See specs/operator-control "Idle exit". */
@@ -521,6 +524,7 @@ export class Orchestrator implements OrchestratorCore {
 
   /** Nothing a tick would act on: no launch preparing, launching, live, or due to spawn; no verifier job unapplied; no pending cascade. */
   quiescent(): boolean {
+    if (ownershipPending(this).length) return false;
     if (this.store.listLaunches({ status: ['preparing', 'launching', 'live'] }).length) return false;
     // In spawn and mixed modes a parked launch will be spawned by a tick, now or after the window; in pull mode it waits for a worker and is durable.
     if (this.effectiveMode() !== 'pull' && this.store.listLaunches({ status: 'claimable' }).length) return false;
@@ -811,6 +815,7 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   recordTransition(id: Id, from: StatusKind, to: StatusKind, actor: Actor, trigger: string, extra: Record<string, unknown> = {}): number {
+    if (to === 'unstarted' || to === 'cancelled') clearOwnership(this.store, id);
     const seq = this.store.appendEvent({ kind: 'transition', taskId: id, payload: { from, to, actor, trigger, ...extra } }, this.now());
     this.log.info(`transition ${id}: ${from} -> ${to} (${actor}/${trigger})`, extra);
     this.deriveTrackerEffects(id, from, to, actor, trigger, seq, extra);
@@ -1144,9 +1149,18 @@ export class Orchestrator implements OrchestratorCore {
         return;
       }
     }
+    // Invalidate even acknowledged ownership on a revision change, including A -> B -> A
+    // reloads before a tick. A content hash alone would resurrect A's old approval.
+    const previous = this._graph;
+    const adopted = polled;
+    this.store.transaction(() => {
+      if (previous && previous.rev !== adopted.graph.rev) {
+        for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
+      }
+      this.store.setSnapshot(adopted.graph.rev, adopted.content);
+    });
     this._graph = polled.graph;
     this._graphRejected = undefined;
-    this.store.setSnapshot(polled.graph.rev, polled.content);
     if (!this.store.getKv('baselineHead')) {
       try {
         this.store.setKv('baselineHead', await this.workspace.integrationHead());
@@ -2409,6 +2423,8 @@ export class Orchestrator implements OrchestratorCore {
       .filter((r) => !preparingTasks.has(r.taskId))
       .sort((a, b) => a.retryAt - b.retryAt || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
     const preparingByKind = countByKind(preparing);
+    const ownership = ownershipPending(this);
+    for (const id of ownership) preparingByKind[this.selectionFor(id).runner] += 1;
     for (const r of prepareRetry) preparingByKind[this.selectionFor(r.taskId).runner] += 1;
     const claimableByKind = countByKind(claimable);
     // Working: live launches whose task runs or waits on them, the predicate of claim(). See specs/operator-control "Work verdict: working launches".
@@ -2474,6 +2490,7 @@ export class Orchestrator implements OrchestratorCore {
       workByKind,
       workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt })),
       tracker: trackerOf(this.store),
+      ownershipPending: ownership,
       outboxPending: this.store.countOutbox('pending'),
       trackerErrors: this.trackerErrors(),
       deferred: this.isPaused() ? [] : this._deferred,

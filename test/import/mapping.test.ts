@@ -67,7 +67,7 @@ describe('mapping rules', () => {
     expect(byId['OPS-9']).toMatchObject({ kind: 'external', done: false, unknown: true });
     expect(byId['ENG-1']).toMatchObject({ kind: 'milestone', gated: true, title: 'Checkout epic' });
     expect([...(byId['ENG-1']!.deps as string[])].sort()).toEqual(['ENG-2', 'ENG-3', 'ENG-4', 'ENG-5', 'ENG-6', 'OPS-9']);
-    expect(r.summary).toEqual({ tasks: 3, external: 4, milestones: 1, missingCriteria: ['ENG-5'], unknownExternal: ['OPS-9'], inProgressAsExternal: ['ENG-6'], ignoredLabels: [] });
+    expect(r.summary).toEqual({ tasks: 3, external: 4, milestones: 1, missingCriteria: ['ENG-5'], unknownExternal: ['OPS-9'], inProgressAsExternal: ['ENG-6'], assignedAsExternal: [], ignoredLabels: [] });
     const g = parseGraph(r.content);
     expect(g.rev).toBe(r.rev);
     expect(g.nodes.size).toBe(8);

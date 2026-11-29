@@ -5,6 +5,7 @@
 import { stringify as toYaml } from 'yaml';
 import { z } from 'zod';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
+import { hasOtherAssignee } from '../tracker/identity.js';
 import { isAnyModelName, isEffort, isModelNameFor, isRunnerKind } from '../runner/selection.js';
 
 export const issueStateSchema = z.enum(['open', 'inProgress', 'done', 'cancelled']);
@@ -19,6 +20,8 @@ export const issueRecordSchema = z.object({
   labels: z.array(z.string()).optional(),
   priority: z.union([z.string(), z.number()]).optional(),
   url: z.string().optional(),
+  /** Full vendor identity list; absent means an older importer did not read ownership. */
+  assignees: z.array(z.string().trim().min(1)).optional(),
 });
 
 export type IssueRecord = z.infer<typeof issueRecordSchema>;
@@ -39,6 +42,8 @@ export const trackerSchema = z
     workspace: z.string().min(1).optional(),
     /** GitHub only: the label that stands for the in-progress state, read at import and applied at sync. */
     inProgressLabel: z.string().min(1).optional(),
+    /** Resolved Linear user id, Jira accountId, or GitHub login. */
+    assignee: z.string().trim().min(1).optional(),
   })
   .refine((t) => t.inProgressLabel === undefined || t.kind === 'github', { message: 'inProgressLabel applies to kind github only', path: ['inProgressLabel'] });
 
@@ -70,6 +75,7 @@ export interface ImportSummary {
   missingCriteria: string[];
   unknownExternal: string[];
   inProgressAsExternal: string[];
+  assignedAsExternal: string[];
   /** `model:`, `effort:` and `runner:` labels whose value failed the shape rule; the label stays, the key is not set. See specs/model-selection. */
   ignoredLabels: Array<{ id: string; label: string }>;
 }
@@ -163,14 +169,14 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
     const first = parsed.error.issues[0];
     throw new ImportError(`malformed import input at ${first?.path.join('.') || 'root'}: ${first?.message}`, parsed.error.issues);
   }
-  const { root, issues, options } = parsed.data;
+  const { root, issues, options, tracker } = parsed.data;
   const byId = new Map(issues.map((i) => [i.id, i]));
   const children = issues.filter((i) => i.parent === root && i.id !== root);
   if (children.length === 0) throw new ImportError(`root ${root} has no children (records with parent: ${root})`);
   const childIds = new Set(children.map((c) => c.id));
 
   const nodes: GraphFileNode[] = [];
-  const summary: ImportSummary = { tasks: 0, external: 0, milestones: 0, missingCriteria: [], unknownExternal: [], inProgressAsExternal: [], ignoredLabels: [] };
+  const summary: ImportSummary = { tasks: 0, external: 0, milestones: 0, missingCriteria: [], unknownExternal: [], inProgressAsExternal: [], assignedAsExternal: [], ignoredLabels: [] };
   const externalIds = new Set<string>();
 
   const payloadOf = (i: IssueRecord) => {
@@ -185,11 +191,12 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
       // Linear's 0 means no priority; every other value passes through unchanged. See specs/graph-import "Priority normalisation".
       ...(i.priority !== undefined && i.priority !== 0 ? { priority: i.priority } : {}),
       ...(i.url ? { url: i.url } : {}),
+      ...(i.assignees !== undefined ? { assignees: i.assignees } : {}),
       trackerState: i.state,
     };
   };
 
-  const addExternal = (id: string, cause: 'outside' | 'state') => {
+  const addExternal = (id: string, cause: 'outside' | 'state' | 'ownership') => {
     if (externalIds.has(id)) return;
     externalIds.add(id);
     const rec = byId.get(id);
@@ -204,7 +211,13 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
   };
 
   for (const c of children) {
-    const isTask = c.state === 'open' || (c.state === 'inProgress' && options.inProgress === 'task');
+    if ((c.state === 'open' || c.state === 'inProgress') && hasOtherAssignee(c.assignees ?? [], tracker?.assignee, tracker?.kind)) {
+      summary.assignedAsExternal.push(c.id);
+      addExternal(c.id, 'ownership');
+      continue;
+    }
+    const owned = !!tracker?.assignee && !!c.assignees?.length && !hasOtherAssignee(c.assignees, tracker.assignee, tracker.kind);
+    const isTask = c.state === 'open' || (c.state === 'inProgress' && (owned || options.inProgress === 'task'));
     if (!isTask) {
       if (c.state === 'inProgress') summary.inProgressAsExternal.push(c.id);
       addExternal(c.id, 'state');

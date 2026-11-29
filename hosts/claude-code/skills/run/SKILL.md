@@ -239,9 +239,12 @@ the deferred tasks with their blockers when there are any.
 
 ### 2a. Drain the tracker outbox
 
+`status.ownershipPending` lists tasks waiting for assignment; drain these before expecting
+claimable work. Use a daemon and drainer version that both support `assign`.
+
 Call `outbox`. If `policy.enabled` is false or `effects` is empty, skip this section. Each
 effect names its `issue` (the tracker key), an optional `url`, and is either
-`setState { state }` or `comment { body, marker }`. Apply them in `id` order with the
+`assign { assignee }`, `setState { state }`, or `comment { body, marker }`. Apply them in `id` order with the
 tracker tools in this session, acknowledging each one before the next:
 
 - A Linear project-milestone root (the effect's `url` is a project URL, with `/project/` in
@@ -267,6 +270,31 @@ tracker tools in this session, acknowledging each one before the next:
   changed in the tracker. An effect acknowledged with `applied: false` is counted in neither
   number of the line below. A Linear effect whose `url` is an issue URL follows the rules
   below.
+- `assign { assignee }`: this is a prerequisite for task launch. Use the effect's concrete
+  `assignee`, not the current session's `me`. Immediately read the issue's current full
+  assignee list. Compare GitHub logins case-insensitively; Linear/Jira ids exactly. If any
+  assignee differs, preserve all owners, write nothing, and call
+  `ack { id, result: { assigned: false, assignees: [<observed ids>], reason: "owned by another account" } }`.
+  The same conflict rule applies to GitHub with both the target and another assignee.
+  If the requested account is already the sole owner, acknowledge
+  `result: { assigned: true, assignees: [<observed id>] }` without writing; this also recovers
+  a successful assignment whose acknowledgement was lost. If unassigned, apply only the
+  assignment field:
+  - Linear: update the issue through the available tool with `assignee: <user id>`
+    (`assigneeId` in GraphQL `issueUpdate`).
+  - Jira: edit `fields: { assignee: { accountId: <accountId> } }`, or use the dedicated
+    assign-issue operation. Do not use display names or the default-assignee sentinel.
+  - GitHub: `gh issue edit <url> --add-assignee <login>` or the additive issue-assignees API.
+    Never replace the assignee list or remove existing assignees.
+  Re-read the full list after the write. A verified sole target gets
+  `ack { id, result: { assigned: true, assignees: [<observed id>] } }`. Another owner gets
+  the conflict result above; do not undo anyone's assignment. If still unassigned, or if a
+  read/write/verification fails, reject with `ack { id, error: "<why>" }` and skip later
+  effects for that issue this drain. Never acknowledge assignment as skipped or infer success
+  from an HTTP success alone. Exhausted retries block execution; resolve access or ownership
+  and `unblock` to check again. An obsolete-request 409 means refetch the outbox; do not retry
+  the vendor write for that stale effect. Only task issues receive assignment effects;
+  preserve their assignment on completion, cancellation, and failure.
 - `setState`: map `state` by state TYPE, never by name. Linear: the team's workflow state of
   type `started` for `inProgress`, `completed` for `done`, `canceled` for `cancelled`. Jira:
   transition to a status in category In Progress or Done; for `cancelled`, a canceled-type

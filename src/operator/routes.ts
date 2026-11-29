@@ -18,6 +18,7 @@ import { type OutboxEffect, setTracker, trackerOf } from '../state/store.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport } from '../tracker/policy.js';
+import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
 import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
@@ -26,13 +27,14 @@ export function digestOf(orch: Orchestrator): Record<string, unknown> {
   const tracker = { outboxPending: orch.store.countOutbox('pending'), trackerErrors: orch.trackerErrors() };
   /** Keys still unresolved; `checkCommand` here means submitted work is held until it is set. See specs/operator-control "Status report: configuration". */
   const needsConfig = orch.effective().needsConfig;
-  if (!orch.hasGraph()) return { graphLoaded: false, openQuestions: [], awaitingReview: [], finished: false, stalled: false, running: [], blocked: [], stuck: [], pausedReason: orch.pausedReason(), proposals: [], claimable: 0, claimableByKind: zeroByKind(), preparing: 0, preparingByKind: zeroByKind(), workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()), deferred: 0, unmeteredLaunches: 0, needsConfig, profileHeld: [], ...tracker };
+  if (!orch.hasGraph()) return { graphLoaded: false, openQuestions: [], awaitingReview: [], finished: false, stalled: false, running: [], blocked: [], stuck: [], pausedReason: orch.pausedReason(), proposals: [], claimable: 0, claimableByKind: zeroByKind(), preparing: 0, preparingByKind: zeroByKind(), workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()), deferred: 0, unmeteredLaunches: 0, needsConfig, profileHeld: [], ownershipPending: [], ...tracker };
   const s = orch.status();
   const g = orch.graph();
   return {
     graphLoaded: true,
     needsConfig,
     ...tracker,
+    ownershipPending: s.ownershipPending,
     /** Runner kinds with tasks held at admission for a model or effort that would come from a built-in default. See specs/operator-mcp "Wait digest: profileHeld". */
     profileHeld: orch.profileHeld(s.profiles),
     stuck: s.stuck,
@@ -250,6 +252,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
           preparing: [],
           prepareRetry: [],
           preparingByKind: zeroByKind(),
+          ownershipPending: [],
           workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()),
           workers: [],
           foreignCommits: [],
@@ -475,7 +478,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     const limit = Math.max(1, Math.min(500, Number(query['limit'] ?? 50)));
     // Only durable effects: the operator writes to the tracker from this listing. See specs/state-backend "Reads".
     const upTo = orch.store.durability().outboxId;
-    const effects = orch.store.listOutbox({ status: 'pending', afterId: Number.isFinite(after) ? after : 0, limit }).filter((e) => e.id <= upTo);
+    const effects = orch.store.listOutbox({ status: 'pending', afterId: Number.isFinite(after) ? after : 0, limit }).filter((e) => e.id <= upTo && (e.kind !== 'assign' || ownershipRequestCurrent(orch, e)));
     return { status: 200, body: { effects, policy: policyReport(orch.config, orch.store) } };
   });
   server.addRoute('POST', /^\/v1\/outbox\/([^/]+)\/ack$/, async (_req, body, [idStr]) => {
@@ -483,10 +486,16 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     const cur = orch.store.getOutbox(id);
     if (!cur) return { status: 404, body: { error: `no effect ${idStr}` } };
     if (cur.status === 'applied') return { status: 200, body: { ok: true, effect: effectState(cur), duplicate: true } };
+    if (cur.kind === 'assign') {
+      if (!ownershipRequestCurrent(orch, cur)) return { status: 409, body: { error: 'obsolete ownership request; fetch the outbox again' } };
+      const error = assignmentResultError(cur, body['result'], trackerOf(orch.store)?.kind);
+      if (error) return { status: 400, body: { error } };
+    }
     const effect = orch.store.transaction(() => {
       orch.store.appendEvent({ kind: 'operator.ack', taskId: cur.taskId, payload: { effectId: id, result: body['result'] ?? null } }, orch.now());
       return orch.store.ackOutbox(id, body['result'] ?? null, orch.now());
     });
+    orch.wake();
     return { status: 200, body: { ok: true, effect: effectState(effect) } };
   });
   server.addRoute('POST', /^\/v1\/outbox\/([^/]+)\/nack$/, async (_req, body, [idStr]) => {
@@ -499,6 +508,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
       orch.store.appendEvent({ kind: 'operator.nack', taskId: cur.taskId, payload: { effectId: id, error } }, orch.now());
       return orch.store.nackOutbox(id, error, orch.config.tracker.maxAttempts);
     });
+    orch.wake();
     return { status: 200, body: { ok: true, effect: effectState(effect) } };
   });
   server.addRoute('POST', /^\/v1\/shutdown$/, async (req, body) => {

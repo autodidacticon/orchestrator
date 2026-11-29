@@ -51,6 +51,24 @@ on every call keeps the right project even after the server restarts.
 
 Identify the root from the user's input: an issue key such as `ENG-123`, a URL, or a title.
 
+**Issue ownership.** Call `status` and preserve an existing `tracker.assignee` for this
+backend/workspace unless the user requests a different account. Otherwise resolve the
+connected account by default; a user-specified bot account is an override. Linear: resolve
+`get_user` with `query: "me"` (or GraphQL `viewer { id }`) to a user id. Jira: use current-user
+info to resolve the Jira `accountId`; resolve an explicit account through user lookup.
+GitHub: `gh api user --jq .login` or the connector's authenticated-user lookup returns the
+login. Persist the concrete identity as `tracker.assignee`, never `me`, `@me`, an email,
+or a display name. If it cannot be resolved to an assignable account, report the problem
+and stop the import; do not silently disable ownership.
+
+Fetch each issue's complete assignee list: Linear `assignee.id`, Jira
+`fields.assignee.accountId`, and every GitHub `assignees.nodes.login` (follow pagination).
+Normalize an explicitly unassigned issue as `assignees: []`; an omitted field, partial
+result, or permission failure is unknown ownership, not an empty list. Fetch missing fields
+before importing; if they remain unreadable, stop and report why. Root milestones have no
+assignee field and may omit it. Do not filter out other people's issues from the fetched
+set: they must remain external dependencies so their unfinished work still gates the graph.
+
 For **Linear**: fetch the root issue; fetch its child issues (sub-issues); for every child,
 read its relations and collect the issues that block it (`blockedBy`). For every blocker that
 is not itself a child, fetch that issue too so you know its state. If the root is a project
@@ -72,10 +90,11 @@ outside the child set for its state. One query shape covers every issue:
 ```
 query($owner:String!, $repo:String!, $n:Int!) { repository(owner:$owner, name:$repo) { issue(number:$n) {
   number url title body state stateReason
+  assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } }
   labels(first:50) { nodes { name } }
   milestone { number url title state }
   parent { number url repository { nameWithOwner } }
-  subIssues(first:100) { nodes { number url title body state stateReason labels(first:50) { nodes { name } } repository { nameWithOwner } } }
+  subIssues(first:100) { nodes { number url title body state stateReason assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } } labels(first:50) { nodes { name } } repository { nameWithOwner } } }
   blockedBy(first:50) { nodes { number url state stateReason repository { nameWithOwner } } }
 } } }
 ```
@@ -92,7 +111,7 @@ Repositories on plans without sub-issues or dependencies need the parent to be a
 One record per issue you fetched, including the root:
 
 ```
-{ id, title, description?, state, blockedBy: [ids], parent?: id, labels?, priority?, url? }
+{ id, title, description?, state, blockedBy: [ids], parent?: id, labels?, priority?, url?, assignees? }
 ```
 
 - `id` is the tracker key (`ENG-123`, `PROJ-45`).
@@ -102,6 +121,11 @@ One record per issue you fetched, including the root:
   started or in review is `inProgress`; completed is `done`; cancelled, duplicate, or
   won't-do is `cancelled`.
 - `parent` is the root id for each child.
+- `assignees` is the complete list of concrete vendor identities read above. Any owner other
+  than `tracker.assignee` makes an open/in-progress issue external (`assignedAsExternal`),
+  even with `options.inProgress: task`. An in-progress issue solely assigned to the target
+  stays a task on re-import; unassigned in-progress issues follow `options.inProgress`.
+  Existing assignments are never overwritten.
 - `description` is the raw text. Acceptance criteria are parsed from a heading named
   "Acceptance criteria" (configurable with `options.criteriaHeading`). A heading named
   "Scope" (configurable with `options.scopeHeading`) lists the path globs the task's work
@@ -141,7 +165,7 @@ Call `import_issues` with `{ root, issues, tracker, options? }`. Options: `crite
 taken over; set `task` to orchestrate them), `gated` (the root milestone waits for human
 review, default true).
 
-Always pass `tracker`: `{ kind: "linear" }` when you fetched through the Linear tools,
+Always include the resolved `assignee` in `tracker`. Pass the backend kind: `{ kind: "linear" }` when you fetched through the Linear tools,
 `{ kind: "atlassian" }` through the Atlassian tools, `{ kind: "github" }` through `gh` or a
 GitHub MCP server, plus `workspace` naming the Linear workspace (its URL key), the Jira site,
 or the GitHub repository as `owner/repo`. For GitHub also pass `inProgressLabel` when the
@@ -155,7 +179,8 @@ cancelled, and comments appear where a human is needed.
 
 ## 5. Report
 
-Show the user the summary: counts of tasks, external nodes, and milestones; any
+Show the user the assignment account and `assignedAsExternal` (issues left to their existing
+owners), then the summary: counts of tasks, external nodes, and milestones; any
 `ignoredLabels` (say which issue's `runner:`, `model:`, or `effort:` label was not recognised
 and that the task will use the run default); the tasks missing acceptance criteria, which
 will block at ready until someone adds them; any unknown external blockers; and whether the
