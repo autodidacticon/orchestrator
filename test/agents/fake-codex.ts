@@ -11,6 +11,7 @@
 import { mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordAgentFailure } from './agent-failures.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixtureDir = path.resolve(here, '../fixtures/codex');
@@ -102,6 +103,7 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
+  recordAgentFailure('fake-codex', err);
   process.stderr.write(`fake codex: ${String(err)}\n`);
   process.exit(1);
 });

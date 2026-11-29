@@ -13,7 +13,7 @@ import { writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { fakeCodexCommand, makeSlice, type SliceHarness, tsxLoader } from '../../slice/harness.js';
+import { agentFailures, agentFailuresFile, fakeCodexCommand, loopDiagnostics, makeSlice, type SliceHarness, tsxLoader } from '../../slice/harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workMjs = path.resolve(here, '../../../hosts/codex/bin/work.mjs');
@@ -28,6 +28,8 @@ const one = `nodes:\n  - { id: T1, title: One, description: d, acceptanceCriteri
 let h: SliceHarness | undefined;
 let child: ChildProcess | undefined;
 let timer: ReturnType<typeof setInterval> | undefined;
+/** The stderr of the loop the test started last, for the diagnostics of a wait while it runs. */
+let loopStderr = '';
 afterEach(async () => {
   if (timer) clearInterval(timer);
   timer = undefined;
@@ -40,12 +42,16 @@ afterEach(async () => {
 function startLoop(h: SliceHarness, args: string[], env: Record<string, string> = {}): Promise<{ code: number | null; stdout: string; stderr: string }> {
   let stdout = '';
   let stderr = '';
+  loopStderr = '';
   child = spawn(process.execPath, ['--import', tsxLoader, workMjs, '--url', h.orch.apiBaseUrl, '--poll-ms', '300', '--runner', 'codex', '--workers', '1', '--run-tag', 'cx', ...args], {
-    env: { ...process.env, ORCH_EXECUTION_PROFILE: '', ...env },
+    env: { ...process.env, ORCH_EXECUTION_PROFILE: '', FAKE_AGENT_FAILURES: agentFailuresFile(h), ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout!.on('data', (d: Buffer) => (stdout += d.toString()));
-  child.stderr!.on('data', (d: Buffer) => (stderr += d.toString()));
+  child.stderr!.on('data', (d: Buffer) => {
+    stderr += d.toString();
+    loopStderr = stderr;
+  });
   const c = child;
   return new Promise((resolve) => c.on('close', (code) => resolve({ code, stdout, stderr })));
 }
@@ -75,7 +81,7 @@ describe('task 4.1: the local Codex loop against a real daemon', () => {
 
     timer = setInterval(() => void h?.orch.tick(), 100);
     const loop = startLoop(h, ['--execution-profile', profileFile(h), '--idle-exit-ms', '20000'], { ORCH_WORKER_TOKEN: WORKER, ORCH_OPERATOR_TOKEN: OPERATOR });
-    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 90_000);
+    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 90_000, loopDiagnostics(h, () => loopStderr, ['T1']));
     const out = await loop;
     expect(out.code, out.stderr).toBe(0);
     expect(out.stderr).toMatch(/cx-1: stops: .*\(this worker's preview verdict\)/);
@@ -135,7 +141,7 @@ describe('task 4.1: the local Codex loop against a real daemon', () => {
     timer = setInterval(() => void h?.orch.tick(), 100);
     const out = await startLoop(h, ['--execution-profile', profileFile(h), '--idle-exit-ms', '20000']);
     expect(out.code, out.stderr).toBe(0);
-    expect(h.orch.entry('T1').status.kind).toBe('done');
+    expect(h.orch.entry('T1').status.kind, `fake agent failures: ${JSON.stringify(agentFailures(h))}\nwork loop stderr:\n${out.stderr}`).toBe('done');
     const [l] = h.store.listLaunches();
     expect(l!.runner).toBe('codex');
     expect(l!.worker?.id).toBe('cx-1');

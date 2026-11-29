@@ -24,7 +24,7 @@ import type { ConfigInput } from '../../src/config.js';
 import { probeRunner } from '../../src/runner/availability.js';
 import { DEFAULT_PROFILE_EQUIVALENCE } from '../../src/runner/equivalence-config.js';
 import type { Launch } from '../../src/state/store.js';
-import { fakeCodexCommand, makeSlice, scriptedAgent, type SliceHarness, tsxLoader } from '../slice/harness.js';
+import { agentFailures, agentFailuresFile, fakeCodexCommand, loopDiagnostics, makeSlice, scriptedAgent, type SliceHarness, tsxLoader } from '../slice/harness.js';
 
 type Json = Record<string, any>;
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -83,7 +83,7 @@ const tick = () => {
 function workLoop(args: string[]): Promise<{ code: number | null; stderr: string }> {
   let stderr = '';
   const c = spawn(process.execPath, ['--import', tsxLoader, workMjs, '--url', h!.orch.apiBaseUrl, '--poll-ms', '300', '--runner', 'codex', '--workers', '1', '--run-tag', 'cx', ...args], {
-    env: { ...process.env, ORCH_EXECUTION_PROFILE: '', ORCH_WORKER_TOKEN: WORKER, ORCH_OPERATOR_TOKEN: OPERATOR },
+    env: { ...process.env, ORCH_EXECUTION_PROFILE: '', ORCH_WORKER_TOKEN: WORKER, ORCH_OPERATOR_TOKEN: OPERATOR, FAKE_AGENT_FAILURES: agentFailuresFile(h!) },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   children.push(c);
@@ -141,8 +141,8 @@ describe('the scripted end-to-end graph', () => {
     tick();
     const out = await workLoop(['--execution-profile', profileFile(), '--idle-exit-ms', '20000']);
     expect(out.code, out.stderr).toBe(0);
-    expect(out.stderr).toMatch(/cx-1: stops: .*\(this worker's preview verdict\)/);
-    await h!.waitFor(() => done('MATCH') && done('ALT'), 60_000);
+    expect(out.stderr, `fake agent failures: ${JSON.stringify(agentFailures(h!))}`).toMatch(/cx-1: stops: .*\(this worker's preview verdict\)/);
+    await h!.waitFor(() => done('MATCH') && done('ALT'), 60_000, loopDiagnostics(h!, () => out.stderr, ['MATCH', 'ALT']));
 
     const [match] = launchesOf('MATCH');
     expect(launchesOf('MATCH')).toHaveLength(1);
@@ -258,7 +258,7 @@ describe('the scripted end-to-end graph', () => {
     tick();
     const out = await workLoop(['--execution-profile', profileFile(), '--idle-exit-ms', '20000']);
     expect(out.code, out.stderr).toBe(0);
-    await h!.waitFor(() => done('MATCH'), 60_000);
+    await h!.waitFor(() => done('MATCH'), 60_000, loopDiagnostics(h!, () => out.stderr, ['MATCH']));
     expect(out.stderr).not.toContain('WARNING');
     expect(launchesOf('MATCH')[0]).toMatchObject({ runner: 'codex', model: 'gpt-6.2-sol', worker: { id: 'cx-1' } });
     expect(launchesOf('MATCH')[0]!.binding).toBeUndefined();

@@ -5,6 +5,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { recordAgentFailure } from './agent-failures.js';
 
 interface Brief {
   launchId: string;
@@ -241,6 +242,7 @@ async function main(): Promise<void> {
 /** Settles when the behaviour has run; the fake codex awaits it before printing its final events. */
 export const finished = main().catch((err) => {
   pidlog(`error ${String(err).replace(/\s+/g, ' ')}`);
+  recordAgentFailure('scripted', err, brief);
   process.stderr.write(`${String(err)}\n`);
   process.exit(1);
 });

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { composeOpenCodeCommand, OpenCodeRunner, openCodePermission, type OpenCodeSettings } from '../../src/runner/opencode.js';
 import { DEFAULT_OPENCODE_COMMAND } from '../../src/runner/command.js';
 import type { Launch } from '../../src/state/store.js';
-import { makeSlice, type SliceHarness, tsxLoader } from '../slice/harness.js';
+import { agentFailuresFile, loopDiagnostics, makeSlice, type SliceHarness, tsxLoader } from '../slice/harness.js';
 // @ts-expect-error a plain .mjs host script without type declarations
 import { codexThreadId, DEFAULT_GAP_AFTER_MS, DEFAULT_MAX_SILENCE_MS, launchState, makeAdapter, noteEveryMs, packageModules, parseWorkArgs, renewEveryMs, silenceClock, silenceLimitMs, startRenewal, stopVerdict, watchVerdict, workerPreamble } from '../../hosts/codex/bin/work.mjs';
 
@@ -96,7 +96,7 @@ function startLoop(h: SliceHarness, bin: string, args: string[]): { done: Promis
   let stdout = '';
   let stderr = '';
   child = spawn(process.execPath, ['--import', tsxLoader, workMjs, '--url', h.orch.apiBaseUrl, '--poll-ms', '300', ...args], {
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}`, FAKE_OPENCODE_CAPTURE: captureDir(h) },
+    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}`, FAKE_OPENCODE_CAPTURE: captureDir(h), FAKE_AGENT_FAILURES: agentFailuresFile(h) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout!.on('data', (d: Buffer) => (stdout += d.toString()));
@@ -124,7 +124,7 @@ describe('work loop --runner opencode (work.mjs, fake opencode on PATH)', () => 
     h = await makeSlice({ graph: one(), config: opencodePull });
     await h.waitFor(() => h!.store.listLaunches({ status: 'claimable' }).length === 1);
     const loop = startLoop(h, binDir(h), ['--runner', 'opencode', '--workers', '1', '--run-tag', 'oc', '--idle-exit-ms', '20000']);
-    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
+    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000, loopDiagnostics(h, loop.stderr, ['T1']));
     const timer = setInterval(() => void h?.orch.tick(), 100);
     const out = await loop.done.finally(() => clearInterval(timer));
     expect(out.code, out.stderr).toBe(0);
@@ -361,7 +361,7 @@ describe('work loop ends a hung agent (ORC-79)', () => {
       }
       timer = setInterval(() => void h?.orch.tick(), 100);
       // Bounded well under the test timeout: a loop that still waits on the hung agent fails here.
-      await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 40_000);
+      await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 40_000, loopDiagnostics(h, loop.stderr, ['T1']));
       const out = await loop.done;
       expect(out.code, out.stderr).toBe(0);
       const launches = h.store.listLaunches({ taskId: 'T1' }).sort((a, b) => a.launchNo - b.launchNo);
@@ -430,7 +430,7 @@ describe('work loop ends a hung agent (ORC-79)', () => {
     const loop = startLoop(h, binDir(h), ['--runner', 'opencode', '--workers', '1', '--run-tag', 'slow', '--idle-exit-ms', '20000']);
     const timer = setInterval(() => void h?.orch.tick(), 100);
     try {
-      await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
+      await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000, loopDiagnostics(h, loop.stderr, ['T1']));
       const out = await loop.done;
       expect(out.code, out.stderr).toBe(0);
     } finally {

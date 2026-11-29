@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CodexRunner, composeCodexCommand, type CodexSettings } from '../../src/runner/codex.js';
 import { DEFAULT_CODEX_COMMAND } from '../../src/runner/command.js';
 import type { Launch } from '../../src/state/store.js';
-import { fakeCodex, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
+import { agentFailuresFile, fakeCodex, loopDiagnostics, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
 // @ts-expect-error a plain .mjs host script without type declarations
 import { parseWorkArgs, stopVerdict, workerPreamble } from '../../hosts/codex/bin/work.mjs';
 
@@ -43,17 +43,17 @@ function binDir(h: SliceHarness, missing = false): string {
   return dir;
 }
 
-function startLoop(h: SliceHarness, bin: string, args: string[]): { done: Promise<{ code: number | null; stdout: string; stderr: string }> } {
+function startLoop(h: SliceHarness, bin: string, args: string[]): { done: Promise<{ code: number | null; stdout: string; stderr: string }>; stderr: () => string } {
   let stdout = '';
   let stderr = '';
   child = spawn(process.execPath, ['--import', tsxLoader, workMjs, '--url', h.orch.apiBaseUrl, '--poll-ms', '300', ...args], {
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` },
+    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}`, FAKE_AGENT_FAILURES: agentFailuresFile(h) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout!.on('data', (d: Buffer) => (stdout += d.toString()));
   child.stderr!.on('data', (d: Buffer) => (stderr += d.toString()));
   const c = child;
-  return { done: new Promise((resolve) => c.on('close', (code) => resolve({ code, stdout, stderr }))) };
+  return { done: new Promise((resolve) => c.on('close', (code) => resolve({ code, stdout, stderr }))), stderr: () => stderr };
 }
 
 describe('codex work loop (work.mjs, fake codex on PATH)', () => {
@@ -64,7 +64,7 @@ describe('codex work loop (work.mjs, fake codex on PATH)', () => {
     const t0 = Date.now();
     const events = () => JSON.stringify(h!.store.listEvents().map((ev) => [ev.ts - t0, ev.kind, ev.taskId, ev.payload]));
     try {
-      await h.waitFor(() => ['T1', 'T2', 'T3'].every((t) => h!.orch.entry(t).status.kind === 'done'), 90_000);
+      await h.waitFor(() => ['T1', 'T2', 'T3'].every((t) => h!.orch.entry(t).status.kind === 'done'), 90_000, loopDiagnostics(h, loop.stderr, ['T1', 'T2', 'T3']));
     } catch (e) {
       throw new Error(`${String(e)}; events: ${events()}`);
     }

@@ -19,6 +19,7 @@ import type { Launch, Store, VerifierJob } from '../../src/state/store.js';
 import type { VerifierBackend, VerifierContext, VerifierOutcome } from '../../src/verify/job.js';
 import { GitVerifierBackend } from '../../src/verify/verifier.js';
 import { GitWorkspace } from '../../src/workspace/git-workspace.js';
+import type { AgentFailure } from '../agents/agent-failures.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const scriptedAgent = path.resolve(here, '../agents/scripted.ts');
@@ -51,6 +52,11 @@ export function makeRepo(dir: string): string {
   return repo;
 }
 
+export interface WaitDiagnostics {
+  context?: () => string;
+  abort?: () => string | undefined;
+}
+
 export interface SliceHarness {
   dir: string;
   repo: string;
@@ -65,7 +71,12 @@ export interface SliceHarness {
   pidlog: string;
   /** Reopen the same store/repo with a fresh orchestrator (simulates a daemon restart). */
   restart(): Promise<void>;
-  waitFor(pred: () => boolean, timeoutMs?: number): Promise<void>;
+  /**
+   * Tick until `pred` holds. `diag.context` is appended to the timeout error; `diag.abort`, read at every turn,
+   * ends the wait at once with its reason (a fake agent that failed, a task that went blocked), so an early child
+   * exit is reported as itself rather than as a timeout. Neither changes the timeout or the condition.
+   */
+  waitFor(pred: () => boolean, timeoutMs?: number, diag?: WaitDiagnostics): Promise<void>;
   launchOf(taskId: string): Launch;
   pidEvents(): string[];
   cleanup(): Promise<void>;
@@ -174,12 +185,15 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
       const { recover } = await import('../../src/launch/recovery.js');
       await recover(orch);
     },
-    waitFor: async (pred, timeoutMs = 15_000) => {
+    waitFor: async (pred, timeoutMs = 15_000, diag) => {
       const deadline = Date.now() + timeoutMs;
+      const context = () => (diag?.context ? `\n${diag.context()}` : '');
       for (;;) {
         await orch.tick();
         if (pred()) return;
-        if (Date.now() > deadline) throw new Error('waitFor timed out');
+        const aborted = diag?.abort?.();
+        if (aborted) throw new Error(`waitFor ended early: ${aborted}${context()}`);
+        if (Date.now() > deadline) throw new Error(`waitFor timed out${context()}`);
         await new Promise((r) => setTimeout(r, 60));
       }
     },
@@ -232,6 +246,39 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
     },
   };
   return h;
+}
+
+/** The file the fake agents append their failures to (test/agents/agent-failures.ts); pass it as FAKE_AGENT_FAILURES. */
+export function agentFailuresFile(h: Pick<SliceHarness, 'dir'>): string {
+  return path.join(h.dir, 'agent-failures.jsonl');
+}
+
+/** The failures the fake agents of this harness recorded, oldest first. */
+export function agentFailures(h: Pick<SliceHarness, 'dir'>): AgentFailure[] {
+  try {
+    return readFileSync(agentFailuresFile(h), 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => JSON.parse(l) as AgentFailure);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The diagnostics of a wait on a real work loop: it ends at the first fake-agent failure or blocked task, and the
+ * message carries those failures and the tail of the loop's stderr.
+ */
+export function loopDiagnostics(h: Pick<SliceHarness, 'dir' | 'orch'>, loopStderr: () => string, taskIds: readonly string[] = []): WaitDiagnostics {
+  return {
+    abort: () => {
+      const [failure] = agentFailures(h);
+      if (failure) return `a fake agent failed: ${failure.agent} ${failure.taskId ?? ''} ${failure.error}`;
+      const blocked = taskIds.find((t) => h.orch.entry(t).status.kind === 'blocked');
+      return blocked ? `${blocked} is blocked` : undefined;
+    },
+    context: () => `fake agent failures: ${JSON.stringify(agentFailures(h))}\nwork loop stderr (tail):\n${loopStderr().slice(-4000)}`,
+  };
 }
 
 export function freePort(): Promise<number> {
