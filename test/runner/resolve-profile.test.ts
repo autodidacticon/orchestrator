@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CODING_V1_ULTRA_TO_MAX_RULE, buildAliasRegistry, codingV1Digest, openWeightTargetCell } from '../../src/runner/coding-v1.js';
-import { parseExecutionProfile, parseProfileEquivalencePolicy, type ExecutionProfile, type ResolutionResult } from '../../src/runner/equivalence.js';
+import { endpointPolicyDigestOf } from '../../src/runner/endpoint-policy.js';
+import { endpointPolicySchema, parseExecutionProfile, parseProfileEquivalencePolicy, type ExecutionProfile, type ResolutionResult } from '../../src/runner/equivalence.js';
 import { captureSource, exactSelection, intersectControl, resolveProfile, type ProfileResolutionInput, type RunMode, type SourceDefault, type TaskSelectors } from '../../src/runner/resolve-profile.js';
 import { DEFAULT_MODEL_BY_KIND, type RunnerKind } from '../../src/runner/selection.js';
 
@@ -9,9 +10,13 @@ import { DEFAULT_MODEL_BY_KIND, type RunnerKind } from '../../src/runner/selecti
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
 
-const DIGEST = `sha256:${'0'.repeat(64)}`;
 const OR = 'team-openrouter';
 const OR_POLICY = { id: OR, route: 'gateway', servingProvider: 'openrouter', endpoints: ['deepseek', 'minimax', 'moonshotai', 'qwen', 'openai'] };
+/** The digest a worker pins for an endpoint policy (task 2.5 checks it against the run's). */
+const pd = (p: Json): string => endpointPolicyDigestOf(endpointPolicySchema.parse(p));
+/** What a capable adapter declares for each route kind (task 2.5). */
+const GATEWAY_ENFORCED = ['model-pin', 'provider-only', 'require-parameters', 'fallback-control'];
+const DIRECT_ENFORCED = ['model-pin'];
 const orAllowed = (provider: string) => ({ runner: 'opencode', provider, servingProvider: 'openrouter', endpointPolicy: OR });
 const BASE_ALLOWED = [
   { runner: 'claude-code', provider: 'anthropic' },
@@ -40,7 +45,8 @@ const orEntry = (author: string, id: string, control: Json) => ({
   author,
   servingProvider: 'openrouter',
   endpointPolicy: OR,
-  endpointPolicyDigest: DIGEST,
+  endpointPolicyDigest: pd(OR_POLICY),
+  routeEnforcement: GATEWAY_ENFORCED,
   model: `openrouter/${author}/${id}`,
   effortControl: control,
 });
@@ -308,7 +314,7 @@ describe('unknown and contradictory sources', () => {
 describe('same-author versions and the OpenCode routes', () => {
   const directOpenAi = { id: 'openai-direct', route: 'direct', servingProvider: 'openai' };
   const openAiRoute = { runner: 'opencode', provider: 'openai', servingProvider: 'openai', endpointPolicy: 'openai-direct' };
-  const ocOpenAi = (model: string) => ({ runner: 'opencode', author: 'openai', servingProvider: 'openai', endpointPolicy: 'openai-direct', endpointPolicyDigest: DIGEST, model, effortControl: { kind: 'levels', levels: ALL } });
+  const ocOpenAi = (model: string) => ({ runner: 'opencode', author: 'openai', servingProvider: 'openai', endpointPolicy: 'openai-direct', endpointPolicyDigest: pd(directOpenAi), routeEnforcement: DIRECT_ENFORCED, model, effortControl: { kind: 'levels', levels: ALL } });
 
   it('GPT-6 Astra stays GPT-6 Astra through a registered OpenCode ID', () => {
     const p = {
@@ -318,7 +324,7 @@ describe('same-author versions and the OpenCode routes', () => {
     };
     const w = worker('opencode', [ocOpenAi('openai/gpt-6-astra'), ocOpenAi('openai/gpt-6.2-astra')]);
     const r = translated(resolveProfile(input({ runner: 'codex', model: 'gpt-6-astra', effort: 'high' }, { policy: p, worker: w })));
-    expect(r.effective).toMatchObject({ runner: 'opencode', author: 'openai', model: 'openai/gpt-6-astra', servingProvider: 'openai', endpointPolicy: 'openai-direct', endpointPolicyDigest: DIGEST, effort: 'high' });
+    expect(r.effective).toMatchObject({ runner: 'opencode', author: 'openai', model: 'openai/gpt-6-astra', servingProvider: 'openai', endpointPolicy: 'openai-direct', endpointPolicyDigest: pd(directOpenAi), effort: 'high' });
     expect(r.ruleId).toBe('coding-v1.same-author');
   });
 
@@ -475,7 +481,7 @@ describe('open-weight cells', () => {
       allowedTargets: [...BASE_ALLOWED, orAllowed('deepseek'), { runner: 'opencode', provider: 'anthropic', servingProvider: 'anthropic', endpointPolicy: 'anthropic-direct' }],
       targets: [openWeightTargetCell('deepseek-v4-pro-0813', OR)],
     };
-    const anthEntry = { runner: 'opencode', author: 'anthropic', servingProvider: 'anthropic', endpointPolicy: 'anthropic-direct', endpointPolicyDigest: DIGEST, model: 'anthropic/claude-opus-5-5', effortControl: { kind: 'levels', levels: ALL } };
+    const anthEntry = { runner: 'opencode', author: 'anthropic', servingProvider: 'anthropic', endpointPolicy: 'anthropic-direct', endpointPolicyDigest: pd(anth), routeEnforcement: DIRECT_ENFORCED, model: 'anthropic/claude-opus-5-5', effortControl: { kind: 'levels', levels: ALL } };
     const w = worker('opencode', [orEntry('deepseek', 'deepseek-v4-pro-0813', A), anthEntry]);
     const r = translated(resolveProfile(input({ runner: 'claude-code', model: 'opus', effort: 'high' }, { policy: p, worker: w })));
     expect(r.effective.model).toBe('anthropic/claude-opus-5-5');
@@ -489,7 +495,7 @@ describe('open-weight cells', () => {
       allowedTargets: [...BASE_ALLOWED, orAllowed('deepseek'), orAllowed('minimax'), { ...orAllowed('minimax'), endpointPolicy: 'team-openrouter-2' }],
       targets: [openWeightTargetCell('deepseek-v4.1-flash-1017', OR), openWeightTargetCell('minimax-m3.1-flash', 'team-openrouter-2')],
     };
-    const w = worker('opencode', [ds, { ...mm, endpointPolicy: 'team-openrouter-2' }]);
+    const w = worker('opencode', [ds, { ...mm, endpointPolicy: 'team-openrouter-2', endpointPolicyDigest: pd(or2) }]);
     expect(unavailable(resolveProfile(input({ model: 'sonnet', effort: 'high' }, { policy: p, worker: w }))).reason).toBe('ambiguous-cell');
   });
 });

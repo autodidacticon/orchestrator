@@ -22,6 +22,9 @@
  *    else the role cell (`targetModel`); then the run's allowed targets, inventory membership, and the effort mapping
  *    against the cell's controls intersected with the inventory entry's. Several equally preferred routes that bind
  *    different profiles are ambiguous.
+ * An OpenCode entry, exact or translated, must also satisfy its endpoint policy (task 2.5, `endpoint-policy.ts`): the
+ * pinned policy digest, the adapter's declared enforcement, required tool/reasoning controls, and on a local route the
+ * reviewed deployment identity; otherwise that route is `route-policy` and never silently replaced.
  */
 import {
   CODING_V1_EFFORT_CLASSES,
@@ -56,6 +59,7 @@ import {
   type TranslationWarning,
   type UnavailableReason,
 } from './equivalence.js';
+import { checkRouteEligibility } from './endpoint-policy.js';
 import { EFFORT_FALLBACK, isEffort, isEffortFor, isModelNameFor, isRunnerKind, MODEL_PATTERN, type Effort, type RunnerKind, type Selection } from './selection.js';
 
 /** The run's execution mode (the store's `RunnerMode`, restated to keep this module free of state imports). */
@@ -288,6 +292,10 @@ export function resolveProfile(input: ProfileResolutionInput): ResolutionResult 
       // A negotiated claim's selected entry satisfies the allowed-target policy, exact or not (pull-runner "Negotiated claim execution profile").
       const allowed = input.policy.allowedTargets.some((t) => routeKey(routeOf(t)) === routeKey(routeOf(entry)) && t.provider === entry.author);
       if (!allowed) return unavailable('disallowed-target', `${routeName(routeOf(entry))}: ${entry.author} is not an allowed target of this run`);
+      // An exact OpenCode binding still runs on its endpoint policy, so the route must be enforceable (task 2.5).
+      const reviewed = policy.targets.find((c) => routeKey(routeOf(c)) === routeKey(routeOf(entry)) && c.model === entry.model)?.deployment;
+      const routeOk = checkRouteEligibility(entry, policy.endpointPolicies, reviewed ? { deployment: reviewed } : {});
+      if (!routeOk.ok) return unavailable('route-policy', `${routeName(routeOf(entry))}: ${routeOk.detail}`);
       const supported = entry.effortControl.kind === 'levels' && entry.effortControl.levels.includes(pinned.effort);
       if (supported) return { outcome: 'exact', basis: 'matching-worker', selection: pinned, ...(source ? { source } : {}) };
       // An unsupported level falls through to translation, where an exact same-model remap or omission rule may bind it.
@@ -393,9 +401,30 @@ function alternativesOf(cells: readonly TargetCell[] | undefined, effort: Effort
   });
 }
 
-type RouteOutcome = { ok: true; binding: Binding } | { ok: false; reason: UnavailableReason; detail: string; alternatives: EffectiveProfile[] };
+type RouteOutcome =
+  | { ok: true; binding: Binding }
+  | { ok: false; reason: UnavailableReason; detail: string; alternatives: EffectiveProfile[]; /** A local-only route chose a target and could not bind it. */ localOnlyTarget?: true };
 
+/**
+ * A route's outcome. Once a local-only route has chosen a target, any failure to bind it is marked so `translate`
+ * never substitutes a cloud route for it (specs/model-selection "Self-hosted model identity").
+ */
 function resolveRoute(input: ProfileResolutionInput, registry: AliasRegistry, cap: CapturedSource, identity: IdentifiedSource, worker: ExecutionProfile, route: Route, entries: readonly InventoryEntry[]): RouteOutcome {
+  const o = resolveRouteTarget(input, registry, cap, identity, worker, route, entries);
+  if (o.ok || !o.targeted) return o.ok ? o : { ok: false, reason: o.reason, detail: o.detail, alternatives: o.alternatives };
+  const localOnly = route.endpointPolicy !== undefined && input.policy.endpointPolicies.some((p) => p.id === route.endpointPolicy && p.localOnly);
+  return { ok: false, reason: o.reason, detail: localOnly ? `${o.detail} (local-only target; no cloud route is substituted)` : o.detail, alternatives: o.alternatives, ...(localOnly ? { localOnlyTarget: true as const } : {}) };
+}
+
+function resolveRouteTarget(
+  input: ProfileResolutionInput,
+  registry: AliasRegistry,
+  cap: CapturedSource,
+  identity: IdentifiedSource,
+  worker: ExecutionProfile,
+  route: Route,
+  entries: readonly InventoryEntry[],
+): { ok: true; binding: Binding } | { ok: false; reason: UnavailableReason; detail: string; alternatives: EffectiveProfile[]; targeted?: true } {
   const { policy } = input;
   const where = routeName(route);
   const allowedAuthors = new Set(policy.allowedTargets.filter((t) => routeKey(routeOf(t)) === routeKey(route)).map((t) => t.provider));
@@ -409,17 +438,26 @@ function resolveRoute(input: ProfileResolutionInput, registry: AliasRegistry, ca
   const tm = targetModel(identity, route, policy.targets, { ...(matched ? { rule: matched } : {}), inventoryModels });
   if (!tm.ok) return { ok: false, reason: tm.reason, detail: `${where}: ${tm.detail}`, alternatives: alternativesOf(tm.candidates, cap.effort) };
   const t = tm.value;
-  if (!allowedAuthors.has(t.author)) return { ok: false, reason: 'disallowed-target', detail: `${where}: ${t.author} is not an allowed author on this route`, alternatives: [] };
+  if (!allowedAuthors.has(t.author)) return { ok: false, reason: 'disallowed-target', detail: `${where}: ${t.author} is not an allowed author on this route`, alternatives: [], targeted: true };
   const entry = entries.find((e) => e.model === t.model);
-  if (!entry) return { ok: false, reason: 'missing-target-metadata', detail: `${where}: the worker does not list ${t.model} and its variants`, alternatives: alternativesOf(t.cell ? [t.cell] : [], cap.effort) };
-  if (entry.author !== t.author) return { ok: false, reason: 'incompatible-execution', detail: `${where}: the worker lists ${t.model} as ${entry.author}'s, not ${t.author}'s`, alternatives: [] };
+  if (!entry) return { ok: false, reason: 'missing-target-metadata', detail: `${where}: the worker does not list ${t.model} and its variants`, alternatives: alternativesOf(t.cell ? [t.cell] : [], cap.effort), targeted: true };
+  if (entry.author !== t.author) return { ok: false, reason: 'incompatible-execution', detail: `${where}: the worker lists ${t.model} as ${entry.author}'s, not ${t.author}'s`, alternatives: [], targeted: true };
+  // The route's endpoint policy: pinned digest, adapter enforcement, required controls, and the reviewed deployment (task 2.5).
+  const reviewed = t.cell?.deployment ?? (t.via === 'rule' ? rule?.target.deployment : undefined) ?? policy.targets.find((c) => routeKey(routeOf(c)) === routeKey(route) && c.model === t.model)?.deployment;
+  const routeCheck = (effortOmitted: boolean) => checkRouteEligibility(entry, policy.endpointPolicies, { ...(reviewed ? { deployment: reviewed } : {}), effortOmitted });
+  const pre = routeCheck(false);
+  if (!pre.ok) return { ok: false, reason: 'route-policy', detail: `${where}: ${pre.detail}`, alternatives: [], targeted: true };
   const control = intersectControl(declaredControl(policy, route, t.model, t.cell), entry.effortControl);
   const em = mapEffort(cap.effort, { runner: route.runner, author: t.author, model: t.model, effortControl: control }, {
     allowLossyEffort: policy.allowLossyEffort,
     ...(rule ? { rule: { id: rule.id, ...(rule.target.effort !== undefined ? { effort: rule.target.effort } : {}), effortAction: rule.target.effortAction } } : {}),
     omissionSupported: worker.features.effortOmission,
   });
-  if (!em.ok) return { ok: false, reason: em.reason, detail: `${where}: ${em.detail}`, alternatives: [] };
+  if (!em.ok) return { ok: false, reason: em.reason, detail: `${where}: ${em.detail}`, alternatives: [], targeted: true };
+  if (em.action === 'omit') {
+    const post = routeCheck(true);
+    if (!post.ok) return { ok: false, reason: 'route-policy', detail: `${where}: ${post.detail}`, alternatives: [], targeted: true };
+  }
   const ruleId = t.via === 'rule' ? (t.ruleId as string) : t.via === 'role-cell' ? (t.cell as TargetCell).id : `${policy.matrix}.same-author`;
   const effective: EffectiveProfile = {
     runner: route.runner,
@@ -446,12 +484,19 @@ function translate(input: ProfileResolutionInput, registry: AliasRegistry, cap: 
     if (slot) slot.entries.push(e);
     else routes.set(k, { route: r, entries: [e] });
   }
-  const ok: Binding[] = [];
+  let ok: Binding[] = [];
   const failed: Extract<RouteOutcome, { ok: false }>[] = [];
   for (const { route, entries } of routes.values()) {
     const o = resolveRoute(input, registry, cap, identity, worker, route, entries);
     if (o.ok) ok.push(o.binding);
     else failed.push(o);
+  }
+  // A local-only target that could not bind is not replaced by a cloud route, even one serving the same weights.
+  const localBlock = failed.find((f) => f.localOnlyTarget);
+  if (localBlock) {
+    const local = new Set(input.policy.endpointPolicies.filter((p) => p.route === 'local').map((p) => p.id));
+    ok = ok.filter((b) => b.effective.endpointPolicy !== undefined && local.has(b.effective.endpointPolicy));
+    if (ok.length === 0) return unavailable(localBlock.reason, localBlock.detail, localBlock.alternatives);
   }
   if (ok.length === 0) {
     const first = failed[0];

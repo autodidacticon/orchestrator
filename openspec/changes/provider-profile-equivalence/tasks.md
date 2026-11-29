@@ -13,7 +13,7 @@
 - [ ] 2.2 Add profilePolicy:exact validation and profile-policy:exact import handling; verify valid labels preserve all source selectors, invalid policy labels fail without replacing the graph, and an exact task cannot be translated. Document the escape hatch in import skills.
 - [ ] 2.3 Implement authenticated claims preview and worker-specific eligibility/verdicts with the same resolver used by claims; verify it allocates no secrets, launches, leases, attempts, or reservations and does not alter legacy workByKind counts. Document response examples and overlapping per-worker counts.
 - [ ] 2.4 Add bounded, non-executing spawn-runner availability diagnostics and alternative profiles; verify a missing executable holds without attempts, an unknown custom command/login is not falsely missing, refresh works, and no alternative is applied automatically. Document spawn and mixed behavior.
-- [ ] 2.5 Validate explicit OpenRouter endpoint allowlists, parameter enforcement, bounded same-model fallback, and local deployment policies; verify author authorization cannot authorize a whole gateway, unsupported adapters are ineligible, local-only constraints prohibit cloud fallback, and catalog refresh is an explicit versioned operation rather than a claim-time dependency.
+- [x] 2.5 Validate explicit OpenRouter endpoint allowlists, parameter enforcement, bounded same-model fallback, and local deployment policies; verify author authorization cannot authorize a whole gateway, unsupported adapters are ineligible, local-only constraints prohibit cloud fallback, and catalog refresh is an explicit versioned operation rather than a claim-time dependency.
 
 ## 3. Durable negotiated binding
 

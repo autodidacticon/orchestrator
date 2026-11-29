@@ -44,6 +44,18 @@ export type RequiredControl = (typeof REQUIRED_CONTROLS)[number];
 /** Fallback within an endpoint policy: none, or only among its allowed endpoints for the same bound model and controls. */
 export const ENDPOINT_FALLBACKS = ['none', 'within-allowlist'] as const;
 
+/**
+ * What an installed OpenCode adapter can enforce on the outgoing request (design §4 `endpointPolicies`, task 2.5):
+ * - `model-pin`: it sends exactly the bound model, with no model-fallback list or auto-routing;
+ * - `provider-only`: it sends the policy's endpoint allowlist (OpenRouter `provider.only`);
+ * - `require-parameters`: it sends OpenRouter `provider.require_parameters: true`;
+ * - `fallback-control`: it sends OpenRouter `provider.allow_fallbacks` as the policy says (the gateway's default is on);
+ * - `base-url-pin`: it sends a self-hosted request only to the policy's pinned base URL.
+ * A route whose policy needs a capability the entry does not declare is ineligible.
+ */
+export const ROUTE_ENFORCEMENTS = ['model-pin', 'provider-only', 'require-parameters', 'fallback-control', 'base-url-pin'] as const;
+export type RouteEnforcement = (typeof ROUTE_ENFORCEMENTS)[number];
+
 /** Reasons a worker cannot take a task; named in preview and status (design §5, §7). */
 export const UNAVAILABLE_REASONS = [
   'mode-not-pull',
@@ -83,6 +95,38 @@ export function isRouteModelId(s: unknown): s is string {
 /** The serving provider of an OpenCode selector: its first segment. */
 export function servingProviderOf(model: string): string {
   return model.slice(0, model.indexOf('/'));
+}
+
+/**
+ * The catalog author segment of an OpenRouter selector (`openrouter/<author>/<model>`), or undefined for another
+ * serving provider. A gateway route serves many authors; the selector, not the gateway credential, names whose model it is.
+ */
+export function gatewayAuthorOf(model: string): string | undefined {
+  const parts = model.split('/');
+  return parts[0] === 'openrouter' && parts.length >= 3 ? parts[1] : undefined;
+}
+
+/**
+ * A base URL that stays on this machine or a private network: loopback, `localhost`, `.local`, RFC 1918, link-local, or
+ * IPv6 unique-local/link-local. A local-only policy pins one of these; a public host is a cloud endpoint whatever it serves.
+ */
+export function isLocalBaseUrl(url: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+  const h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local')) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+  if (v4) {
+    const a = Number(v4[1]);
+    const b = Number(v4[2]);
+    return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254);
+  }
+  return h === '::1' || /^f[cd][0-9a-f]{2}:/.test(h) || /^fe[89ab][0-9a-f]:/.test(h);
 }
 
 /** Mutable routing aliases that are never target identities (design §2: `latest`, `openrouter/auto`). */
@@ -246,6 +290,11 @@ function routeIssues(
       if (!isRouteModelId(t.model)) out.push({ path: [...path, 'model'], message: `${JSON.stringify(t.model)} is not an opencode provider/model selector of safe segments` });
       else if (t.servingProvider !== undefined && servingProviderOf(t.model) !== t.servingProvider)
         out.push({ path: [...path, 'model'], message: `${t.model} is not served by ${t.servingProvider}` });
+      else {
+        // An author authorizes its own models behind a gateway, never the gateway's other authors (design §2).
+        const named = gatewayAuthorOf(t.model);
+        if (named !== undefined && named !== t.author) out.push({ path: [...path, authorKey], message: `${t.model} is ${named}'s model, not ${t.author}'s` });
+      }
     }
     if (policies && t.endpointPolicy !== undefined) {
       const p = policies.get(t.endpointPolicy);
@@ -315,6 +364,9 @@ function policyIssues(p: z.infer<typeof policyObject>): Issue[] {
       if (e.endpoints.length > 0) out.push({ path: [...path, 'endpoints'], message: `${e.route} policy ${e.id} has no gateway endpoints` });
       if (e.fallback !== 'none') out.push({ path: [...path, 'fallback'], message: `${e.route} policy ${e.id} cannot fall back` });
       if (e.route === 'local' && e.baseUrl === undefined) out.push({ path: [...path, 'baseUrl'], message: `local policy ${e.id} pins its base URL` });
+      if (e.route === 'local' && e.baseUrl !== undefined && !/^https?:\/\//i.test(e.baseUrl)) out.push({ path: [...path, 'baseUrl'], message: `local policy ${e.id} pins an http(s) base URL` });
+      if (e.localOnly && e.baseUrl !== undefined && !isLocalBaseUrl(e.baseUrl))
+        out.push({ path: [...path, 'baseUrl'], message: `local-only policy ${e.id} pins ${e.baseUrl}, which is not a loopback or private address` });
       if (e.route === 'direct' && e.localOnly) out.push({ path: [...path, 'localOnly'], message: `direct policy ${e.id} is not local` });
     }
   });
@@ -357,6 +409,8 @@ function policyIssues(p: z.infer<typeof policyObject>): Issue[] {
       });
     }
     for (const [name, np] of names) {
+      const named = gatewayAuthorOf(name);
+      if (named !== undefined && named !== a.author) out.push({ path: np, message: `${name} is ${named}'s model, not ${a.author}'s` });
       const prior = seen.get(name);
       if (prior !== undefined && prior !== canonical) out.push({ path: np, message: `alias ${name} is ambiguous: ${prior} and ${canonical}` });
       else seen.set(name, canonical);
@@ -471,6 +525,8 @@ export const inventoryEntrySchema = z
     tools: z.boolean().default(true),
     evidenceDate: isoDate.optional(),
     adapterDigest: digestSchema.optional(),
+    /** What the installed OpenCode adapter enforces on this entry's route; absent proves nothing (task 2.5). */
+    routeEnforcement: z.array(z.enum(ROUTE_ENFORCEMENTS)).optional(),
   })
   .strict();
 export type InventoryEntry = z.infer<typeof inventoryEntrySchema>;
@@ -499,6 +555,12 @@ function executionProfileIssues(p: z.infer<typeof executionProfileObject>): Issu
     if (e.runner === 'opencode' && e.endpointPolicy !== undefined && e.endpointPolicyDigest === undefined)
       out.push({ path: [...path, 'endpointPolicyDigest'], message: 'an opencode entry pins its endpoint policy digest' });
     out.push(...controlIssues(e.runner, e.effortControl, [...path, 'effortControl']));
+    if (e.routeEnforcement !== undefined) {
+      if (e.runner !== 'opencode') out.push({ path: [...path, 'routeEnforcement'], message: `${e.runner} has no serving route to enforce` });
+      e.routeEnforcement.forEach((c, j) => {
+        if (e.routeEnforcement?.indexOf(c) !== j) out.push({ path: [...path, 'routeEnforcement', j], message: `${c} is listed twice` });
+      });
+    }
     const key = `${e.model}|${e.endpointPolicy ?? ''}`;
     if (keys.has(key)) out.push({ path: [...path, 'model'], message: `duplicate inventory entry ${e.model}${e.endpointPolicy ? ` via ${e.endpointPolicy}` : ''}` });
     keys.add(key);
