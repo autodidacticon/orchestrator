@@ -3,7 +3,7 @@
  * makes a claim, a dedup write, or a transition one transaction.
  */
 import type { RunnerAccess } from '../config.js';
-import type { PendingBinding } from '../launch/negotiation.js';
+import type { BoundBinding, PendingBinding } from '../launch/negotiation.js';
 import type { Id } from '../graph/model.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
@@ -91,6 +91,14 @@ export interface Launch {
    * provider-profile-equivalence "Atomic negotiation reservation".
    */
   pendingBinding?: PendingBinding;
+  /**
+   * The completed negotiated binding (provider-profile-equivalence 3.2; written by 3.4's completion): the reservation's
+   * record frozen at the first successful claim, with its claim-key and credential hashes. A live launch carrying it is
+   * returned again only to a negotiated request presenting the same credential, claim key and execution-profile digest;
+   * an exact re-claim naming its worker id gets 409 `claimNotOwned`. On the document like `pendingBinding`, so every
+   * store carries it with no schema change.
+   */
+  binding?: BoundBinding;
   /** Usage read from the runner when the launch ended. */
   costUsd?: number;
   turns?: number;

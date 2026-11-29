@@ -161,9 +161,8 @@ const routeKey = (t: { runner: string; servingProvider?: string; endpointPolicy?
  */
 export function checkNegotiation(req: Pick<NegotiationRequest, 'executionProfile' | 'expected'>, ctx: NegotiationContext): NegotiationRefusal | undefined {
   const p = req.executionProfile;
-  if (ctx.kinds !== undefined && !ctx.kinds.includes(p.runner)) {
-    return refusal(400, 'invalidNegotiation', `executionProfile.runner ${p.runner} is outside this request's runner filter ${ctx.kinds.join(', ')}`, { field: 'executionProfile.runner' });
-  }
+  const filter = checkRunnerFilter(req, ctx.kinds);
+  if (filter) return filter;
   if (ctx.mode !== 'pull') {
     return refusal(409, 'negotiationUnavailable', `negotiated claims require pull mode; this run is in ${ctx.mode} mode, so claim without executionProfile for exact work`, { mode: ctx.mode });
   }
@@ -182,6 +181,15 @@ export function checkNegotiation(req: Pick<NegotiationRequest, 'executionProfile
       const route = e.runner === 'opencode' ? `opencode via ${e.servingProvider ?? '?'}/${e.endpointPolicy ?? '?'}` : e.runner;
       return refusal(409, 'disallowedTarget', `executionProfile.inventory.${i}: ${e.author} on ${route} is not an allowed target of this run`, { field: `executionProfile.inventory.${i}` });
     }
+  }
+  return undefined;
+}
+
+/** The first check of `checkNegotiation`, on its own: the profile's runner must be inside the request's runner filter. */
+export function checkRunnerFilter(req: Pick<NegotiationRequest, 'executionProfile'>, kinds: readonly RunnerKind[] | undefined): NegotiationRefusal | undefined {
+  const p = req.executionProfile;
+  if (kinds !== undefined && !kinds.includes(p.runner)) {
+    return refusal(400, 'invalidNegotiation', `executionProfile.runner ${p.runner} is outside this request's runner filter ${kinds.join(', ')}`, { field: 'executionProfile.runner' });
   }
   return undefined;
 }
@@ -208,6 +216,11 @@ export interface PendingBinding {
   attachment?: string;
   access: 'local' | 'remote';
   keyHash: string;
+  /**
+   * The SHA-256 hex of the bearer credential the reserving request presented (task 3.2); absent when it presented none,
+   * as in laptop mode. A repeat must present the same credential. Never served or written to an event.
+   */
+  credentialHash?: string;
   protocol: number;
   executionProfileDigest: string;
   /** `exact`: a matching worker gets the source selection; `translated`: the matrix chose another profile. */
@@ -234,6 +247,8 @@ export interface BindingFacts {
   attachment?: string;
   access: 'local' | 'remote';
   request: NegotiationRequest;
+  /** The hash of the presented bearer credential (`credentialHashOf`), when one was presented. */
+  credentialHash?: string;
   policy: ProfileEquivalencePolicy;
   policyDigest: string;
   matrixDigest: string;
@@ -300,6 +315,7 @@ export function pendingBindingFor(r: ResolutionResult, f: BindingFacts): Pending
     ...(f.attachment ? { attachment: f.attachment } : {}),
     access: f.access,
     keyHash: f.request.keyHash,
+    ...(f.credentialHash ? { credentialHash: f.credentialHash } : {}),
     protocol: f.request.executionProfile.protocol,
     executionProfileDigest: f.request.executionProfile.digest,
     ...bound,
@@ -318,15 +334,87 @@ export function activeBinding(launch: { pendingBinding?: PendingBinding }, now: 
   return b && b.state === 'pending' && b.expiresAt > now ? b : undefined;
 }
 
-/** The record as it may be served or logged: everything but the claim-key hash. */
-export function publicBinding(b: PendingBinding): Omit<PendingBinding, 'keyHash'> {
-  const { keyHash: _keyHash, ...rest } = b;
+/** The record as it may be served or logged: everything but the claim-key and credential hashes. */
+export function publicBinding<B extends PendingBinding | BoundBinding>(b: B): Omit<B, 'keyHash' | 'credentialHash'> {
+  const { keyHash: _keyHash, credentialHash: _credentialHash, ...rest } = b;
   return rest;
 }
 
 /** Whether a validated request presents the reservation's claim key: its hash, compared in constant time. */
-export function sameKey(b: PendingBinding, req: NegotiationRequest): boolean {
-  const a = Buffer.from(b.keyHash, 'hex');
-  const c = Buffer.from(req.keyHash, 'hex');
+export function sameKey(b: Pick<PendingBinding, 'keyHash'>, req: Pick<NegotiationRequest, 'keyHash'>): boolean {
+  return sameHash(b.keyHash, req.keyHash);
+}
+
+const sameHash = (x: string, y: string): boolean => {
+  const a = Buffer.from(x, 'hex');
+  const c = Buffer.from(y, 'hex');
   return a.length === 32 && c.length === 32 && timingSafeEqual(a, c);
+};
+
+// ---------------------------------------------------------------------------------------------------------------
+// Ownership of a negotiated binding (task 3.2)
+
+/**
+ * A negotiated binding after its first successful claim: the reservation's record, frozen. Task 3.4 writes it as
+ * `Launch.binding` (with `completeBinding`) in the same transaction that clears `pendingBinding` and makes the launch
+ * live; from then on the runner, model, effort action and commit policy it names are immutable. It keeps the claim-key
+ * and credential hashes, so only the reserving worker retrieves the launch again; `publicBinding` drops both.
+ */
+export interface BoundBinding extends Omit<PendingBinding, 'state' | 'expiresAt'> {
+  state: 'bound';
+  boundAt: number;
+}
+
+/** The bound record for a completed reservation; everything the reservation chose is carried over unchanged. */
+export function completeBinding(p: PendingBinding, now: number): BoundBinding {
+  const { state: _state, expiresAt: _expiresAt, ...rest } = p;
+  return { ...rest, state: 'bound', boundAt: now };
+}
+
+/** The hash a binding records for a presented bearer credential; none for an empty one (laptop mode), never a hash of ''. */
+export function credentialHashOf(bearer: string | undefined): string | undefined {
+  return typeof bearer === 'string' && bearer !== '' ? secretHash(bearer) : undefined;
+}
+
+/** Both absent (no credential at reservation and none now) match; one absent refuses; else compared in constant time. */
+export function sameCredential(b: Pick<PendingBinding, 'credentialHash'>, credentialHash: string | undefined): boolean {
+  if (b.credentialHash === undefined && credentialHash === undefined) return true;
+  if (b.credentialHash === undefined || credentialHash === undefined) return false;
+  return sameHash(b.credentialHash, credentialHash);
+}
+
+/**
+ * The negotiated record that owns a launch, whatever its state: a completed `binding`, or a `pendingBinding` (expired
+ * or not). A live launch carrying either is negotiated-owned, so an exact (legacy-shaped) re-claim never returns its
+ * token: this fails closed even if a live row kept its reservation record.
+ */
+export function negotiatedRecord(launch: { binding?: BoundBinding; pendingBinding?: PendingBinding }): BoundBinding | PendingBinding | undefined {
+  return launch.binding ?? launch.pendingBinding;
+}
+
+/**
+ * Whether a repeated negotiated request owns a binding: the same credential and claim key (one answer for either
+ * mismatch, so a caller cannot tell which one it got wrong), then the same execution-profile digest. Undefined when it
+ * owns it; nothing is written either way. See the pull-runner delta "Negotiated claim idempotency".
+ */
+export function ownershipRefusal(
+  b: PendingBinding | BoundBinding,
+  req: NegotiationRequest,
+  credentialHash: string | undefined,
+  launch: { launchId: string; taskId: string },
+): NegotiationRefusal | undefined {
+  const credentialOk = sameCredential(b, credentialHash);
+  const keyOk = sameKey(b, req);
+  if (!credentialOk || !keyOk) {
+    return refusal(409, 'claimNotOwned', `worker ${b.workerId} has a negotiated binding for ${launch.taskId}; a repeated claim must present the credential and claimKey of the first`, {
+      launchId: launch.launchId,
+    });
+  }
+  if (b.executionProfileDigest !== req.executionProfile.digest) {
+    return refusal(409, 'profileChanged', `the negotiated binding for ${launch.taskId} was made for execution profile ${b.executionProfileDigest}; it is not replaced`, {
+      launchId: launch.launchId,
+      executionProfileDigest: b.executionProfileDigest,
+    });
+  }
+  return undefined;
 }

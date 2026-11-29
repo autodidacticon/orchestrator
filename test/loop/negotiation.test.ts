@@ -310,9 +310,10 @@ for (const b of backends) {
       const before = snapshot(h);
       expect((await h.orch.claim({ workerId: 'codex-1', negotiation: negotiation({ claimKey: OTHER_KEY }) })).body['code']).toBe('claimNotOwned');
       expect((await h.orch.claim({ workerId: 'codex-1', negotiation: negotiation({ executionProfile: { ...CODEX_PROFILE, inventory: [codexEntry('gpt-6.2-astra')] } }) })).body['code']).toBe('profileChanged');
-      // A legacy request naming the worker gets no token and nothing changes.
+      // A legacy request naming the worker gets no token and nothing changes (3.2: the worker id of a negotiated
+      // binding is refused as not owned, named task or not).
       const legacySame = await h.orch.claim({ workerId: 'codex-1', taskId: 'T1' });
-      expect(legacySame).toMatchObject({ status: 409, body: { code: 'reserved' } });
+      expect(legacySame).toMatchObject({ status: 409, body: { code: 'claimNotOwned' } });
       expect(snapshot(h)).toEqual(before);
 
       // Another negotiating worker cannot reserve T1 by name, and takes T2 instead.

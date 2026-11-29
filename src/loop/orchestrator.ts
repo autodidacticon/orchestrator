@@ -57,7 +57,23 @@ import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from 
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
 import { exactSelection, resolveProfile, type SourceDefault } from '../runner/resolve-profile.js';
 import type { ExecutionProfile, ResolutionResult } from '../runner/equivalence.js';
-import { activeBinding, bindingOf, checkNegotiation, type NegotiationFields, type NegotiationRequest, parseNegotiation, parseProfileField, type PendingBinding, pendingBindingFor, publicBinding, refusal, sameKey } from '../launch/negotiation.js';
+import {
+  activeBinding,
+  bindingOf,
+  checkNegotiation,
+  checkRunnerFilter,
+  credentialHashOf,
+  type NegotiationFields,
+  type NegotiationRequest,
+  negotiatedRecord,
+  ownershipRefusal,
+  parseNegotiation,
+  parseProfileField,
+  type PendingBinding,
+  pendingBindingFor,
+  publicBinding,
+  refusal,
+} from '../launch/negotiation.js';
 import { codexNetworkAccess, type CommitPolicy, type Effort, isRunnerKind, type OpenCodePermission, RUNNER_KINDS, type RunnerKind, type Selection, zeroByKind } from '../runner/selection.js';
 import { isolationEnv } from '../runs/childEnv.js';
 import { bashPatterns } from '../runner/opencode.js';
@@ -2054,7 +2070,17 @@ export class Orchestrator implements OrchestratorCore {
    * Hand a parked launch to a worker. Idempotent per worker id. See specs/pull-runner
    * "Claim", "Worker identity", and "Access modes".
    */
-  async claim(opts: { workerId: string; taskId?: Id; access?: string; attachment?: string; runner?: unknown; native?: boolean; negotiation?: NegotiationFields }): Promise<ApiResponse> {
+  async claim(opts: {
+    workerId: string;
+    taskId?: Id;
+    access?: string;
+    attachment?: string;
+    runner?: unknown;
+    native?: boolean;
+    negotiation?: NegotiationFields;
+    /** The bearer credential the request presented (empty or absent in laptop mode); a negotiated binding records its hash. Never logged. */
+    credential?: string;
+  }): Promise<ApiResponse> {
     const access = opts.access ?? 'local';
     if (!(RUNNER_ACCESSES as readonly string[]).includes(access)) return { status: 400, body: { error: `unknown access ${access}` } };
     // A worker of the other access cannot work this run's launches: refused before anything changes. See specs/pull-runner "Access modes".
@@ -2079,15 +2105,20 @@ export class Orchestrator implements OrchestratorCore {
     if (opts.negotiation) {
       const parsed = parseNegotiation(opts.negotiation);
       if (!parsed.ok) return parsed.refusal;
-      if (parsed.value) return this.negotiatedClaim({ ...opts, workerId }, parsed.value, kinds as RunnerKind[] | undefined, access as 'local' | 'remote');
+      if (parsed.value) return this.negotiatedClaim({ ...opts, workerId }, parsed.value, kinds as RunnerKind[] | undefined, access as 'local' | 'remote', credentialHashOf(opts.credential));
     }
     const runs =(l: Launch) => kinds === undefined || kinds.includes(runnerOf(l));
     // A worker holds a launch only while its task still runs or waits on it; a submitted launch stays live until reconcile ends it.
-    const held = this.store.listLaunches({ status: 'live' }).find((l) => {
-      if (l.worker?.id !== workerId) return false;
-      const e = this.entry(l.taskId);
-      return e.lease?.launchId === l.launchId && (e.status.kind === 'running' || e.status.kind === 'waiting');
-    });
+    const held = this.heldBy(workerId);
+    // A negotiated binding is never retrieved by an exact (legacy-shaped) request: the public worker id alone gets no
+    // token and changes nothing, whether the binding is live or still a reservation (provider-profile-equivalence 3.2,
+    // pull-runner delta "Negotiated claim idempotency"). Exact launches keep their idempotency per worker id.
+    const negotiated = held && negotiatedRecord(held) ? held : this.reservedBy(workerId, this.now());
+    if (negotiated) {
+      return refusal(409, 'claimNotOwned', `worker ${workerId} has a negotiated binding for ${negotiated.taskId}; repeat the negotiated claim with its credential, claimKey and executionProfile`, {
+        launchId: negotiated.launchId,
+      });
+    }
     if (held) {
       if ((held.worker?.native || opts.native) && (held.worker?.attachment !== opts.attachment || !held.worker?.native || !opts.native)) {
         return { status: 409, body: { error: 'worker id is held by a different coordinator or execution mode' } };
@@ -2121,12 +2152,18 @@ export class Orchestrator implements OrchestratorCore {
     }
     const now = this.now();
     const lease = entry.lease;
-    this.store.transaction(() => {
+    const granted = this.store.transaction((): boolean => {
+      // Recheck inside the grant: still parked and not reserved by a negotiated claim (3.2). Nothing awaits between the
+      // choice above and here, so this holds in one daemon; it keeps the grant exclusive if that ever changes.
+      const cur = this.store.getLaunch(launch!.launchId);
+      if (cur?.status !== 'claimable' || activeBinding(cur, now)) return false;
       // An expired reservation left on the row does not travel into a live exact launch.
-      this.store.updateLaunch(launch!.launchId, { status: 'live', ...(launch!.pendingBinding ? { pendingBinding: undefined } : {}), worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}), ...(opts.native ? { native: { coordinator: attachment!.session!.id } } : {}) }, progressAt: now, lastSignal: 'claimed' });
+      this.store.updateLaunch(launch!.launchId, { status: 'live', ...(cur.pendingBinding ? { pendingBinding: undefined } : {}), worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}), ...(opts.native ? { native: { coordinator: attachment!.session!.id } } : {}) }, progressAt: now, lastSignal: 'claimed' });
       this.store.setEntry(launch!.taskId, { ...entry, lease: { ...lease, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
       this.store.appendEvent({ kind: 'launch.claimed', taskId: launch!.taskId, launchId: launch!.launchId, payload: { workerId, access } }, now);
+      return true;
     });
+    if (!granted) return { status: 409, body: { ok: false, code: 'reserved', reason: `launch ${launch.launchId} was taken before it could be claimed`, launchId: launch.launchId } };
     crashPoint('claim.afterRecord');
     // A baseline fingerprint so a release can tell whether the worker touched the tree. A remote launch has no tree on
     // this host: it records none, and only the worker's calls show progress. See specs/pull-runner "Claim".
@@ -2149,38 +2186,54 @@ export class Orchestrator implements OrchestratorCore {
    * the launch document gains its `pendingBinding`, and nothing else changes. The answer is 202 with the reservation's
    * receipt and no token: completing the binding (artifacts, then live and the lease) is tasks 3.3 and 3.4.
    *
-   * Synchronous on purpose: the mode, graph and policy checks sit outside the reservation transaction and are atomic
-   * with it only because nothing awaits in between. Do not add an `await` before the reservation is written.
+   * Repeats come first (task 3.2): a worker whose launch carries a negotiated record (a live completed binding or its
+   * own pending reservation) is answered from that record alone, never by resolving the matrix again, and only when it
+   * presents the same credential, claim key and execution-profile digest. So a retry gets the same binding even after
+   * the matrix, the policy or the mode changed, and a changed profile gets 409 `profileChanged`. A worker holding an
+   * exact launch keeps 3.1's order: the run checks first, then `workerHoldsLaunch`.
+   *
+   * The reservation part is synchronous on purpose: the transaction below rechecks the mode, the revisions, the launch
+   * and the worker, and nothing awaits between the choice and the write. Only the bound repeat awaits, to read the
+   * brief for its answer, and it writes nothing.
    */
-  private negotiatedClaim(opts: { workerId: string; taskId?: Id; attachment?: string; native?: boolean }, req: NegotiationRequest, kinds: RunnerKind[] | undefined, access: 'local' | 'remote'): ApiResponse {
+  private async negotiatedClaim(
+    opts: { workerId: string; taskId?: Id; attachment?: string; native?: boolean },
+    req: NegotiationRequest,
+    kinds: RunnerKind[] | undefined,
+    access: 'local' | 'remote',
+    credentialHash: string | undefined,
+  ): Promise<ApiResponse> {
     if (opts.native) return refusal(400, 'invalidNegotiation', 'a native Codex claim cannot negotiate an execution profile', { field: 'native' });
+    const filter = checkRunnerFilter(req, kinds);
+    if (filter) return filter;
+    const workerId = opts.workerId;
+    const now = this.now();
+    // A worker holds at most one launch. A live negotiated one goes back only to its owner, unchanged.
+    const held = this.heldBy(workerId);
+    const heldRecord = held ? negotiatedRecord(held) : undefined;
+    if (held && heldRecord) {
+      const notOwned = ownershipRefusal(heldRecord, req, credentialHash, held);
+      if (notOwned) return notOwned;
+      if (opts.taskId && opts.taskId !== held.taskId) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
+      return { status: 200, body: { ...(await this.claimResponse(held, true)), binding: publicBinding(heldRecord) } };
+    }
+    // Its own reservation: the same credential, key and profile get the same receipt; anything else changes nothing.
+    const mine = held ? undefined : this.reservedBy(workerId, now);
+    if (mine) {
+      const b = activeBinding(mine, now)!;
+      const notOwned = ownershipRefusal(b, req, credentialHash, mine);
+      if (notOwned) return notOwned;
+      if (opts.taskId && opts.taskId !== mine.taskId) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} has a pending binding for ${mine.taskId}`, { launchId: mine.launchId, taskId: mine.taskId });
+      return { status: 202, body: this.pendingClaimResponse(mine, b, true) };
+    }
     const eq = this.effective().profileEquivalence;
     const policy = eq.value;
     const graphRev = this.graphRev();
     const mode = this.effectiveMode();
     const bad = checkNegotiation(req, { kinds, mode, policy, policyDigest: eq.digest, graphRev });
     if (bad) return bad;
-    const workerId = opts.workerId;
-    const now = this.now();
-    // A worker holds at most one launch: a live one is answered by the exact path, never through negotiation (3.2).
-    const held = this.store.listLaunches({ status: 'live' }).find((l) => {
-      if (l.worker?.id !== workerId) return false;
-      const e = this.entry(l.taskId);
-      return e.lease?.launchId === l.launchId && (e.status.kind === 'running' || e.status.kind === 'waiting');
-    });
     if (held) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
     const claimable = this.store.listLaunches({ status: 'claimable' });
-    // Its own reservation: the same key and profile get the same receipt; anything else is refused and changes nothing.
-    const mine = claimable.find((l) => activeBinding(l, now)?.workerId === workerId);
-    if (mine) {
-      const b = activeBinding(mine, now)!;
-      if (!sameKey(b, req)) return refusal(409, 'claimNotOwned', `worker ${workerId} has a pending binding for ${mine.taskId}; a repeated claim must send the claimKey of the first`, { launchId: mine.launchId });
-      if (b.executionProfileDigest !== req.executionProfile.digest) {
-        return refusal(409, 'profileChanged', `the pending binding for ${mine.taskId} was reserved for execution profile ${b.executionProfileDigest}`, { launchId: mine.launchId, executionProfileDigest: b.executionProfileDigest });
-      }
-      if (opts.taskId && opts.taskId !== mine.taskId) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} has a pending binding for ${mine.taskId}`, { launchId: mine.launchId, taskId: mine.taskId });
-      return { status: 202, body: this.pendingClaimResponse(mine, b, true) };
-    }
     if (this.isPaused()) return { status: 404, body: { ok: false, code: 'nothingEligible', error: 'the run is paused; nothing can be claimed', paused: true } };
     const facts = { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '', graphRev };
     const owns = (l: Launch): boolean => this.ownsLaunch(l);
@@ -2195,6 +2248,7 @@ export class Orchestrator implements OrchestratorCore {
         ...(opts.attachment ? { attachment: opts.attachment } : {}),
         access,
         request: req,
+        ...(credentialHash ? { credentialHash } : {}),
         ...facts,
         now,
         ttlMs: this.config.leaseTtlMs,
@@ -2222,17 +2276,66 @@ export class Orchestrator implements OrchestratorCore {
       }
       if (!chosen) return refusal(404, 'nothingEligible', 'nothing is claimable for this execution profile', { paused: false, incompatible });
     }
-    // The reservation: one transaction that rechecks the launch is still parked, owned by its task, and unreserved.
+    // The reservation: one transaction that rechecks everything the choice relied on (pull-runner delta "Atomic
+    // negotiation reservation"): the mode and policy, the graph and policy revisions, the launch still parked, owned by
+    // its task and unreserved, its eligibility with the same target, and this worker holding no launch or other
+    // reservation. Exactly one of two racing claims passes it; the other writes nothing.
     const { launch, binding } = chosen;
-    const reserved = this.store.transaction((): Launch | undefined => {
-      const cur = this.store.getLaunch(launch.launchId);
-      if (cur?.status !== 'claimable' || activeBinding(cur, now) || !owns(cur)) return undefined;
+    const reserved = this.store.transaction((): { launch: Launch } | { refused: ApiResponse } => {
+      const stale = this.reservationRecheck(launch.launchId, binding, req, kinds, workerId, facts);
+      if (stale) return { refused: stale };
+      const cur = this.store.getLaunch(launch.launchId)!;
       this.store.updateLaunch(cur.launchId, { pendingBinding: binding });
       this.store.appendEvent({ kind: 'launch.bindingReserved', taskId: cur.taskId, launchId: cur.launchId, payload: { ...publicBinding(binding) } }, now);
-      return { ...cur, pendingBinding: binding };
+      return { launch: { ...cur, pendingBinding: binding } };
     });
-    if (!reserved) return refusal(409, 'reserved', `launch ${launch.launchId} was taken before it could be reserved`, { launchId: launch.launchId });
-    return { status: 202, body: this.pendingClaimResponse(reserved, binding, false) };
+    if ('refused' in reserved) return reserved.refused;
+    return { status: 202, body: this.pendingClaimResponse(reserved.launch, binding, false) };
+  }
+
+  /**
+   * The reservation transaction's recheck (task 3.2): a refusal when anything the choice relied on changed, read again
+   * from the store inside the transaction. Undefined when the reservation may be written.
+   */
+  private reservationRecheck(
+    launchId: string,
+    binding: PendingBinding,
+    req: NegotiationRequest,
+    kinds: RunnerKind[] | undefined,
+    workerId: string,
+    facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string; graphRev: string },
+  ): ApiResponse | undefined {
+    const now = binding.reservedAt;
+    const eq = this.effective().profileEquivalence;
+    const bad = checkNegotiation(req, { kinds, mode: this.effectiveMode(), policy: eq.value, policyDigest: eq.digest, graphRev: this.graphRev() });
+    if (bad) return bad;
+    if (eq.digest !== facts.policyDigest) return refusal(409, 'stalePolicy', 'the policy changed while the claim was being decided; preview again', { field: 'policyDigest', policyDigest: eq.digest });
+    if (this.graphRev() !== facts.graphRev) return refusal(409, 'staleGraph', 'the graph changed while the claim was being decided; preview again', { field: 'graphRev', graphRev: this.graphRev() });
+    const cur = this.store.getLaunch(launchId);
+    if (cur?.status !== 'claimable' || activeBinding(cur, now) || !this.ownsLaunch(cur)) return refusal(409, 'reserved', `launch ${launchId} was taken before it could be reserved`, { launchId });
+    const held = this.heldBy(workerId);
+    if (held) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
+    const other = this.reservedBy(workerId, now);
+    if (other) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} has a pending binding for ${other.taskId}`, { launchId: other.launchId, taskId: other.taskId });
+    const again = this.eligibilityFor(cur, req.executionProfile, facts);
+    if (!again.ok || JSON.stringify(again.bound.target) !== JSON.stringify(binding.target)) {
+      return refusal(409, 'ineligible', `launch ${launchId} no longer binds to this worker as chosen`, { launchId, ...(again.ok ? {} : { reason: again.reason, detail: again.detail }) });
+    }
+    return undefined;
+  }
+
+  /** The live launch a worker holds: its task still runs or waits on it (a submitted launch stays live until reconcile ends it). */
+  private heldBy(workerId: string): Launch | undefined {
+    return this.store.listLaunches({ status: 'live' }).find((l) => {
+      if (l.worker?.id !== workerId) return false;
+      const e = this.entry(l.taskId);
+      return e.lease?.launchId === l.launchId && (e.status.kind === 'running' || e.status.kind === 'waiting');
+    });
+  }
+
+  /** The parked launch this worker's pending, unexpired negotiated reservation holds. */
+  private reservedBy(workerId: string, now: number): Launch | undefined {
+    return this.store.listLaunches({ status: 'claimable' }).find((l) => activeBinding(l, now)?.workerId === workerId);
   }
 
   /** A parked launch its task still owns: the task runs on this very launch. */

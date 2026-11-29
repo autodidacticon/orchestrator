@@ -2,6 +2,7 @@
  * Operator HTTP routes. Every action is an event (recorded by the orchestrator).
  */
 import type { ApiServer } from '../agent/server.js';
+import { bearerOf } from '../agent/auth.js';
 import { type ApiResponse, type Orchestrator, workerUsageError } from '../loop/orchestrator.js';
 import { constants as fsc } from 'node:fs';
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -302,7 +303,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
   server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/nudge$/, async (_req, body, [id]) => result(orch.nudge(id as string, String(body['message'] ?? ''))));
   registerVerifyRoutes(server, orch);
   // Pull runner: claims, releases, worker usage, and the mode override. See specs/operator-control "Claims and releases".
-  server.addRoute('POST', /^\/v1\/claims$/, async (_req, body) => {
+  server.addRoute('POST', /^\/v1\/claims$/, async (req, body) => {
     if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
     const args = {
       workerId: String(body['workerId'] ?? ''),
@@ -325,7 +326,9 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     const negotiation = { executionProfile: body['executionProfile'], claimKey: body['claimKey'], graphRev: body['graphRev'], policyDigest: body['policyDigest'] };
     const negotiating = Object.values(negotiation).some((v) => v !== undefined);
     orch.store.appendEvent({ kind: 'operator.claim', taskId: args.taskId, payload: { ...args, ...(negotiating ? { negotiated: true } : {}) } }, orch.now());
-    return orch.claim(negotiating ? { ...args, negotiation } : args);
+    // The presented bearer credential binds a negotiated claim (3.2): its hash is recorded on the binding and a repeat
+    // must present the same one. It travels beside args, never in the event above.
+    return orch.claim(negotiating ? { ...args, negotiation, credential: bearerOf(req) } : args);
   }, 'worker');
   // The claims preview (provider-profile-equivalence 2.3): the worker token, like a claim, and read-only. It writes no
   // event and takes no claim key; it reports what this worker could claim and its own work verdict. See docs/claims-preview.md.
