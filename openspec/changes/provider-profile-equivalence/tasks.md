@@ -47,5 +47,8 @@
 
 ## Workflow follow-up
 
+- Workers use the issue scopes recorded in execution-scopes.json and write task-specific evidence. The coordinator updates this checklist from integrated work; task 6.3 reconciles it before final validation. The task 3.1 launch already in progress may finish its existing checklist entry.
+- Request a scope extension before editing outside the issue's declared paths; retain genuine shared-file conflicts.
+
 - Review the matrix and adversarial evidence before enabling pull-equivalent for a real run.
 - Archive after implementation and the repository's review requirements are satisfied.

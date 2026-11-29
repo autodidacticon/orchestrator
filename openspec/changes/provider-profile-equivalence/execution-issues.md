@@ -2,7 +2,7 @@
 
 Created 2026-11-28 for [parent issue #211](https://github.com/autodidacticon/orchestrator/issues/211) in [Orchestrator: cloud-native runtime](https://github.com/users/autodidacticon/projects/3). The parent is imported as gated milestone `GH-211`; the 27 children map one-to-one to tasks.md. Native GitHub blocking relations are authoritative for the imported dependency graph.
 
-Workers retain the existing spawn profile: `claude-code`, `claude-opus-5-5`, `medium`. All issues pin these selectors. Capacity remains 3; overlapping scopes, including the shared task checklist, serialize launches. Each task records evidence under `evidence/task-<number>.md` and checks only its own task after validation.
+Workers retain the existing spawn profile: `claude-code`, `claude-opus-5-5`, `medium`. All issues pin these selectors. Capacity remains 3. Exact source paths and task-specific test/evidence directories replace blanket scopes; see [execution-scopes.json](execution-scopes.json). New workers write `evidence/task-<number>.md`; the coordinator consolidates checklist entries after integration, and task 6.3 reconciles them before strict validation. The already-running task 3.1 may finish its own checklist entry. Workers must request a scope extension before editing an unlisted path.
 
 The run preserves all 198 prior graph nodes, including the pending M6 milestone GH-M13 and its proposals. This implementation does not accept M6 or enable profile equivalence on the active run. Model benchmarks remain optional and must be reported as unperformed unless actually run.
 
@@ -33,7 +33,15 @@ The run preserves all 198 prior graph nodes, including the pending M6 milestone 
 | 6.1 | [#236](https://github.com/autodidacticon/orchestrator/issues/236) | [#228](https://github.com/autodidacticon/orchestrator/issues/228), [#229](https://github.com/autodidacticon/orchestrator/issues/229), [#232](https://github.com/autodidacticon/orchestrator/issues/232), [#230](https://github.com/autodidacticon/orchestrator/issues/230), [#233](https://github.com/autodidacticon/orchestrator/issues/233), [#218](https://github.com/autodidacticon/orchestrator/issues/218), [#235](https://github.com/autodidacticon/orchestrator/issues/235) |
 | 6.2 | [#237](https://github.com/autodidacticon/orchestrator/issues/237) | [#236](https://github.com/autodidacticon/orchestrator/issues/236), [#234](https://github.com/autodidacticon/orchestrator/issues/234) |
 | 6.3 | [#238](https://github.com/autodidacticon/orchestrator/issues/238) | [#237](https://github.com/autodidacticon/orchestrator/issues/237) |
-| 6.4 | [#234](https://github.com/autodidacticon/orchestrator/issues/234) | [#213](https://github.com/autodidacticon/orchestrator/issues/213), [#233](https://github.com/autodidacticon/orchestrator/issues/233) |
+| 6.4 | [#234](https://github.com/autodidacticon/orchestrator/issues/234) | [#213](https://github.com/autodidacticon/orchestrator/issues/213) |
 | 6.5 | [#235](https://github.com/autodidacticon/orchestrator/issues/235) | [#230](https://github.com/autodidacticon/orchestrator/issues/230), [#228](https://github.com/autodidacticon/orchestrator/issues/228), [#229](https://github.com/autodidacticon/orchestrator/issues/229), [#227](https://github.com/autodidacticon/orchestrator/issues/227), [#219](https://github.com/autodidacticon/orchestrator/issues/219) |
 
 Verification: `npm ci --ignore-scripts && npm run build && npm run typecheck && npm test`, without retries. Final task 6.3 also validates the change and a temporary merge with pending spec deltas; no archive or milestone acceptance is automatic.
+
+## Parallel execution boundaries
+
+- Task 6.4 is a standalone opt-in evaluation recipe using the completed registry. It records evaluation fields without depending on task 5.2 runtime accounting, so it can run alongside claim-core work. No live evaluations are authorized by this change.
+- Spawn availability (2.4), claim preview (2.3), and binding tasks (3.x) still share daemon/control-plane files and remain serialized where they overlap.
+- After binding completes, local harness (4.1), Claude/remote harness (4.2), OpenCode adapter (4.4), and daemon provenance (5.1) have disjoint ownership. Up to three can run at once under existing capacity; shared skills/READMEs are consolidated by task 4.3.
+- New tests belong in unique task directories or explicitly named regression files. The scheduler compares static glob prefixes: a filename wildcard does not isolate a file inside a shared test directory.
+- Scope extensions must be reflected in GitHub and the active graph before edits; never remove a real file collision merely to admit more work. Functional acceptance criteria, model/effort pins, verification, and milestone gates remain unchanged.

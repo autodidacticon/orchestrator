@@ -1,0 +1,481 @@
+{
+  "updated": "2026-11-28",
+  "policy": "Exact source ownership; task-specific tests/evidence; coordinator-managed checklist. Read access is unrestricted. Request scope extensions before edits. Existing completed tasks unchanged; current task 3.1 retains its checklist/test scope.",
+  "tasks": [
+    {
+      "number": 218,
+      "task": "2.4",
+      "scope": [
+        "src/runner/availability.ts",
+        "src/runner/command.ts",
+        "src/runner/resolve-profile.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/operator/mcp-server.ts",
+        "src/config.ts",
+        "test/runner/availability.test.ts",
+        "test/loop/runner-availability.test.ts",
+        "docs/spawn-runner-availability.md",
+        "test/provider-profile-equivalence/task-2.4/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-2.4.md"
+      ],
+      "note": "Own spawn availability diagnostics. Shared daemon/control-plane files intentionally serialize this task with negotiated-claim work. Keep host skill edits in task 4.3.",
+      "blockedBy": [
+        214,
+        216
+      ]
+    },
+    {
+      "number": 220,
+      "task": "3.1",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/agent/auth.ts",
+        "src/operator/mcp-server.ts",
+        "src/runner/equivalence.ts",
+        "test/loop/**",
+        "test/state/**",
+        "test/slice/**",
+        "openspec/changes/provider-profile-equivalence/tasks.md",
+        "test/provider-profile-equivalence/task-3.1/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.1.md"
+      ],
+      "note": "Existing task 3.1 launch may finish its own checklist entry under the original assignment. Keep its current test directories. Do not edit the independent evaluation recipe paths.",
+      "blockedBy": [
+        216,
+        219,
+        214
+      ]
+    },
+    {
+      "number": 221,
+      "task": "2.3",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/verdict.ts",
+        "src/operator/routes.ts",
+        "src/operator/mcp-server.ts",
+        "src/runner/resolve-profile.ts",
+        "src/agent/auth.ts",
+        "test/loop/work-verdict.test.ts",
+        "test/loop/claims-preview.test.ts",
+        "test/slice/claims-preview.test.ts",
+        "docs/claims-preview.md",
+        "test/provider-profile-equivalence/task-2.3/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-2.3.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        217,
+        214,
+        220,
+        216,
+        219
+      ]
+    },
+    {
+      "number": 222,
+      "task": "3.2",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/agent/auth.ts",
+        "src/operator/mcp-server.ts",
+        "test/loop/negotiation.test.ts",
+        "test/loop/remote-claim.test.ts",
+        "test/slice/negotiation-route.test.ts",
+        "test/state/sqlite.test.ts",
+        "test/state/journal.test.ts",
+        "test/provider-profile-equivalence/task-3.2/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.2.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        220,
+        221
+      ]
+    },
+    {
+      "number": 223,
+      "task": "3.3",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/launch/prepare.ts",
+        "src/launch/launch.ts",
+        "src/brief/compose.ts",
+        "src/brief/template.ts",
+        "src/runner/shim-command.ts",
+        "src/runner/codex.ts",
+        "src/runner/claude-code.ts",
+        "src/runner/opencode.ts",
+        "src/runs/childEnv.ts",
+        "test/loop/prepare.test.ts",
+        "test/loop/remote-brief.test.ts",
+        "test/loop/negotiation.test.ts",
+        "docs/negotiated-claim-artifacts.md",
+        "test/provider-profile-equivalence/task-3.3/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.3.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        222
+      ]
+    },
+    {
+      "number": 224,
+      "task": "3.4",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/launch/recovery.ts",
+        "src/launch/prepare.ts",
+        "test/loop/prepare-failure.test.ts",
+        "test/loop/negotiation.test.ts",
+        "test/state/sqlite.test.ts",
+        "test/state/journal.test.ts",
+        "docs/negotiated-binding-lifecycle.md",
+        "test/provider-profile-equivalence/task-3.4/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.4.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        223
+      ]
+    },
+    {
+      "number": 225,
+      "task": "3.5",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/config.ts",
+        "src/runs/config.ts",
+        "src/operator/mcp-server.ts",
+        "test/loop/modes.test.ts",
+        "test/loop/negotiation.test.ts",
+        "test/loop/remote-claim.test.ts",
+        "test/provider-profile-equivalence/task-3.5/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.5.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        224
+      ]
+    },
+    {
+      "number": 226,
+      "task": "3.6",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/launch/prepare.ts",
+        "src/runner/resolve-profile.ts",
+        "src/workspace/git.ts",
+        "test/loop/negotiation.test.ts",
+        "test/loop/remote-claim.test.ts",
+        "test/loop/schedule.test.ts",
+        "test/provider-profile-equivalence/task-3.6/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.6.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        225
+      ]
+    },
+    {
+      "number": 227,
+      "task": "3.7",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/launch/prepare.ts",
+        "src/runner/equivalence.ts",
+        "src/runner/resolve-profile.ts",
+        "src/runner/command.ts",
+        "src/runner/codex.ts",
+        "src/runner/claude-code.ts",
+        "src/runner/opencode.ts",
+        "test/runner/resolve-profile.test.ts",
+        "test/loop/negotiation.test.ts",
+        "test/provider-profile-equivalence/task-3.7/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.7.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        226
+      ]
+    },
+    {
+      "number": 228,
+      "task": "4.1",
+      "scope": [
+        "hosts/codex/bin/work.mjs",
+        "test/host/work-loop.test.ts",
+        "test/host/work-stop.test.ts",
+        "test/host/worker-termination.test.ts",
+        "docs/local-profile-negotiation.md",
+        "test/provider-profile-equivalence/task-4.1/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-4.1.md"
+      ],
+      "note": "Own the shared Codex/OpenCode local work harness only; the OpenCode execution adapter belongs to task 4.4 and Claude/remote loops to task 4.2. Use the protocol implemented by the completed binding tasks. Do not edit shared host skills/READMEs; task 4.3 integrates those.",
+      "blockedBy": [
+        227,
+        221
+      ]
+    },
+    {
+      "number": 229,
+      "task": "4.2",
+      "scope": [
+        "hosts/claude-code/workflows/work.js",
+        "src/worker/loop.ts",
+        "src/worker/http.ts",
+        "test/worker/loop.test.ts",
+        "test/worker/http.test.ts",
+        "test/host/claude-profile-negotiation.test.ts",
+        "docs/remote-profile-negotiation.md",
+        "test/provider-profile-equivalence/task-4.2/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-4.2.md"
+      ],
+      "note": "Own the Claude workflow and remote worker loop only. Reuse the completed binding protocol; leave the local harness to task 4.1 and OpenCode adapter to task 4.4. Task 4.3 integrates shared host skills/READMEs.",
+      "blockedBy": [
+        221,
+        227
+      ]
+    },
+    {
+      "number": 230,
+      "task": "4.4",
+      "scope": [
+        "src/runner/opencode.ts",
+        "src/runner/command.ts",
+        "src/runner/opencode-policy.ts",
+        "src/runner/endpoint-policy.ts",
+        "test/runner/opencode.test.ts",
+        "test/runner/opencode-policy.test.ts",
+        "test/fixtures/opencode/profile-equivalence/**",
+        "docs/opencode-profile-adapter.md",
+        "test/provider-profile-equivalence/task-4.4/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-4.4.md"
+      ],
+      "note": "Own the installed OpenCode execution adapter only. Reuse the completed launch contract. Local and remote claim loops belong to tasks 4.1 and 4.2; task 4.3 integrates shared host documentation.",
+      "blockedBy": [
+        219,
+        227,
+        215
+      ]
+    },
+    {
+      "number": 231,
+      "task": "5.1",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/brief/compose.ts",
+        "src/brief/template.ts",
+        "src/operator/review.ts",
+        "src/operator/mcp-server.ts",
+        "src/health/progress.ts",
+        "test/loop/negotiation.test.ts",
+        "test/loop/brief.test.ts",
+        "test/loop/health.test.ts",
+        "test/state/sqlite.test.ts",
+        "test/state/journal.test.ts",
+        "docs/profile-resolution-provenance.md",
+        "test/provider-profile-equivalence/task-5.1/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-5.1.md"
+      ],
+      "note": "Own daemon/store provenance surfaces. Reuse the completed binding event/launch contract; do not edit worker claim loops or runner adapters. Task 4.3 integrates shared host documentation.",
+      "blockedBy": [
+        227
+      ]
+    },
+    {
+      "number": 232,
+      "task": "4.3",
+      "scope": [
+        "README.md",
+        "hosts/codex/README.md",
+        "hosts/opencode/README.md",
+        "hosts/claude-code/README.md",
+        "test/host/codex-host.test.ts",
+        "test/host/opencode-host.test.ts",
+        "test/host/exact-profile-policy.test.ts",
+        "test/host/package.test.ts",
+        "test/host/smoke.test.ts",
+        "docs/provider-profile-equivalence.md",
+        "hosts/codex/skills/import/SKILL.md",
+        "hosts/codex/skills/run/SKILL.md",
+        "hosts/codex/skills/work/SKILL.md",
+        "hosts/codex/skills/review/SKILL.md",
+        "hosts/opencode/skills/import/SKILL.md",
+        "hosts/opencode/skills/run/SKILL.md",
+        "hosts/opencode/skills/work/SKILL.md",
+        "hosts/opencode/skills/review/SKILL.md",
+        "hosts/claude-code/skills/import/SKILL.md",
+        "hosts/claude-code/skills/run/SKILL.md",
+        "hosts/claude-code/skills/work/SKILL.md",
+        "hosts/claude-code/skills/review/SKILL.md",
+        "test/provider-profile-equivalence/task-4.3/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-4.3.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        218,
+        228,
+        230,
+        231,
+        229
+      ]
+    },
+    {
+      "number": 233,
+      "task": "5.2",
+      "scope": [
+        "src/launch/negotiation.ts",
+        "src/loop/orchestrator.ts",
+        "src/loop/tick.ts",
+        "src/operator/routes.ts",
+        "src/state/**",
+        "src/worker/usage.ts",
+        "src/runner/catalog.ts",
+        "src/runner/runner.ts",
+        "src/runner/opencode.ts",
+        "src/runner/codex.ts",
+        "src/runner/claude-code.ts",
+        "src/operator/codex-usage.ts",
+        "src/health/budgets.ts",
+        "src/config.ts",
+        "test/worker/usage.test.ts",
+        "test/loop/unmetered.test.ts",
+        "test/runner/opencode.test.ts",
+        "docs/profile-equivalence-accounting.md",
+        "test/provider-profile-equivalence/task-5.2/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-5.2.md"
+      ],
+      "note": null,
+      "blockedBy": [
+        231
+      ]
+    },
+    {
+      "number": 234,
+      "task": "6.4",
+      "scope": [
+        "scripts/evaluate-profile-matrix.mjs",
+        "docs/provider-profile-evaluation.md",
+        "test/evaluation/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-6.4.md"
+      ],
+      "note": "This standalone opt-in recipe depends only on the completed model registry (task 1.2). Record planned/result schema fields for success, cost, latency, exact model IDs and matrix revision without integrating runtime accounting. Task 5.2 is not a prerequisite. Run with node directly so package.json is not a shared edit; the default/dry run makes no provider calls.",
+      "blockedBy": [
+        213
+      ]
+    },
+    {
+      "number": 235,
+      "task": "6.5",
+      "scope": [
+        "test/fixtures/equivalence/catalog/**",
+        "test/fixtures/equivalence/gateway/**",
+        "test/fixtures/equivalence/deployments/**",
+        "test/runner/equivalence-contract.test.ts",
+        "test/runner/endpoint-policy.test.ts",
+        "docs/profile-equivalence-contract-evidence.md",
+        "test/provider-profile-equivalence/task-6.5/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-6.5.md"
+      ],
+      "note": "Add offline contract fixtures/tests against completed implementations. If a fixture reveals a production defect, report it and request the smallest scope extension before changing production files.",
+      "blockedBy": [
+        227,
+        229,
+        228,
+        219,
+        230
+      ]
+    },
+    {
+      "number": 236,
+      "task": "6.1",
+      "scope": [
+        "test/profile-equivalence-e2e/**",
+        "test/fixtures/equivalence/e2e/**",
+        "scripts/verify-profile-equivalence.mjs",
+        "docs/profile-equivalence-acceptance.md",
+        "test/provider-profile-equivalence/task-6.1/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-6.1.md"
+      ],
+      "note": "Own integrated acceptance tests and their evidence. If they reveal production defects, report the needed files and request a scope extension before editing implementation modules.",
+      "blockedBy": [
+        233,
+        228,
+        232,
+        230,
+        218,
+        235,
+        229
+      ]
+    },
+    {
+      "number": 237,
+      "task": "6.2",
+      "scope": [
+        "docs/profile-equivalence-validation.md",
+        "test/provider-profile-equivalence/task-6.2/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-6.2.md"
+      ],
+      "note": "Run the full verification suites without retries and record results. Do not silently expand scope to repair unrelated failures; request the smallest necessary scope change with failure evidence.",
+      "blockedBy": [
+        234,
+        236
+      ]
+    },
+    {
+      "number": 238,
+      "task": "6.3",
+      "scope": [
+        "openspec/changes/provider-profile-equivalence/tasks.md",
+        "openspec/changes/provider-profile-equivalence/proposal.md",
+        "openspec/changes/provider-profile-equivalence/design.md",
+        "openspec/changes/provider-profile-equivalence/adversarial-review.md",
+        "openspec/changes/provider-profile-equivalence/specs/**",
+        "openspec/changes/provider-profile-equivalence/execution-issues.md",
+        "openspec/changes/provider-profile-equivalence/execution-scopes.json",
+        "test/provider-profile-equivalence/task-6.3/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-6.3.md"
+      ],
+      "note": "Reconcile the central checklist from integrated task evidence, then run strict change and temporary merged-spec validation. This task may repair this change's planning artifacts, but must not archive the real change or accept any milestone.",
+      "blockedBy": [
+        237
+      ]
+    }
+  ]
+}
