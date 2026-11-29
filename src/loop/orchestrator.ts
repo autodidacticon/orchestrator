@@ -2767,6 +2767,19 @@ export class Orchestrator implements OrchestratorCore {
     const mode = this.effectiveMode();
     let profile: ExecutionProfile | undefined;
     let negotiation: { requested: boolean; available: boolean; code?: string; reason?: string };
+    const now = this.now();
+    const facts = this.workFacts();
+    const heldLaunch = workerId ? facts.working.find((l) => l.worker?.id === workerId) : undefined;
+    // Its own pending reservation: a repeated negotiated claim answers with it; an exact claim never does.
+    const ownReservation = workerId ? facts.claimable.find((l) => activeBinding(l, now)?.workerId === workerId) : undefined;
+    // PPE repair 7.2: the negotiated record this worker id already owns (a held negotiated launch, or its own pending
+    // reservation). The claim answers its owner's repeat from that record before any run check (negotiatedClaim), so
+    // the preview separates recovering it from new-claim eligibility: a policy turned off, a mode change or a narrowed
+    // allowedTargets refuses new negotiated work, never the recovery. The preview carries no secret either way, and
+    // the claim itself still checks the credential, claim key and profile digest.
+    const heldRecord = heldLaunch ? negotiatedRecord(heldLaunch) : undefined;
+    const ownRecord = heldRecord ?? (ownReservation ? activeBinding(ownReservation, now) : undefined);
+    let recoveryOnly = false;
     if (opts.executionProfile === undefined) {
       negotiation = { requested: false, available: false };
     } else {
@@ -2774,17 +2787,22 @@ export class Orchestrator implements OrchestratorCore {
       if (!parsed.ok) return parsed.refusal;
       profile = parsed.value;
       const bad = checkNegotiation({ executionProfile: profile, expected: {} }, { kinds: kinds as RunnerKind[] | undefined, mode, policy, policyDigest: eq.digest, graphRev });
-      if (bad && bad.body.code !== 'negotiationUnavailable') return bad;
+      // Only the same execution profile recovers its record (a changed one is refused profileChanged by the claim). The
+      // runner filter is checked before any record, as in the claim. A held exact launch goes back to its worker id by
+      // the exact claim, which no profile policy governs, so it is recoverable too.
+      const ownsSomething = (ownRecord !== undefined && ownRecord.executionProfileDigest === profile.digest) || (heldLaunch !== undefined && heldRecord === undefined);
+      const recoverable = ownsSomething && bad?.body.code !== 'invalidNegotiation';
+      if (bad && bad.body.code !== 'negotiationUnavailable' && !recoverable) return bad;
+      recoveryOnly = bad !== undefined && bad.body.code !== 'negotiationUnavailable';
       negotiation = bad ? { requested: true, available: false, code: bad.body.code, reason: bad.body.error } : { requested: true, available: true };
     }
-    const now = this.now();
-    const facts = this.workFacts();
+    const recovery =
+      profile && ownRecord && ownRecord.executionProfileDigest === profile.digest
+        ? { claim: 'negotiated' as const, state: heldRecord ? ('held' as const) : ('pending' as const), launchId: (heldLaunch ?? ownReservation)!.launchId, taskId: (heldLaunch ?? ownReservation)!.taskId, bindingId: ownRecord.bindingId }
+        : undefined;
     // The kinds an exact claim from this worker takes: the filter, narrowed to the profile's runner when one is sent.
     const exactKinds: RunnerKind[] = (kinds as RunnerKind[] | undefined ?? [...RUNNER_KINDS]).filter((k) => !profile || k === profile.runner);
-    const heldLaunch = workerId ? facts.working.find((l) => l.worker?.id === workerId) : undefined;
-    // Its own pending reservation: a repeated negotiated claim answers with it; an exact claim never does.
-    const ownReservation = workerId ? facts.claimable.find((l) => activeBinding(l, now)?.workerId === workerId) : undefined;
-    const ownCounts = ownReservation !== undefined && negotiation.available;
+    const ownCounts = ownReservation !== undefined && (negotiation.available || recovery !== undefined);
     const eligible: Array<Record<string, unknown>> = [];
     const incompatible: Array<Record<string, unknown>> = [];
     const reserved: Array<{ taskId: Id; launchId: string; expiresAt: number }> = [];
@@ -2800,10 +2818,11 @@ export class Orchestrator implements OrchestratorCore {
     for (const l of order) {
       const b = activeBinding(l, now);
       if (b) {
-        if (b.workerId !== workerId || !negotiation.available) reserved.push({ taskId: l.taskId, launchId: l.launchId, expiresAt: b.expiresAt });
+        if (b.workerId !== workerId || (!negotiation.available && !recovery)) reserved.push({ taskId: l.taskId, launchId: l.launchId, expiresAt: b.expiresAt });
         continue;
       }
-      if (!this.ownsLaunch(l)) continue;
+      // A recovery-only preview (the profile is refused for new work) names no new candidate.
+      if (recoveryOnly || !this.ownsLaunch(l)) continue;
       if (negotiation.available) {
         const e = this.eligibilityFor(l, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }, access as 'local' | 'remote');
         // A gate-exact task (profilePolicy: exact) on a runner this worker takes: the negotiated claim declines it, but an
@@ -2830,7 +2849,9 @@ export class Orchestrator implements OrchestratorCore {
     // count as claimable, since the claim it is told to send answers with them: a held launch is handed back only by an
     // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
     const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.prepareRetry.map((r) => r.taskId)];
-    const preparingCount = negotiation.available
+    const preparingCount = recoveryOnly
+      ? 0
+      : negotiation.available
       ? pendingTasks.filter((id) => {
           const bound = bindingOf(this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile!, (k) => this.commitPolicyFor(k));
           // Task 3.6: a target the run's access rules out is not work coming for this worker. No launch exists yet,
@@ -2867,6 +2888,9 @@ export class Orchestrator implements OrchestratorCore {
         reserved,
         ...(heldLaunch ? { held: { launchId: heldLaunch.launchId, taskId: heldLaunch.taskId } } : {}),
         ...(ownReservation ? { pendingBinding: publicBinding(activeBinding(ownReservation, now)!) } : {}),
+        // PPE repair 7.2: the worker's own negotiated record, which only the negotiated claim with the original claim
+        // key, credential and this execution profile recovers, whatever the policy, mode or allowed targets are now.
+        ...(recovery ? { recovery } : {}),
         paused: facts.run.paused,
         note: 'counts are for this worker only and may overlap other workers; do not sum them as fleet capacity',
       },

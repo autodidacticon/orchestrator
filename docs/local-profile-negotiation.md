@@ -50,6 +50,11 @@ Without a profile the loop behaves exactly as before:
 1. **Preview.** `POST /v1/claims/preview` with `{ workerId, access: "local", runner, executionProfile }` and the worker
    token (`ORCH_WORKER_TOKEN`; the preview is a worker route). It never sends a claim key.
 2. **Plan** (`claimPlan`):
+   - **Recovery first.** The preview's `recovery` (this worker's own held or pending negotiated record) or its
+     `pendingBinding`: send the negotiated claim with the same key, whatever `claimWith` and `negotiation` say. The
+     daemon answers its owner's repeat from the record before any run check, so equivalence turned off, a mode change
+     or a narrowed `allowedTargets` never turns it into an exact claim (which a negotiated record refuses with
+     `claimNotOwned`). See "Recovery across policy changes" below.
    - `claimWith: "negotiated"` with a negotiated candidate, or with this worker's own pending binding: send a
      negotiated claim.
    - `claimWith: "negotiated"` whose only candidates are `claim: "exact"`: send an exact claim naming that task. Such
@@ -84,13 +89,32 @@ Without a profile the loop behaves exactly as before:
 | Answer | Loop |
 | --- | --- |
 | Preview 404 (a daemon without the route) | Logs once and falls back to the legacy exact cycle for the rest of the process |
-| Preview 400/409 (invalid profile, disallowed target, access mismatch) | Logs the daemon's code and message, then stops: the same file cannot succeed |
+| Preview 400/409 (invalid profile, disallowed target with nothing to recover, access mismatch) | Logs the daemon's code and message, then stops: the same file cannot succeed |
 | Preview 5xx | Logs it, waits, and previews again |
 | Claim 200 | Works the launch (below) |
 | Claim 202 | Bounded backoff (above) |
 | Claim 400, `disallowedTarget`, `profileChanged` | Stops with the daemon's message |
-| Claim `workerHoldsLaunch` after a held-launch plan | Sends the exact claim, which hands back an exact held launch |
+| Claim `workerHoldsLaunch`, `negotiationUnavailable` or `disallowedTarget` after a held-launch plan (no `recovery`) | Sends the exact claim, which hands back an exact held launch |
 | Claim 404 `nothingEligible`; 409 `reserved`, `notClaimable`, `ineligible`, `stale*`, `negotiationUnavailable`, `claimNotOwned` | Logs it (except 404), then applies the preview verdict and waits; the next cycle previews again |
+
+## Recovery across policy changes
+
+The preview separates recovering existing work from eligibility for new work (PPE repair 7.2):
+
+- When this worker id holds a negotiated launch, or has its own unexpired reservation, made for the same execution
+  profile digest, the preview answers 200 with `recovery: { claim: "negotiated", state: "held" | "pending",
+  launchId, taskId, bindingId }`, even when equivalence is off, the run left pull mode, or the worker's targets were
+  removed from `allowedTargets`. In the last case `negotiation` reads `{ available: false, code: "disallowedTarget" }`
+  and `eligible` is empty: no new candidate is offered.
+- A worker that holds an exact launch also gets a 200 preview after its target was narrowed away, with `held` and no
+  `recovery`; the exact claim hands the launch back.
+- A worker with nothing to recover still gets the 409 `disallowedTarget`, and a new negotiated claim is refused by
+  the policy in force.
+- The preview carries no token, brief, worktree or key. Only the negotiated claim with the original credential, claim
+  key and profile digest gets the launch; another worker id, another key or an exact request gets no token. Recovery
+  reuses the one reservation, binding, launch and attempt.
+
+`test/provider-profile-equivalence/task-7.2/` covers this for the daemon and both worker loops.
 
 ## The claim key
 

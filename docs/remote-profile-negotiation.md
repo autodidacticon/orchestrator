@@ -45,9 +45,12 @@ Codex chat sends the same profile as one started anywhere else.
 
 1. `POST /v1/claims/preview` with the worker id, its access, its runner filter and the profile. There is no claim key.
 2. The loop picks the claim the preview advises (`planFromPreview`):
-   - **The worker's own `pendingBinding`, or a `held` launch:** a negotiated claim with the key. The daemon answers
-     the owner's repeat from the binding record, even after equivalence was switched off. For a held exact launch, a
-     409 `workerHoldsLaunch` or `negotiationUnavailable` is followed by the exact claim.
+   - **The worker's own `recovery` or `pendingBinding`, or a `held` launch:** a negotiated claim with the key. The
+     daemon answers the owner's repeat from the binding record, even after equivalence was switched off, the mode
+     changed or the worker's targets were removed from `allowedTargets` (the preview then still answers 200 with
+     `recovery` and no new candidate; see docs/local-profile-negotiation.md "Recovery across policy changes"). For a
+     held exact launch (no `recovery`), a 409 `workerHoldsLaunch`, `negotiationUnavailable` or `disallowedTarget` is
+     followed by the exact claim.
    - **The first `eligible` entry is `claim: "negotiated"`:** an unnamed negotiated claim, with `executionProfile`,
      `claimKey`, `graphRev` and `policyDigest`.
    - **The first entry is `claim: "exact"`:** an exact claim with `runner: exactRunner`, named by `taskId` when

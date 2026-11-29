@@ -172,6 +172,9 @@ export function newClaimKey() {
   return randomBytes(32).toString('base64url');
 }
 
+/** The refusals of a negotiated claim after which a holder claims exactly: its held launch is an exact one. */
+const HELD_EXACT_CODES = new Set(['workerHoldsLaunch', 'negotiationUnavailable', 'disallowedTarget']);
+
 /**
  * What to claim after a preview (POST /v1/claims/preview), as `{ claim, taskId? }`:
  * - `negotiated` when the run can negotiate and the worker has its own pending binding or a negotiated candidate (no
@@ -181,9 +184,15 @@ export function newClaimKey() {
  * - `exact` without a task when the preview says to claim exactly (equivalence off, spawn/mixed, or a held launch)
  *   and something is claimable;
  * - `none` when there is nothing to claim.
+ * Recovery comes first (PPE repair 7.2): the worker's own negotiated record (`recovery`, or a `pendingBinding`) is
+ * claimed again with the negotiated claim and this process's claim key, whatever `claimWith` and `negotiation` say
+ * now. The daemon answers its owner's repeat from the record before any run check, so a policy turned off, a mode
+ * change or a narrowed allowedTargets never turns it into an exact claim (which a negotiated record refuses with
+ * claimNotOwned).
  */
 export function claimPlan(p) {
   const eligible = Array.isArray(p?.eligible) ? p.eligible : [];
+  if (p?.recovery?.claim === 'negotiated' || p?.pendingBinding) return { claim: 'negotiated' };
   if (p?.claimWith === 'negotiated') {
     if (p.pendingBinding || eligible.some((e) => e.claim === 'negotiated')) return { claim: 'negotiated' };
     const exact = eligible.find((e) => e.claim === 'exact');
@@ -949,14 +958,16 @@ export async function runWork(opts, mods) {
         r = await negotiate(workerId, pv.body);
         if (r.status === 200) return afterClaim(workerId, st, r.body);
         const code = r.body?.code;
-        if (r.status === 400 || code === 'disallowedTarget' || code === 'profileChanged') {
+        // A held exact launch is handed back by the exact claim below, whatever the negotiation checks now refuse.
+        const toExact = plan.thenExact && r.status === 409 && HELD_EXACT_CODES.has(code);
+        if (!toExact && (r.status === 400 || code === 'disallowedTarget' || code === 'profileChanged')) {
           log(`${workerId}: negotiated claim -> ${r.status} ${code ?? ''} ${r.body?.error ?? ''}; this loop stops`);
           return 'stop';
         }
         if (r.status !== 0 && r.status !== 404) log(`${workerId}: negotiated claim -> ${r.status} ${code ?? ''} ${r.body?.error ?? ''}`.trimEnd());
         if (r.status === 0) return 'continue';
       }
-      if (plan.claim === 'exact' || (plan.thenExact && r?.body?.code === 'workerHoldsLaunch')) {
+      if (plan.claim === 'exact' || (plan.thenExact && r?.status === 409 && HELD_EXACT_CODES.has(r?.body?.code))) {
         r = await http('POST', '/v1/claims', { workerId, access: 'local', runner: kind, ...(plan.taskId ? { taskId: plan.taskId } : {}) });
         if (r.status === 200) return afterClaim(workerId, st, r.body);
         if (r.status !== 404 && r.status !== 409) log(`${workerId}: claim -> ${r.status} ${JSON.stringify(r.body).slice(0, 200)}`);

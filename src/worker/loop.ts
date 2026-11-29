@@ -318,8 +318,9 @@ export function planFromPreview(body: Record<string, unknown>, task?: string): P
   const available = negotiation['available'] === true;
   const exactRunner = Array.isArray(body['exactRunner']) ? (body['exactRunner'] as unknown[]).map(String) : [];
   // The daemon answers its owner's repeat from the binding record before any run check, so a repeat is negotiated even
-  // after the operator turned equivalence off.
-  if (body['pendingBinding']) return { kind: 'negotiated' };
+  // after the operator turned equivalence off. PPE repair 7.2: `recovery` names the worker's own negotiated record
+  // (held or pending), recovered only by the negotiated claim, even when the preview refuses new negotiated work.
+  if ((body['recovery'] as Record<string, unknown> | undefined)?.['claim'] === 'negotiated' || body['pendingBinding']) return { kind: 'negotiated' };
   if (body['held']) return { kind: 'negotiated', then: 'exact' };
   // A loop with a task filter (ORCH_WORKER_TASK) considers only that task's candidate, and its claims keep naming it.
   const eligible = (Array.isArray(body['eligible']) ? (body['eligible'] as Array<Record<string, unknown>>) : []).filter((e) => task === undefined || e['taskId'] === task);
@@ -636,7 +637,8 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
     }
     if (r.status === 202) return { result: { status: 404, body: { ok: false, code: 'bindingPending' } }, verdict: 'standby' };
     // A held launch that is exact (or a daemon that cannot negotiate it): the exact claim hands it back.
-    if (plan.then === 'exact' && r.status === 409 && (r.body['code'] === 'workerHoldsLaunch' || r.body['code'] === 'negotiationUnavailable')) {
+    // A narrowed allowedTargets refuses the negotiated request too (disallowedTarget); the exact claim still hands back an exact held launch.
+    if (plan.then === 'exact' && r.status === 409 && (r.body['code'] === 'workerHoldsLaunch' || r.body['code'] === 'negotiationUnavailable' || r.body['code'] === 'disallowedTarget')) {
       r = await call('POST', '/v1/claims', exactBody(Array.isArray(p.body['exactRunner']) ? (p.body['exactRunner'] as string[]) : []));
     }
     return { result: r, verdict };
