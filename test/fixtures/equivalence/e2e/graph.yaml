@@ -1,0 +1,12 @@
+# provider-profile-equivalence task 6.1: the scripted end-to-end graph. One task per case; the same graph runs under
+# pull-equivalent, spawn, mixed and policy-off daemons (test/profile-equivalence-e2e/graph.test.ts). Every task is
+# independent so each case is observed on its own. `behavior` is read by test/agents/scripted.ts and the fake codex.
+nodes:
+  # Matching pull: a Codex task claimed by a Codex worker whose inventory lists the model. Exact, no translation.
+  - { id: MATCH, title: Matching pull, description: d, acceptanceCriteria: [a], deps: [], behavior: commitAndSubmit, runner: codex, model: gpt-6.2-sol, effort: high }
+  # Alternate pull: a Claude Code task (runner pin included) that a Codex worker translates through coding-v1.
+  - { id: ALT, title: Alternate pull, description: d, acceptanceCriteria: [a], deps: [], behavior: commitAndSubmit, runner: claude-code, model: claude-opus-5-5, effort: high }
+  # Exact task: the same Claude Code request under profilePolicy exact (the profile-policy:exact import label).
+  - { id: EXACT, title: Exact task, description: d, acceptanceCriteria: [a], deps: [], behavior: commitAndSubmit, runner: claude-code, model: claude-opus-5-5, effort: high, profilePolicy: exact }
+  # Missing mapping: a Claude Code model with no registered identity; no worker of another kind may map it.
+  - { id: NOMAP, title: Missing mapping, description: d, acceptanceCriteria: [a], deps: [], behavior: commitAndSubmit, runner: claude-code, model: claude-unregistered-9, effort: high }

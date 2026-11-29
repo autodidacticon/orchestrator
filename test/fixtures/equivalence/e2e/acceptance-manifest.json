@@ -1,0 +1,2093 @@
+{
+ "change": "provider-profile-equivalence",
+ "task": "6.1",
+ "entries": [
+  {
+   "spec": "graph-import",
+   "requirement": "Exact profile selector label",
+   "scenario": "Exact profile imported",
+   "evidence": [
+    {
+     "file": "test/import/mapping.test.ts",
+     "test": "profile-policy:exact keeps all four labels and carries the three selectors plus profilePolicy: exact"
+    },
+    {
+     "file": "test/slice/import.test.ts",
+     "test": "an exact task is adopted with its selectors; an invalid profile policy leaves the active graph unchanged"
+    }
+   ]
+  },
+  {
+   "spec": "graph-import",
+   "requirement": "Exact profile selector label",
+   "scenario": "Typo cannot weaken exactness",
+   "evidence": [
+    {
+     "file": "test/slice/import.test.ts",
+     "test": "an exact task is adopted with its selectors; an invalid profile policy leaves the active graph unchanged"
+    },
+    {
+     "file": "test/import/mapping.test.ts",
+     "test": "an unsupported value fails the import naming the issue and label, even beside a valid one or on an external issue"
+    }
+   ]
+  },
+  {
+   "spec": "graph-import",
+   "requirement": "Import preserves the provider request",
+   "scenario": "Same issue imported by two hosts",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/gaps.test.ts",
+     "test": "a Claude Code operator run and a Codex operator run adopt identical requested selectors; their workers then negotiate different profiles and the selectors stay"
+    }
+   ],
+   "note": "Added by task 6.1. Both hosts import through the same mapper and graph route; the test adopts the mapped issue on a Claude Code run and a Codex run."
+  },
+  {
+   "spec": "graph-import",
+   "requirement": "Import preserves the provider request",
+   "scenario": "OpenRouter selector is retained whole",
+   "evidence": [
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "import retains the OpenRouter selector whole and ignores unsafe labels without normalizing them"
+    }
+   ]
+  },
+  {
+   "spec": "graph-import",
+   "requirement": "Import preserves the provider request",
+   "scenario": "Unsafe nested selector remains a diagnostic",
+   "evidence": [
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "import retains the OpenRouter selector whole and ignores unsafe labels without normalizing them"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile equivalence policy",
+   "scenario": "Existing run has no policy",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "policy off: exact for no worker and a matching worker, refused for an alternate worker"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "equivalence off (the default): a profile-bearing preview reports negotiation unavailable and only exact work, and that exact claim succeeds"
+    },
+    {
+     "file": "test/runs/profile-equivalence-config.test.ts",
+     "test": "a run without a policy resolves mode off from the default layer, and the override document holds no such key"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull with the policy off (the default): the loop with a profile claims MATCH exactly to done; ALT stays Claude Code"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile equivalence policy",
+   "scenario": "Ambiguous aliases refused",
+   "evidence": [
+    {
+     "file": "test/runner/equivalence.test.ts",
+     "test": "refuses one alias for two canonical models, naming the alias"
+    },
+    {
+     "file": "test/runs/profile-equivalence-config.test.ts",
+     "test": "a refused policy refuses the whole patch, naming the field inside the policy"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "names the alias and applies nothing"
+    }
+   ],
+   "note": "Not applied: atomicity is shown with a duplicate alias and with a bundled-registry conflict; the one-alias-two-models case is asserted at the validator."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile equivalence configuration surfaces",
+   "scenario": "Override and clear",
+   "evidence": [
+    {
+     "file": "test/runs/profile-equivalence-config.test.ts",
+     "test": "file A, override B, then clear: reports B from argument and then A from file, with their digests"
+    },
+    {
+     "file": "test/slice/config.test.ts",
+     "test": "file A, start --set B, a refused route patch, a restart, config --set in another key order, then --clear: B from argument, then A from the file"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Pull mode translates explicit profiles",
+   "scenario": "Explicit Claude runner claimed by Codex",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "explicit Claude runner claimed by Codex binds GPT-6.2 Sol at high with a warning"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.1/local-loop.test.ts",
+     "test": "discovers a Claude Code task through its preview, negotiates it, warns once before codex starts, and runs the target profile"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Pull mode translates explicit profiles",
+   "scenario": "Attaching does not reconfigure a run",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/gaps.test.ts",
+     "test": "an alternate-provider worker that previews without claiming changes no runner default, policy, mode or parked launch profile"
+    }
+   ],
+   "note": "Added by task 6.1."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Spawn and mixed preserve requested profiles",
+   "scenario": "Codex operator with available Claude spawn runner",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "spawn: a Codex operator does not change a requested Claude profile"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.7/omission.test.ts",
+     "test": "spawn mode spawns the exact runner and effort, the policy notwithstanding"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "spawn with the policy on and Codex missing: MATCH is held before launch with an unapplied alternative; the Claude Code tasks spawn exactly to done"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Spawn and mixed preserve requested profiles",
+   "scenario": "Missing executable",
+   "evidence": [
+    {
+     "file": "test/loop/runner-availability.test.ts",
+     "test": "holds without a launch, attempt, transition or substitution; warns once with a concrete Codex proposal; other kinds launch"
+    },
+    {
+     "file": "test/runner/availability.test.ts",
+     "test": "missing Claude with Codex available: a concrete Codex profile under the default policy (equivalence off)"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "spawn with the policy on and Codex missing: MATCH is held before launch with an unapplied alternative; the Claude Code tasks spawn exactly to done"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Spawn and mixed preserve requested profiles",
+   "scenario": "Mixed claim cannot translate",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "mixed: preserved for a matching worker; an alternate worker learns translation requires pull mode"
+    },
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "refuses invalid identities, wrong access, stale revisions, disallowed targets and an off policy before any reservation"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "mixed mode keeps exact claims only: preview never offers a translated candidate"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "mixed with the policy on: the preview is exact, a negotiated claim binds nothing, and the legacy Codex claim takes MATCH exactly"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Spawn availability diagnostics",
+   "scenario": "Executable present but login unknown",
+   "evidence": [
+    {
+     "file": "test/loop/runner-availability.test.ts",
+     "test": "present executable with unknown login launches the requested profile; status says authentication is unknown"
+    },
+    {
+     "file": "test/loop/runner-availability.test.ts",
+     "test": "is reported by normal health handling, with proposals attached and nothing rerouted"
+    },
+    {
+     "file": "test/runner/availability.test.ts",
+     "test": "available: the kind CLI was found, and login and model access stay unknown"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model role matrix",
+   "scenario": "Economical task remains in its role",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "an economical task keeps its role: Haiku 5.5 to GPT-6 Luna"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "a Haiku task on Codex stays economical: GPT-6 Luna, not the run default"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model role matrix",
+   "scenario": "Unknown model",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "an unknown model cannot be claimed by an alternate worker but stays exact for its own runner"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "a future suffix or prefix is not guessed"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ],
+   "note": "The end-to-end graph asserts the preview names the missing mapping (unknown-source) for NOMAP."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Same-provider model versions",
+   "scenario": "Existing Codex version through OpenCode",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "GPT-6 Astra stays GPT-6 Astra through a registered OpenCode ID"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "GPT-6 Astra through OpenCode on OpenAI is unresolved until its ID is registered, then stays GPT-6 Astra"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Same-provider model versions",
+   "scenario": "OpenAI authorship does not authorize a GPT-OSS substitution",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "OpenAI authorship does not authorize GPT-6.2 Sol to GPT-OSS without an exact rule"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "GPT-6.2 Sol cannot become GPT-OSS through a role cell alone"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "OpenCode provider identity",
+   "scenario": "Missing OpenCode target ID",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "a mapped OpenCode cell the worker has not declared names the missing target metadata"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "OpenCode provider identity",
+   "scenario": "Two authors share OpenRouter",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "two authors share OpenRouter but only the allowed author is eligible"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "allowing DeepSeek on OpenRouter does not make the worker’s Kimi entry eligible"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model-aware effort equivalence",
+   "scenario": "Luna lacks ultra",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "Luna lacks ultra even when the worker claims it, and binds max only with loss"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "ultra loss: Luna, Claude, and OpenCode-Anthropic need allowLossyEffort for the bundled ultra → max rule"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.3/examples.test.ts",
+     "test": "the Codex README profile takes a Claude Code task as gpt-6.2-astra; the Claude Code README profile takes a Codex Sol task as Sonnet and refuses ultra without allowLossyEffort"
+    }
+   ],
+   "note": "The preview names lossy-effort-disallowed (task 4.3 example test); the resolver detail names the loss policy."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model-aware effort equivalence",
+   "scenario": "Loss explicitly enabled",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "a Claude worker cannot take the ultra request without loss, and with loss gets max and a named loss"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "Luna lacks ultra even when the worker claims it, and binds max only with loss"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-5.1/provenance.test.ts",
+     "test": "a repeat, a restart and a policy change return the same binding and warning, with one event (SqliteStore)"
+    }
+   ],
+   "note": "The loss is decided once in the durable binding; repeats reuse it (task 5.1)."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Open-weight candidate registry",
+   "scenario": "Selected general coding target",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "a selected MiniMax general cell binds a Sonnet high task"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "a selected MiniMax cell binds a Sonnet task"
+    }
+   ],
+   "note": "Not asserted for this cell: the substitution warning text. Translated bindings carry the warning generally (task 5.1 provenance tests, the end-to-end ALT case)."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Open-weight candidate registry",
+   "scenario": "Unselected alternatives",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "unselected MiniMax and DeepSeek candidates are ambiguous, never ranked"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "two candidates in the inventory with nothing selected are ambiguous, never ranked"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Open-weight candidate registry",
+   "scenario": "Open-weight source maps back to Codex",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "a registered DeepSeek source maps back to Codex Sol and keeps its full OpenCode ID"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "DeepSeek V4.1 Flash 1017 at high maps to GPT-6.2 Sol at high"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Partial effort ladders",
+   "scenario": "DeepSeek has no medium selector",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "DeepSeek has no medium selector even with loss enabled; an exact upward rule binds high with a warning"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "upward remap: DeepSeek medium → high needs an exact rule and loss"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Partial effort ladders",
+   "scenario": "Explicit upward remap",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "DeepSeek has no medium selector even with loss enabled; an exact upward rule binds high with a warning"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "upward remap: DeepSeek medium → high needs an exact rule and loss"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Partial effort ladders",
+   "scenario": "GPT-OSS high ceiling",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "GPT-OSS max has no permitted max-to-high rule"
+    },
+    {
+     "file": "test/runner/coding-v1.test.ts",
+     "test": "downward remaps: GPT-OSS max → high and Nemotron high → medium"
+    }
+   ],
+   "note": "Refused before any binding, so no request is generated."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Explicit effort omission",
+   "scenario": "Non-thinking target without omission policy",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.7/omission.test.ts",
+     "test": "without an omission rule: unsupported effort, nothing reserved"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "without an omission rule the effort is unsupported"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Explicit effort omission",
+   "scenario": "Authorized non-thinking target",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.7/omission.test.ts",
+     "test": "binds with no final effort and full provenance (SqliteStore)"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.1/fake-daemon.test.ts",
+     "test": "translationWarning: one line for a translated binding, none for an exact one; an omitted effort reads as no effort"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "an authorized omission binds null effort, unadjustable, and says so"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Explicit effort omission",
+   "scenario": "Inherited variant cannot defeat omission",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.7/omission.test.ts",
+     "test": "a command template that would send an effort makes the omission route ineligible"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.7/omission.test.ts",
+     "test": "omissionSafeSettings drops the default effort for an omission binding only, keyed on the action not on absence"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
+     "test": "a repository config layer that widens routing, reintroduces effort or re-points an agent is refused"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Gateway route constraints",
+   "scenario": "Endpoint would ignore reasoning",
+   "evidence": [
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "required tool and reasoning controls gate the route regardless of role"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "an adapter that declares no enforcement makes the route ineligible"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
+     "test": "generates the routing object from the policy: allowlist, fallback control, parameter enforcement"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Gateway route constraints",
+   "scenario": "Approved endpoint is unavailable",
+   "evidence": [
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "exhausting the allowlist ends the route; nothing widens it"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "a bounded policy falls back only to another allowlisted endpoint for the same model"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
+     "test": "local-only, server down: the run fails and nothing reaches another endpoint"
+    }
+   ],
+   "note": "Asserted: an exhausted allowlist ends the route with nothing widened, fallback stays inside the allowlist and the same model, and the recorded server-down run exits non-zero with no stray request. Not asserted: a daemon-level launch failure when every endpoint is down."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Self-hosted model identity",
+   "scenario": "Same weights different serving controls",
+   "evidence": [
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "gateway controls do not transfer to local serving: no high variant locally means no high binding"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
+     "test": "gateway controls never transfer to a local route: a level needs explicitly declared options"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Self-hosted model identity",
+   "scenario": "Local server unreachable",
+   "evidence": [
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "a local-only route never substitutes OpenRouter or another cloud endpoint"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
+     "test": "local-only, server down: the run fails and nothing reaches another endpoint"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "when the chosen local-only route fails, the same weights on OpenRouter are not substituted"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Catalog evidence and route accounting",
+   "scenario": "Gateway usage ID lacks the harness prefix",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-5.2/accounting.test.ts",
+     "test": "prices the route key, never the first-party key the API ID collides with"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-5.2/accounting.test.ts",
+     "test": "recognizes the gateway API ID through the catalog identity and the recorded serving provider"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-5.2/accounting.test.ts",
+     "test": "prices the gateway API ID at the serving route, not the first-party or source price"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Catalog evidence and route accounting",
+   "scenario": "Mutable catalog after binding",
+   "evidence": [
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "drift is reported for review, never applied"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-5.1/provenance.test.ts",
+     "test": "a repeat, a restart and a policy change return the same binding and warning, with one event (SqliteStore)"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Exact task profile escape hatch",
+   "scenario": "Exact task cannot move providers",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "an exact task stays exact for a matching worker and is refused, untranslated, to an alternate one"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "a Codex worker sees translated Claude tasks, its exact Codex task, and the exact-policy refusal, while workByKind keeps its exact meaning and nothing is allocated"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "per-worker counts overlap: two providers both count the same parked launches, and the sum is not fleet capacity"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Translation warnings and provenance",
+   "scenario": "Claim response is retried",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-5.1/provenance.test.ts",
+     "test": "a repeat, a restart and a policy change return the same binding and warning, with one event (SqliteStore)"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.2/remote-loop.test.ts",
+     "test": "a lost 200 is sent again with the same key and gets the same launch: one claim, one binding"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Original selectors and resolved accounting",
+   "scenario": "Claude request executed as Codex",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-5.2/accounting.test.ts",
+     "test": "prices Codex tokens at GPT-6.2 Astra, never at Opus"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-5.2/accounting.test.ts",
+     "test": "marks the cost unknown when only Opus has a price"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Mapping failures do not consume work",
+   "scenario": "One worker cannot map a task",
+   "evidence": [
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "a worker whose profile matches the source binds exactly; an ineligible named task is refused with its reason"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "a worker with no mapping sees the reason named, without a claim, an attempt, or an effect on a matching worker"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Portable source profile capture",
+   "scenario": "Ultra is not lowered before translation",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "captures GPT-6.2 Astra at ultra as a Codex source on a Claude Code run"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "a Codex worker receives ultra rather than the prior Claude fallback to max"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model shape per kind",
+   "scenario": "One slash for opencode and none for the other kinds",
+   "evidence": [
+    {
+     "file": "test/runner/selection.test.ts",
+     "test": "takes provider/model, with nested model segments, for opencode and no slash for the other kinds"
+    },
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "leaves the Claude Code and Codex shapes unchanged"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model shape per kind",
+   "scenario": "Nested OpenCode model IDs",
+   "evidence": [
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "splits the serving provider at the first slash and keeps the model ID whole"
+    },
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "accepts valid nested and one-slash selectors for opencode and for an unknown kind"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model shape per kind",
+   "scenario": "Unsafe nested identifiers",
+   "evidence": [
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "a graph node refuses an unsafe selector naming the node and model: %s"
+    },
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "the file takes a nested runner.opencode.model and price key, and refuses unsafe ones"
+    },
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "refuses %s"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Model shape per kind",
+   "scenario": "Nested configuration and pricing keys",
+   "evidence": [
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "the HTTP route and MCP configure take a nested selector, and refuse it for another kind or when unsafe"
+    },
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "daemon and orchestrator-ctl --set take a nested selector and bind a flat one only to opencode"
+    },
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "an unbound flat nested selector still follows runner-kind binding"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task selectors",
+   "scenario": "Selectors load from the graph file",
+   "evidence": [
+    {
+     "file": "test/graph/load.test.ts",
+     "test": "model, effort and runner load into the payload; a bad value is rejected naming the node and the key"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task selectors",
+   "scenario": "Runner selector loads from the graph file",
+   "evidence": [
+    {
+     "file": "test/graph/load.test.ts",
+     "test": "model, effort and runner load into the payload; a bad value is rejected naming the node and the key"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task selectors",
+   "scenario": "Codex-only level loads",
+   "evidence": [
+    {
+     "file": "test/graph/load.test.ts",
+     "test": "model, effort and runner load into the payload; a bad value is rejected naming the node and the key"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task selectors",
+   "scenario": "Invalid effort refused at load",
+   "evidence": [
+    {
+     "file": "test/graph/load.test.ts",
+     "test": "model, effort and runner load into the payload; a bad value is rejected naming the node and the key"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task selectors",
+   "scenario": "Unknown runner refused at load",
+   "evidence": [
+    {
+     "file": "test/graph/load.test.ts",
+     "test": "model, effort and runner load into the payload; a bad value is rejected naming the node and the key"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task selectors",
+   "scenario": "Provider/model selector",
+   "evidence": [
+    {
+     "file": "test/runner/selection.test.ts",
+     "test": "a graph node takes a provider/model without a runner or with runner opencode, and refuses it under another runner"
+    },
+    {
+     "file": "test/runner/selection.test.ts",
+     "test": "binds a provider/model selector under opencode and gives another kind its own default instead"
+    },
+    {
+     "file": "test/runner/nested-opencode-model.test.ts",
+     "test": "a graph node keeps a nested selector whole, with or without runner opencode, and refuses it under another runner"
+    }
+   ],
+   "note": "The refusal naming the node is asserted with the nested OpenRouter selector; for opencode/big-pickle only the key is asserted."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task selectors",
+   "scenario": "Unsafe model refused at load",
+   "evidence": [
+    {
+     "file": "test/graph/load.test.ts",
+     "test": "model, effort and runner load into the payload; a bad value is rejected naming the node and the key"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Task selector wins over the run default",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a task selector wins over the run default, the choice is fixed at preparation, and status and the event show it"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Override applies to later launches only",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a task selector wins over the run default, the choice is fixed at preparation, and status and the event show it"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Retry resolves again",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a retry resolves again from the run default in force when it is prepared"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Kind recorded on the launch",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a task selector wins over the run default, the choice is fixed at preparation, and status and the event show it"
+    },
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "under run kind codex a task without selectors is prepared with the codex defaults, and the brief input carries the kind"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Kind override applies to later launches only",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "the runner kind is fixed on the row at preparation; an override reaches launches prepared afterwards only"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Codex defaults for a task without selectors",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "under run kind codex a task without selectors is prepared with the codex defaults, and the brief input carries the kind"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Task runner selector wins over the run kind",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a task runner selector wins over the run kind, and model and effort come from the chosen kind"
+    },
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "in pull mode the claim response and the runner filter follow the per-task runner"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Ultra falls back under Claude Code",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "effort ultra falls back to max under claude-code and records what was asked; codex keeps ultra"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Resolution fixed at preparation",
+   "scenario": "Effort checked against the task's kind",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a task runner selector wins over the run kind, and model and effort come from the chosen kind"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Runners and workers receive the values",
+   "scenario": "Spawned command carries the flags",
+   "evidence": [
+    {
+     "file": "test/toolchain/compose.test.ts",
+     "test": "fills the default template with the Node list in order, each rule double-quoted"
+    },
+    {
+     "file": "test/slice/launch.test.ts",
+     "test": "fills the {allowedTools} slot at spawn from the effective list; a rule added through setConfig reaches the next launch only"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Runners and workers receive the values",
+   "scenario": "Claimed launch carries the values",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a claim of a task declaring only model claude-sonnet-5-5 carries runner claude-code, that model and the run default effort"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a claim of a task declaring model and effort carries them with the runner and commit policy"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    },
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "in pull mode the claim response and the runner filter follow the per-task runner"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ],
+   "note": "The end-to-end graph claims EXACT and NOMAP (declared models) and asserts model, effort, runner and commit policy in the claim response."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Runners and workers receive the values",
+   "scenario": "Brief input carries the kind",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "under run kind codex a task without selectors is prepared with the codex defaults, and the brief input carries the kind"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Runners and workers receive the values",
+   "scenario": "Unknown model fails the launch",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/gaps.test.ts",
+     "test": "with equivalence off, a spawned launch for model not-a-model exits at once, ends dead, and the attempt is failed with the exit in the launch log"
+    }
+   ],
+   "note": "Added by task 6.1; the runner command stands in for a CLI that rejects an unknown model."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "A task on built-in defaults is held",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criteria 2 and 3: a task on built-in defaults is held without a launch, event, pause or deferral; setting the built-in values releases it"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "A held task takes no capacity",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 6: a held task takes no capacity"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "Setting the built-in values confirms them",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criteria 2 and 3: a task on built-in defaults is held without a launch, event, pause or deferral; setting the built-in values releases it"
+    },
+    {
+     "file": "test/slice/profile-hold.test.ts",
+     "test": "criterion 14: a pull-mode slice holds the task out of claimable until model and effort are set"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "configure confirms the built-in values with source argument for both; a codex task on that claude-code run keeps codex defaults and their default sources"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "One key set is not enough",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 4: one key set is not enough"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "The hold is per kind",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 5: the hold is per kind (claude-code run, codex task)"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "A value the kind does not take does not confirm",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 7: a value the kind does not take does not confirm; an effort fallback comes from the task"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "A slot the template lacks does not hold in spawn mode",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 11: a key the template does not apply does not hold in spawn mode; pull and mixed ignore the slot"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile hold at admission",
+   "scenario": "Only admission is held",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 9: only admission is held: a resume and a live launch go on; a retry waits for both keys"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile sources of a task",
+   "scenario": "An effort fallback comes from the task",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 7: a value the kind does not take does not confirm; an effort fallback comes from the task"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile sources of a task",
+   "scenario": "A file value is a file source",
+   "evidence": [
+    {
+     "file": "test/slice/profile-hold.test.ts",
+     "test": "criterion 16: a file value equal to the built-in one confirms"
+    },
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 10: a file value confirms"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile sources of a task",
+   "scenario": "An unbound model takes the leaf's source",
+   "evidence": [
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 7: a value the kind does not take does not confirm; an effort fallback comes from the task"
+    }
+   ],
+   "note": "Asserted under a claude-code run; the codex leaf case is not separately asserted."
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Task model selector shape",
+   "scenario": "Import model label beside a runner label of another kind",
+   "evidence": [
+    {
+     "file": "test/runner/selection.test.ts",
+     "test": "an import label takes a provider/model, and ignores it beside a runner label of another kind"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Effort checked against the chosen kind",
+   "scenario": "Ultra falls back under OpenCode",
+   "evidence": [
+    {
+     "file": "test/runner/selection.test.ts",
+     "test": "prepares ultra as max with effortRequested, the opencode default model, and the agent commit policy"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Launch selection fixed after preparation",
+   "scenario": "Stored launch row unchanged by an override",
+   "evidence": [
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a task selector wins over the run default, the choice is fixed at preparation, and status and the event show it"
+    }
+   ]
+  },
+  {
+   "spec": "model-selection",
+   "requirement": "Profile sources for every runner kind",
+   "scenario": "Sources of a kind not in force",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "configure confirms the built-in values with source argument for both; a codex task on that claude-code run keeps codex defaults and their default sources"
+    },
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "criterion 5: the hold is per kind (claude-code run, codex task)"
+    },
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "effort ultra falls back to max under claude-code and records what was asked; codex keeps ultra"
+    },
+    {
+     "file": "test/loop/selection.test.ts",
+     "test": "a task runner selector wins over the run kind, and model and effort come from the chosen kind"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated claim execution profile",
+   "scenario": "Worker cannot widen its allowed targets",
+   "evidence": [
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "refuses invalid identities, wrong access, stale revisions, disallowed targets and an off policy before any reservation"
+    },
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "one allowed author behind a gateway does not authorize another, and a direct provider outside the policy is refused"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/gaps.test.ts",
+     "test": "an execution profile carrying a sandbox, a credential or an unlisted provider is refused before any reservation; allowed targets come from the daemon"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Worker-specific claim preview",
+   "scenario": "Preview becomes stale",
+   "evidence": [
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "a stale preview cannot acquire a launch another worker reserved; the next preview lists it as reserved"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Alternate worker discovery",
+   "scenario": "Codex worker sees Claude task",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-4.3/examples.test.ts",
+     "test": "a Codex worker previews and claims a Claude Code task under the file policy, with one warning"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.1/local-loop.test.ts",
+     "test": "discovers a Claude Code task through its preview, negotiates it, warns once before codex starts, and runs the target profile"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.2/remote-loop.test.ts",
+     "test": "a Codex-profile loop takes a Claude-source task: preview, 202 repeats with one key, one warning before the agent, the bound Codex target"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Atomic negotiation reservation",
+   "scenario": "Two providers race",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "two providers racing for one parked launch: one reservation, one grant, one effective profile"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated artifact preparation",
+   "scenario": "Claude source becomes Codex",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "[SqliteStore] pending answers carry no secret; success follows the rebuilt, promoted artifacts"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "each stale block, field, file, credential or hash is named"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated artifact preparation",
+   "scenario": "Brief preparation still pending",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "[SqliteStore] crash at binding.afterReserve, restart with the reservation unexpired"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "[SqliteStore] pending answers carry no secret; success follows the rebuilt, promoted artifacts"
+    },
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "a reservation excludes exact claims and the spawn pass until it expires; its worker gets the same receipt only with its key and profile"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated artifact preparation",
+   "scenario": "OpenRouter policy reaches the executing adapter",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "the brief, claim and generated settings name the full model id, effort action, endpoint-policy digest and the credential reference"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated artifact preparation",
+   "scenario": "Worker cannot represent omitted effort",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.7/omission.test.ts",
+     "test": "a worker that does not negotiate omission is ineligible and gets no defaulted effort"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.7/omission.test.ts",
+     "test": "a repeat that drops omission support after reserving is refused, not handed a defaulted effort"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Binding recovery and expiry",
+   "scenario": "Crash before response",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "[SqliteStore] crash at binding.afterPromote, restart with the reservation unexpired"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "[SqliteStore] crash at binding.afterPromote, restart with the reservation expired"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Binding recovery and expiry",
+   "scenario": "Worker disappears during preparation",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "a worker that disappears during preparation loses its reservation; a compatible worker claims afterwards"
+    },
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "a reservation excludes exact claims and the spawn pass until it expires; its worker gets the same receipt only with its key and profile"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated claim idempotency",
+   "scenario": "Impersonation through legacy claim",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "a legacy-shaped request, a wrong key or a wrong credential never retrieves a negotiated token"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/route.test.ts",
+     "test": "binds the worker token, keeps both hashes out of every answer and event, and refuses the worker id alone"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiated claim idempotency",
+   "scenario": "Matrix changes between retries",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "a matching repeat gets the same binding after the matrix policy changed, without resolving again"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Bound profile immutability",
+   "scenario": "New session sees live work",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/gaps.test.ts",
+     "test": "a bound live launch is not offered to a later Codex or Claude session, a rival gets no token, and its row and brief stay as bound"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.5/guards.test.ts",
+     "test": "model, effort, runner kind and policy updates never rewrite a bound launch; the owner keeps its binding"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Bound profile immutability",
+   "scenario": "Route or quantization changes during a retry",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "a changed execution profile gets 409 profileChanged, pending or bound, and replaces nothing"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/gaps.test.ts",
+     "test": "a bound live launch is not offered to a later Codex or Claude session, a rival gets no token, and its row and brief stay as bound"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "the execution-profile digest a bound claim is checked against changes with the endpoint policy, the deployment quantization and the adapter (effort transport) digest"
+    }
+   ],
+   "note": "The bound check compares the execution-profile content digest (src/runner/equivalence.ts parseExecutionProfile: contentDigest of every field). Task 6.1 shows that the endpoint-policy digest, the deployment quantization and the adapter digest each change it, and a bound repeat with a changed adapter digest gets 409 profileChanged with the row and brief unchanged."
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Binding and mode changes",
+   "scenario": "Pull changes to mixed during preparation",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.5/guards.test.ts",
+     "test": "[SqliteStore] pull to mixed: refused, writing nothing, at every pre-bind boundary; allowed after the bind"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.5/guards.test.ts",
+     "test": "a refused change leaves the spawn pass with nothing to spawn for the reservation, and pull to pull is never refused"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.5/guards.test.ts",
+     "test": "PUT /v1/runner answers 409 bindingPending with public fields only, and changes nothing"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Translation preserves execution constraints",
+   "scenario": "Remote policy is incompatible",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.6/constraints.test.ts",
+     "test": "is refused by the named and unnamed claim and named by the preview, writing nothing"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.6/constraints.test.ts",
+     "test": "refuses a remote launch for a daemon-commit target and names the commit key"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Negotiation protocol compatibility",
+   "scenario": "Old client claims",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-4.1/local-loop.test.ts",
+     "test": "the same run without an execution profile: the loop claims exactly, sees nothing for codex, and stops by the idle rule"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.2/remote-loop.test.ts",
+     "test": "a loop without an execution profile never previews: the legacy claim body and status read"
+    },
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "a reservation excludes exact claims and the spawn pass until it expires; its worker gets the same receipt only with its key and profile"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Oldest first",
+   "evidence": [
+    {
+     "file": "test/loop/modes.test.ts",
+     "test": "claim semantics in-process: oldest first, named task, idempotent re-claim, one launch per worker, remote refused on a local run"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Named task not claimable",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a named claim of a task whose launch is live with a pid is 409 naming live, and no launch changes"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a named live task and a named task of another kind are 409 and change no launch"
+    },
+    {
+     "file": "test/loop/modes.test.ts",
+     "test": "claim semantics in-process: oldest first, named task, idempotent re-claim, one launch per worker, remote refused on a local run"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Nothing claimable",
+   "evidence": [
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "a runner filter skips launches of other kinds, a named task of another kind is 409, and status counts per kind"
+    },
+    {
+     "file": "test/loop/modes.test.ts",
+     "test": "claim semantics in-process: oldest first, named task, idempotent re-claim, one launch per worker, remote refused on a local run"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Claim makes the launch live",
+   "evidence": [
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Claim carries the selection",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a claim of a task declaring model and effort carries them with the runner and commit policy"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    },
+    {
+     "file": "test/loop/remote-claim.test.ts",
+     "test": "answers 200 with the remote fields and no worktree or briefPath"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    }
+   ],
+   "note": "The end-to-end graph asserts runner, model, effort high and commit policy agent together in one local claim response."
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Codex claim carries the runner settings",
+   "evidence": [
+    {
+     "file": "test/slice/codex-work.test.ts",
+     "test": "a codex claim carries the commit policy, the runner.codex settings, and the agent environment"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "OpenCode claim carries the runner settings",
+   "evidence": [
+    {
+     "file": "test/host/work-loop.test.ts",
+     "test": "an opencode claim carries the runner.opencode settings, the allowedTools, the long-poll ceiling, and the agent environment"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Filter skips other kinds",
+   "evidence": [
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "a runner filter skips launches of other kinds, a named task of another kind is 409, and status counts per kind"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Named task of another kind",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a named live task and a named task of another kind are 409 and change no launch"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "a runner filter skips launches of other kinds, a named task of another kind is 409, and status counts per kind"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Null filter refused",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a null, empty or unknown runner filter is 400 naming the runner kinds, and the parked launch stays claimable"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "a runner filter skips launches of other kinds, a named task of another kind is 409, and status counts per kind"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "No filter takes any kind",
+   "evidence": [
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "a claim without a runner filter takes the oldest launch of any kind"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Remote claim response",
+   "evidence": [
+    {
+     "file": "test/loop/remote-claim.test.ts",
+     "test": "answers 200 with the remote fields and no worktree or briefPath"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Repository URL for a remote worker",
+   "evidence": [
+    {
+     "file": "test/loop/remote-claim.test.ts",
+     "test": "repoUrl is git.workerOriginUrl when set, passed through as written"
+    },
+    {
+     "file": "test/loop/remote-claim.test.ts",
+     "test": "repoUrl is git.originUrl when only that is set"
+    },
+    {
+     "file": "test/loop/remote-claim.test.ts",
+     "test": "repoUrl is the clone's origin URL when neither is set"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Remote claim after a kept release",
+   "evidence": [
+    {
+     "file": "test/loop/remote-claim.test.ts",
+     "test": "a task whose carry holds interrupted gets it back as carry, on the first and a repeated claim"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Remote claim records no fingerprint",
+   "evidence": [
+    {
+     "file": "test/loop/remote-claim.test.ts",
+     "test": "records no fingerprint and does not call Workspace.fingerprint"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim",
+   "scenario": "Remote worker clones the repository URL",
+   "evidence": [
+    {
+     "file": "test/slice/remote-claim.test.ts",
+     "test": "git clone <repoUrl> succeeds and origin/<integrationBranch> in the clone is the claim baseSha"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Worker identity",
+   "scenario": "Idempotent re-claim",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a worker holding a launch gets 409 naming it for another; a re-claim returns the same launch with its lease unchanged"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    },
+    {
+     "file": "test/loop/modes.test.ts",
+     "test": "claim semantics in-process: oldest first, named task, idempotent re-claim, one launch per worker, remote refused on a local run"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Worker identity",
+   "scenario": "Re-claim carries the answer",
+   "evidence": [
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "a re-claim carries the admitted answer, and a worker collects it with the same seq"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Worker identity",
+   "scenario": "One launch per worker",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a worker holding a launch gets 409 naming it for another; a re-claim returns the same launch with its lease unchanged"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    },
+    {
+     "file": "test/loop/modes.test.ts",
+     "test": "claim semantics in-process: oldest first, named task, idempotent re-claim, one launch per worker, remote refused on a local run"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim: request fields",
+   "scenario": "Kind outside the runner kinds",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "a null, empty or unknown runner filter is 400 naming the runner kinds, and the parked launch stays claimable"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "a runner filter skips launches of other kinds, a named task of another kind is 409, and status counts per kind"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim: nothing to hand over",
+   "scenario": "Paused run and empty run answer 404",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "an empty run answers 404 with paused: false and no token"
+    },
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    },
+    {
+     "file": "test/loop/work-verdict.test.ts",
+     "test": "a paused run with a parked launch gives paused for its kind while claim() answers 404 with paused: true"
+    }
+   ]
+  },
+  {
+   "spec": "pull-runner",
+   "requirement": "Claim: launch handed over",
+   "scenario": "Local claim response names the brief",
+   "evidence": [
+    {
+     "file": "test/slice/claim.test.ts",
+     "test": "claims oldest first or by name, fences until claimed, re-claims idempotently, and reports workers"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "An issue names Claude, while a Codex pull loop sees zero Codex claimables.",
+   "evidence": [
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.1/local-loop.test.ts",
+     "test": "discovers a Claude Code task through its preview, negotiates it, warns once before codex starts, and runs the target profile"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "a Codex worker sees translated Claude tasks, its exact Codex task, and the exact-policy refusal, while workByKind keeps its exact meaning and nothing is allocated"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "a legacy preview (no executionProfile) counts exactly what workByKind counts for its runner filter"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "Two alternate sessions claim the same task while each chooses a target.",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "two providers racing for one parked launch: one reservation, one grant, one effective profile"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "a competitor that lands between the choice and the transaction wins; the recheck refuses the other and writes nothing"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "the reservation transaction rechecks the policy mode, the policy revision and the run mode; a change in between writes nothing"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "[SqliteStore] crash at binding.afterBind, restart with the lease unexpired"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "The daemon crashes after rewriting the brief but before recording the target.",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "[SqliteStore] crash at binding.afterPromote, restart with the reservation unexpired"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "[SqliteStore] crash at binding.afterPromote, restart with the reservation expired"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.4/recovery.test.ts",
+     "test": "keeps the launch reserved past its expiry until it is undone; the rollback restores the source brief first"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "a staged brief changed on disk fails its digest and is staged again, never served"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "A Claude task maps to sandboxed Codex but keeps Claude's agent-commit policy.",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "[SqliteStore] pending answers carry no secret; success follows the rebuilt, promoted artifacts"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "each stale block, field, file, credential or hash is named"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.6/constraints.test.ts",
+     "test": "is refused by the named and unnamed claim and named by the preview, writing nothing"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.6/constraints.test.ts",
+     "test": "a change that lands mid-promotion is refused by the bind transaction, then rolled back with the source brief"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "Another caller repeats the public workerId of a negotiated claim.",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "a legacy-shaped request, a wrong key or a wrong credential never retrieves a negotiated token"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/route.test.ts",
+     "test": "binds the worker token, keeps both hashes out of every answer and event, and refuses the worker id alone"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.2/binding.test.ts",
+     "test": "a changed execution profile gets 409 profileChanged, pending or bound, and replaces nothing"
+    },
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "refuses malformed claim keys, protocols, identities and digests, naming the field; the key itself is never kept"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "A pull binding is being prepared when the run changes to mixed/spawn.",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-3.5/guards.test.ts",
+     "test": "[SqliteStore] pull to mixed: refused, writing nothing, at every pre-bind boundary; allowed after the bind"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.5/guards.test.ts",
+     "test": "PUT /v1/runner answers 409 bindingPending with public fields only, and changes nothing"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.5/guards.test.ts",
+     "test": "a refused change leaves the spawn pass with nothing to spawn for the reservation, and pull to pull is never refused"
+    },
+    {
+     "file": "test/loop/claims-preview.test.ts",
+     "test": "mixed mode keeps exact claims only: preview never offers a translated candidate"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "mixed with the policy on: the preview is exact, a negotiated claim binds nothing, and the legacy Codex claim takes MATCH exactly"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "`runner:claude-code` was chosen for a required tool or provider restriction.",
+   "evidence": [
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "an exact task stays exact for a matching worker and is refused, untranslated, to an alternate one"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "the same task without the label is portable: an explicit runner alone does not prohibit translation"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.6/constraints.test.ts",
+     "test": "is refused by the named and unnamed claim and named by the preview, writing nothing"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "required tool and reasoning controls gate the route regardless of role"
+    },
+    {
+     "file": "test/profile-equivalence-e2e/graph.test.ts",
+     "test": "pull-equivalent: matching and alternate pull run to done through the real work loop; exact-task and missing-mapping are refused unconsumed, then claimed exactly"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/contracts.test.ts",
+     "test": "%s import skill"
+    }
+   ],
+   "note": "Required tools gate the route (endpoint policy); access and commit constraints are kept (task 3.6); the label escape hatch is asserted end to end; every host import skill says a plain runner label is portable only once pull equivalence is enabled."
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "A worker advertises an arbitrary provider/model or privileged sandbox.",
+   "evidence": [
+    {
+     "file": "test/provider-profile-equivalence/task-6.1/gaps.test.ts",
+     "test": "an execution profile carrying a sandbox, a credential or an unlisted provider is refused before any reservation; allowed targets come from the daemon"
+    },
+    {
+     "file": "test/loop/negotiation.test.ts",
+     "test": "one allowed author behind a gateway does not authorize another, and a direct provider outside the policy is refused"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "two authors share OpenRouter but only the allowed author is eligible"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "[SqliteStore] pending answers carry no secret; success follows the rebuilt, promoted artifacts"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+     "test": "the completion gate refuses a handover that would carry a source credential: nothing is promoted or made live"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "Every model behind OpenRouter is treated as the same canonical provider.",
+   "evidence": [
+    {
+     "file": "test/runner/equivalence.test.ts",
+     "test": "accepts the fixture and computes a stable digest a client may send"
+    },
+    {
+     "file": "test/runner/equivalence.test.ts",
+     "test": "refuses malformed runner/route pairs and mismatched entries"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "allowing DeepSeek on OpenRouter does not make the worker’s Kimi entry eligible"
+    },
+    {
+     "file": "test/runner/equivalence.test.ts",
+     "test": "refuses two selected cells for one role on one route"
+    }
+   ]
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "The gateway ignores an unsupported parameter or falls back to an unapproved endpoint.",
+   "evidence": [
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "a gateway needs a nonempty allowlist and required parameters; fallback may only be bounded to that allowlist"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "a bounded policy falls back only to another allowlisted endpoint for the same model"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "an adapter that declares no enforcement makes the route ineligible"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
+     "test": "gateway, controlled high: every request is pinned to the model, routed, parameter-enforced and carries the variant"
+    }
+   ],
+   "note": "A gateway that silently drops a parameter at runtime is not simulated; the defence asserted is require_parameters plus refusing adapters that cannot enforce it."
+  },
+  {
+   "spec": "adversarial-review",
+   "requirement": "P1",
+   "scenario": "A local-only Qwen deployment is unreachable and the model also exists on OpenRouter.",
+   "evidence": [
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "when the chosen local-only route fails, the same weights on OpenRouter are not substituted"
+    },
+    {
+     "file": "test/runner/equivalence-contract.test.ts",
+     "test": "a failing local-only target is not replaced by the same weights on OpenRouter at claim time"
+    },
+    {
+     "file": "test/runner/endpoint-policy.test.ts",
+     "test": "a local-only route never substitutes OpenRouter or another cloud endpoint"
+    },
+    {
+     "file": "test/provider-profile-equivalence/task-4.4/adapter.test.ts",
+     "test": "local-only, server down: the run fails and nothing reaches another endpoint"
+    }
+   ],
+   "note": "The unreachable-server case replays a recorded OpenCode capture; the claim-time cases cover every deployment fixture."
+  }
+ ]
+}
