@@ -29,7 +29,7 @@ export function digestOf(orch: Orchestrator): Record<string, unknown> {
   const tracker = { outboxPending: orch.store.countOutbox('pending'), trackerErrors: orch.trackerErrors() };
   /** Keys still unresolved; `checkCommand` here means submitted work is held until it is set. See specs/operator-control "Status report: configuration". */
   const needsConfig = orch.effective().needsConfig;
-  if (!orch.hasGraph()) return { graphLoaded: false, openQuestions: [], awaitingReview: [], finished: false, stalled: false, running: [], blocked: [], stuck: [], pausedReason: orch.pausedReason(), proposals: [], claimable: 0, claimableByKind: zeroByKind(), preparing: 0, preparingByKind: zeroByKind(), workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()), deferred: 0, unmeteredLaunches: 0, needsConfig, profileHeld: [], ownershipPending: [], ...tracker };
+  if (!orch.hasGraph()) return { graphLoaded: false, openQuestions: [], awaitingReview: [], finished: false, stalled: false, running: [], blocked: [], stuck: [], pausedReason: orch.pausedReason(), proposals: [], claimable: 0, claimableByKind: zeroByKind(), preparing: 0, preparingByKind: zeroByKind(), workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()), deferred: 0, unmeteredLaunches: 0, needsConfig, profileHeld: [], runnerUnavailable: [], ownershipPending: [], ...tracker };
   const s = orch.status();
   const g = orch.graph();
   return {
@@ -39,6 +39,8 @@ export function digestOf(orch: Orchestrator): Record<string, unknown> {
     ownershipPending: s.ownershipPending,
     /** Runner kinds with tasks held at admission for a model or effort that would come from a built-in default. See specs/operator-mcp "Wait digest: profileHeld". */
     profileHeld: orch.profileHeld(s.profiles),
+    /** Requested spawn profiles whose runner is confirmed missing: held tasks, parked launches not spawned, and proposed alternatives (none applied). See docs/spawn-runner-availability.md. */
+    runnerUnavailable: s.runnerAvailability.unavailable.map(({ runner, model, effort, reason, held, parked, tasks, alternatives }) => ({ runner, model, ...(effort !== undefined ? { effort } : {}), reason, held, parked, tasks, alternatives: alternatives.map((a) => a.selectors) })),
     stuck: s.stuck,
     pausedReason: s.pausedReason,
     proposals: s.proposals,
@@ -249,6 +251,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
           proposals: [],
           runner: { mode: orch.effectiveMode(), claimWindowMs: orch.config.runner.claimWindowMs, confirmProfile: orch.confirmProfile() },
           profiles: [],
+          runnerAvailability: orch.runnerAvailabilityReport(),
           claimable: [],
           claimableByKind: zeroByKind(),
           preparing: [],
@@ -266,6 +269,13 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
           error: 'graph not loaded',
         },
   }), ['operator', 'worker']);
+  // Spawn-runner availability: the cached diagnoses and the profiles they hold; refresh checks again now, after a runner
+  // was installed. Bounded and non-executing; nothing is substituted. See docs/spawn-runner-availability.md.
+  server.addRoute('GET', /^\/v1\/runners\/availability$/, async () => {
+    await orch.checkRunnerAvailability();
+    return { status: 200, body: orch.runnerAvailabilityReport() as unknown as Record<string, unknown> };
+  });
+  server.addRoute('POST', /^\/v1\/runners\/availability\/refresh$/, async () => ({ status: 200, body: { ok: true, ...(await orch.refreshRunnerAvailability()) } as unknown as Record<string, unknown> }));
   // Configuration: the resolved block with provenance, and runtime overrides. See specs/operator-control "Configuration route".
   server.addRoute('GET', /^\/v1\/config$/, async () => ({ status: 200, body: orch.configReport() as unknown as Record<string, unknown> }));
   server.addRoute('PUT', /^\/v1\/config$/, async (_req, body) => {

@@ -14,7 +14,7 @@ import { activeBinding, undelivered } from '../launch/negotiation.js';
 import { prepareRetryDue, settlePrepareJobs, spawnPreparedLaunches } from '../launch/prepare.js';
 import type { Id } from '../graph/model.js';
 import type { AttemptContext, Entry, FailedKind } from '../state/status.js';
-import type { Launch, VerifierJob } from '../state/store.js';
+import { type Launch, runnerOf, type VerifierJob } from '../state/store.js';
 import type { TagPushResult } from '../workspace/workspace.js';
 import type { Orchestrator } from './orchestrator.js';
 import { admit } from './schedule.js';
@@ -435,6 +435,9 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
   // Nothing starts during the hold after a gap; each start below tests it again, so a sleep in the pass stops the rest.
   // See specs/health-monitoring "Hold after a gap".
   if (o.inHold()) return;
+  // Spawn-runner availability: a bounded, non-executing check, cached briefly. Only spawn and mixed spawn agents here.
+  // See openspec/changes/provider-profile-equivalence (task 2.4) and docs/spawn-runner-availability.md.
+  if (o.effectiveMode() !== 'pull') await o.checkRunnerAvailability();
   await spawnDueLaunches(o);
   const g = o.graph();
   const overlay = o.overlay();
@@ -462,6 +465,14 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
   const candidates = q
     .ready(g, overlay)
     .filter((id) => !o.hasHeldProfile(id, profileCtx))
+    // A spawn task whose requested runner is confirmed missing is held the same way: no launch, no attempt, no
+    // substitution; a warning proposes alternatives. Unknown availability never holds. See specs/model-selection
+    // "Spawn and mixed preserve requested profiles".
+    .filter((id) => {
+      if (!o.hasUnavailableRunner(id, profileCtx.mode)) return true;
+      o.noteRunnerHold(id, o.selectionFor(id).runner, false);
+      return false;
+    })
     .filter((id) => o.config.prepareCommand === undefined || prepareRetryDue(o.store, id, retryNow));
   const admission = admit(resumables, candidates, {
     graph: g,
@@ -562,6 +573,12 @@ export async function spawnDueLaunches(o: Orchestrator): Promise<void> {
   for (const listed of o.store.listLaunches({ status: 'claimable' })) {
     if (o.inHold()) return;
     if (o.now() - (listed.claimableAt ?? listed.createdAt) < window) continue;
+    // A parked launch whose runner is confirmed missing stays claimable: the daemon's spawn would fail and spend an
+    // attempt, while a worker that claims it runs its own CLI. See docs/spawn-runner-availability.md.
+    if (o.runnerMissing(runnerOf(listed))) {
+      o.noteRunnerHold(listed.taskId, runnerOf(listed), true);
+      continue;
+    }
     // The list is a snapshot, and a claim can land while an earlier launch of it is awaited: read the row and the
     // task again and move the launch to `launching` in the same synchronous step, so a claimed launch keeps its worker,
     // its worktree and its single agent. See specs/pull-runner "Spawn pass reads each launch before it spawns it".

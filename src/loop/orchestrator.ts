@@ -47,7 +47,10 @@ import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METH
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
 import { chainPolicy, type Deferral, type Policy } from './schedule.js';
-import { pidAlive } from '../runner/subprocess.js';
+import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
+import { MultiRunner } from '../runner/multi.js';
+import { DEFAULT_AVAILABILITY_TTL_MS, type ProbeInput, probeRunner, type RunnerAvailability, RunnerAvailabilityCache } from '../runner/availability.js';
+import { DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from '../runner/command.js';
 import { runTick } from './tick.js';
 import { clearPrepareRetry, defaultPrepareRunner, pendingPrepareRetries, type PrepareJob, type PrepareRunner, startPrepareCommand, stopPrepareJobs } from '../launch/prepare.js';
 import { deriveEffects } from '../tracker/effects.js';
@@ -57,7 +60,7 @@ import { applyFingerprint, recordSignal } from '../health/progress.js';
 import { FINGERPRINT_PATTERN } from '../workspace/fingerprint.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
-import { exactSelection, resolveProfile, type SourceDefault } from '../runner/resolve-profile.js';
+import { exactSelection, resolveProfile, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
 import type { ExecutionProfile, ResolutionResult } from '../runner/equivalence.js';
 import {
   activeBinding,
@@ -95,7 +98,7 @@ import {
   stagedName,
 } from '../launch/negotiation.js';
 import { codexNetworkAccess, type CommitPolicy, type Effort, isRunnerKind, type OpenCodePermission, RUNNER_KINDS, type RunnerKind, type Selection, zeroByKind } from '../runner/selection.js';
-import { isolationEnv } from '../runs/childEnv.js';
+import { allowedEnv, isolationEnv } from '../runs/childEnv.js';
 import { bashPatterns } from '../runner/opencode.js';
 import { composeAllowedTools } from '../toolchain/tools.js';
 import { sessionEndMatches } from '../runs/ancestry.js';
@@ -256,6 +259,31 @@ export interface OrchestratorDeps {
   resolved?: Resolved;
 }
 
+/** A requested spawn profile whose runner is confirmed missing. See docs/spawn-runner-availability.md. */
+export interface RunnerUnavailableEntry {
+  runner: RunnerKind;
+  model: string;
+  effort?: Effort;
+  reason: RunnerAvailability['reason'];
+  detail: string;
+  /** Unstarted tasks held before launch (spawn mode). */
+  held: number;
+  /** Claimable launches the daemon does not spawn while the runner is missing (spawn and mixed). */
+  parked: number;
+  tasks: number;
+  sample: Id[];
+  /** Proposals only: none is applied. */
+  alternatives: SpawnAlternative[];
+  unmapped: SpawnUnmapped[];
+}
+
+export interface RunnerAvailabilityReport {
+  mode: RunnerMode;
+  cacheMs: number;
+  runners: RunnerAvailability[];
+  unavailable: RunnerUnavailableEntry[];
+}
+
 /** Where a task's model or effort comes from: its payload, or the kind's leaf. See specs/model-selection "Profile sources of a task". */
 export type ProfileSource = 'task' | 'argument' | 'file' | 'default';
 export type ProfileKey = 'model' | 'effort';
@@ -351,6 +379,8 @@ export interface StatusReport {
   runner: { mode: RunnerMode; claimWindowMs: number; confirmProfile: boolean };
   /** Every unstarted task's profile, grouped, with the hold's verdict. See specs/operator-control "Status report: profiles". */
   profiles: ProfileEntry[];
+  /** Spawn-runner diagnoses and the requested profiles they hold. See docs/spawn-runner-availability.md. */
+  runnerAvailability: RunnerAvailabilityReport;
   claimable: Id[];
   /** Parked launches per runner kind, so a worker can tell whether any of them is for a CLI it runs. */
   claimableByKind: Record<RunnerKind, number>;
@@ -468,6 +498,14 @@ export class Orchestrator implements OrchestratorCore {
   prepareRunner: PrepareRunner;
   /** How long `stop()` waits for the prepare commands it aborted, in all. */
   prepareStopWaitMs = 5000;
+  /** Checks one runner kind without executing anything (src/runner/availability.ts); tests replace it. */
+  runnerProbe: (input: ProbeInput) => Promise<RunnerAvailability> = (input) => probeRunner(input, { now: () => this.now() });
+  /** Spawn-runner diagnoses per kind, cached briefly on adapter, template and PATH. See provider-profile-equivalence task 2.4. */
+  readonly runnerAvailability: RunnerAvailabilityCache;
+  /** The runner as given, before the durability gate: its adapters say which kinds run a command. */
+  private readonly rawRunner: AgentRunner;
+  /** Tasks whose runner-unavailable warning was emitted, with the diagnosis it named; memory only. */
+  private readonly runnerHoldNoted = new Map<Id, string>();
   private ticking: Promise<void> | undefined;
 
   constructor(deps: OrchestratorDeps) {
@@ -482,6 +520,8 @@ export class Orchestrator implements OrchestratorCore {
     (deps.verifier as { useOrigin?: (o: Origin | undefined) => void }).useOrigin?.(origin);
     this.origin = origin;
     this.runner = gateOnDurable(this.store, deps.runner, RUNNER_METHODS);
+    this.rawRunner = deps.runner;
+    this.runnerAvailability = new RunnerAvailabilityCache({ ttlMs: DEFAULT_AVAILABILITY_TTL_MS, now: () => this.now(), probe: (i) => this.runnerProbe(i) });
     // Launch-side calls go to the workspace of the launch's access; the clone's own workspace keeps the integration branch. See specs/remote-workspace.
     // A remote launch is sealed through origin. See specs/remote-workspace "Seal".
     this.workspace = gateOnDurable(this.store, workspaceByAccess(deps.workspace, new RemoteWorkspace(origin)), WORKSPACE_METHODS);
@@ -996,6 +1036,149 @@ export class Orchestrator implements OrchestratorCore {
     return [...byKind.values()];
   }
 
+  // ---- spawn-runner availability (provider-profile-equivalence task 2.4; docs/spawn-runner-availability.md) ----
+
+  /** What the probe reads per kind: whether its adapter runs a command template, the template in force, and the child's PATH. */
+  runnerProbeInputs(): ProbeInput[] {
+    const cfg = this.effective().config;
+    const pathEnv = allowedEnv('runner')['PATH'];
+    const raw = this.rawRunner;
+    // Only a per-kind adapter that spawns a command template has an executable to look for. A single runner serving every
+    // kind (a test harness) runs one command whatever the kind's template says, so it is `other` (unknown), as is an
+    // in-process adapter.
+    const adapterOf = (kind: RunnerKind): ProbeInput['adapter'] => {
+      if (!(raw instanceof MultiRunner)) return 'other';
+      const r = raw.runners[kind];
+      return r === undefined ? 'none' : r instanceof SubprocessRunner ? 'command' : 'other';
+    };
+    const templates: Record<RunnerKind, string> = {
+      'claude-code': cfg.runnerCommand,
+      codex: cfg.runner.codex.command ?? DEFAULT_CODEX_COMMAND,
+      opencode: cfg.runner.opencode.command ?? DEFAULT_OPENCODE_COMMAND,
+    };
+    return RUNNER_KINDS.map((runner) => ({ runner, adapter: adapterOf(runner), template: templates[runner], pathEnv }));
+  }
+
+  /** Check every kind whose diagnosis is absent, stale, or read from other inputs. Bounded; executes nothing. */
+  async checkRunnerAvailability(): Promise<void> {
+    await this.runnerAvailability.ensure(this.runnerProbeInputs());
+  }
+
+  /**
+   * Forget every diagnosis and check again now, after the operator installed or configured a runner. A task still held
+   * is warned about again on the next tick. Nothing is applied or substituted.
+   */
+  async refreshRunnerAvailability(): Promise<RunnerAvailabilityReport> {
+    this.runnerAvailability.refresh();
+    this.runnerHoldNoted.clear();
+    await this.checkRunnerAvailability();
+    const report = this.runnerAvailabilityReport();
+    this.store.appendEvent({ kind: 'runner.availabilityRefreshed', payload: { runners: report.runners.map((r) => ({ runner: r.runner, status: r.status, reason: r.reason })) } }, this.now());
+    return report;
+  }
+
+  /** The kind's diagnosis when it is confirmed missing; `unknown` and unchecked kinds are not. */
+  runnerMissing(kind: RunnerKind): RunnerAvailability | undefined {
+    const a = this.runnerAvailability.get(kind);
+    return a?.status === 'missing' ? a : undefined;
+  }
+
+  /**
+   * Whether the task is held at admission because its requested spawn runner is confirmed missing: spawn mode, the task
+   * unstarted, and the runner of its exact selection `missing`. It takes no capacity and spends no attempt, and its
+   * profile is never substituted. Mixed mode parks it instead (a worker may claim it). See specs/model-selection
+   * "Spawn and mixed preserve requested profiles".
+   */
+  hasUnavailableRunner(taskId: Id, mode: RunnerMode = this.effectiveMode()): boolean {
+    if (mode !== 'spawn') return false;
+    if (this.entry(taskId).status.kind !== 'unstarted') return false;
+    return this.runnerMissing(this.selectionFor(taskId).runner) !== undefined;
+  }
+
+  /** Alternatives for one task from the run's matrix and policy, on runners checked `available`. A proposal only. */
+  spawnAlternativesFor(taskId: Id): { alternatives: SpawnAlternative[]; unmapped: SpawnUnmapped[] } {
+    const eff = this.effective();
+    const candidates = RUNNER_KINDS.filter((k) => this.runnerAvailability.get(k)?.status === 'available');
+    const r = spawnAlternatives({
+      policy: eff.profileEquivalence.value,
+      task: this.payloadOf(this.requireNode(taskId)),
+      runKind: eff.kind.value,
+      defaults: { 'claude-code': eff.config.runner.claude, codex: eff.config.runner.codex, opencode: eff.config.runner.opencode },
+      candidates,
+    });
+    return { alternatives: r.alternatives, unmapped: r.unmapped };
+  }
+
+  /**
+   * Requested profiles whose runner is confirmed missing, grouped by runner, model and effort: `held` unstarted tasks
+   * (spawn mode) and `parked` claimable launches the daemon does not spawn (spawn and mixed), each group with the
+   * diagnosis and concrete alternatives for its first task. Empty in pull mode, where workers run their own CLIs.
+   */
+  runnerUnavailable(mode: RunnerMode = this.effectiveMode()): RunnerUnavailableEntry[] {
+    if (!this.hasGraph() || mode === 'pull') return [];
+    const groups = new Map<string, RunnerUnavailableEntry>();
+    const add = (taskId: Id, sel: { runner: RunnerKind; model: string; effort?: Effort }, parked: boolean): void => {
+      const a = this.runnerMissing(sel.runner);
+      if (!a) return;
+      const key = JSON.stringify([sel.runner, sel.model, sel.effort ?? null]);
+      let g = groups.get(key);
+      if (!g) {
+        g = { runner: sel.runner, model: sel.model, ...(sel.effort !== undefined ? { effort: sel.effort } : {}), reason: a.reason, detail: a.detail, held: 0, parked: 0, tasks: 0, sample: [], ...this.spawnAlternativesFor(taskId) };
+        groups.set(key, g);
+      }
+      if (parked) g.parked++;
+      else g.held++;
+      g.tasks++;
+      if (g.sample.length < PROFILE_SAMPLE) g.sample.push(taskId);
+    };
+    if (mode === 'spawn') {
+      for (const node of this.graph().nodes.values()) {
+        if (node.kind !== 'task' || this.entry(node.id).status.kind !== 'unstarted') continue;
+        add(node.id, this.selectionFor(node.id), false);
+      }
+    }
+    for (const l of this.store.listLaunches({ status: 'claimable' })) {
+      if (!this.graph().nodes.has(l.taskId)) continue;
+      add(l.taskId, { runner: runnerOf(l), model: l.model ?? '', ...(l.effort !== undefined ? { effort: l.effort } : {}) }, true);
+    }
+    return [...groups.values()];
+  }
+
+  /** Every kind's diagnosis and the profiles it holds. See docs/spawn-runner-availability.md. */
+  runnerAvailabilityReport(): RunnerAvailabilityReport {
+    const mode = this.effectiveMode();
+    const runners = RUNNER_KINDS.map((k) => this.runnerAvailability.get(k)).filter((a): a is RunnerAvailability => a !== undefined);
+    return { mode, cacheMs: DEFAULT_AVAILABILITY_TTL_MS, runners, unavailable: this.runnerUnavailable(mode) };
+  }
+
+  /**
+   * Warn once that a task is held (or its parked launch not spawned) for a missing runner: a `task.runnerUnavailable`
+   * event with the diagnosis and the alternatives, and a log line. Repeated only for a new diagnosis or after a refresh.
+   */
+  noteRunnerHold(taskId: Id, runner: RunnerKind, parked: boolean): void {
+    const a = this.runnerMissing(runner);
+    if (!a) return;
+    const key = JSON.stringify([runner, a.reason, a.executable ?? null, parked]);
+    if (this.runnerHoldNoted.get(taskId) === key) return;
+    this.runnerHoldNoted.set(taskId, key);
+    const sel = this.selectionFor(taskId);
+    const { alternatives, unmapped } = this.spawnAlternativesFor(taskId);
+    const payload = {
+      runner,
+      model: sel.model,
+      effort: sel.effort,
+      reason: a.reason,
+      detail: a.detail,
+      ...(a.executable !== undefined ? { executable: a.executable } : {}),
+      parked,
+      alternatives,
+      unmapped,
+      applied: false,
+    };
+    this.store.appendEvent({ kind: 'task.runnerUnavailable', taskId, payload }, this.now());
+    this.log.warn(`runner ${runner} is unavailable (${a.detail}); ${taskId} is ${parked ? 'left parked, not spawned' : 'held before launch'} with ${alternatives.length} proposed alternative(s), none applied`, { taskId, runner, reason: a.reason });
+  }
+
   commitPolicyFor(kind: RunnerKind): CommitPolicy {
     const eff = this.effective();
     // Only codex derives its policy (from the sandbox); the other kinds read their own `commit` leaf.
@@ -1479,6 +1662,12 @@ export class Orchestrator implements OrchestratorCore {
         this.store.listEvents({ kind: 'launch.failed', taskId: launch.taskId }).filter((e) => e.payload?.['reason'] === 'startupContended' && e.payload['charged'] === false).length < allowance;
       const payload = { ...(failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}) } : {}), charged: !uncharged };
       this.store.appendEvent({ kind: 'launch.failed', taskId: launch.taskId, launchId: launch.launchId, payload }, this.now());
+      // A spawned launch that failed on login or model access gets proposals too; normal health handling still decides
+      // the retry, and nothing is rerouted (task 2.4, design §7).
+      if (!launch.worker && (failure?.reason === 'authFailed' || failure?.reason === 'unknownModel')) {
+        const { alternatives, unmapped } = this.spawnAlternativesFor(launch.taskId);
+        this.store.appendEvent({ kind: 'launch.runnerAlternatives', taskId: launch.taskId, launchId: launch.launchId, payload: { reason: failure.reason, runner: runnerOf(launch), model: launch.model, effort: launch.effort, alternatives, unmapped, applied: false } }, this.now());
+      }
       if (!uncharged) return this.fail(launch.taskId, reason, 'orchestrator', trigger);
       // The `released` row leaves attempts unchanged; the next brief still names the contended death.
       const entry = this.entry(launch.taskId);
@@ -3558,6 +3747,7 @@ export class Orchestrator implements OrchestratorCore {
       proposals: this.store.listProposals({ status: 'pending' }).map((p) => ({ id: p.id, taskId: p.taskId, title: p.payload.title })),
       runner: { mode: this.effectiveMode(), claimWindowMs: this.config.runner.claimWindowMs, confirmProfile: this.confirmProfile() },
       profiles: this.profiles(),
+      runnerAvailability: this.runnerAvailabilityReport(),
       claimable: claimable.map((l) => l.taskId),
       claimableByKind,
       preparing: preparing.map((l) => l.taskId),

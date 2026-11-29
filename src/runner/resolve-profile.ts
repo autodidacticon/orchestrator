@@ -557,3 +557,150 @@ function translated(input: ProfileResolutionInput, source: SourceProfile, b: Bin
     warning,
   };
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Spawn alternatives (task 2.4)
+
+/**
+ * A concrete profile an operator may choose for a spawn task whose requested runner is known to be unavailable. It is a
+ * proposal only: nothing applies it. `selectors` are the task selectors that would request it (relabel the issue, or
+ * edit the graph payload), the explicit operator change specs/model-selection "Spawn and mixed preserve requested
+ * profiles" requires.
+ */
+export interface SpawnAlternative {
+  runner: RunnerKind;
+  author: string;
+  model: string;
+  servingProvider?: string;
+  endpointPolicy?: string;
+  effort: Effort | null;
+  /** How the target model was chosen: an exact policy rule, same-author preservation, or the role cell. */
+  via: TargetModel['via'];
+  /** The exact rule id, the cell id, or `<matrix>.same-author`. */
+  ruleId: string;
+  effortRuleId?: string;
+  /** Set when the effort differs from the requested one; choosing the alternative accepts that loss explicitly. */
+  effortLoss: TranslationWarning['effortLoss'];
+  matrix: string;
+  selectors: { runner: RunnerKind; model: string; effort?: Effort };
+}
+
+/** A candidate runner (or OpenCode route) with no alternative, and why. */
+export interface SpawnUnmapped {
+  runner: RunnerKind;
+  route?: string;
+  reason: UnavailableReason;
+  detail: string;
+}
+
+export interface SpawnAlternativesInput {
+  /** The run's policy: its matrix name, aliases, rules and selected cells. Its mode and allowedTargets govern pull workers, not proposals. */
+  policy: ProfileEquivalencePolicy;
+  task: TaskSelectors;
+  runKind: RunnerKind;
+  defaults: Readonly<Record<RunnerKind, KindDefault>>;
+  /** Runner kinds the caller knows to be usable, in the order to propose them; the requested runner is skipped. */
+  candidates: readonly RunnerKind[];
+}
+
+export interface SpawnAlternativesResult {
+  /** The exact spawn selection, unchanged. */
+  requested: Selection;
+  alternatives: SpawnAlternative[];
+  unmapped: SpawnUnmapped[];
+}
+
+/**
+ * Concrete alternatives for a spawn task from the same matrix the pull resolver uses: per candidate runner, an exact
+ * rule, else same-author preservation, else the role cell; effort mapped against the target's declared control. A
+ * lossy mapping (the bundled ultra → max, or a rule's remap) is proposed, with its loss named, only under the policy's
+ * `allowLossyEffort`; otherwise it is `unmapped` as `lossy-effort-disallowed` naming the rule. An effort the target does
+ * not declare yields no alternative (never a silently lowered level); omission is never proposed. OpenCode is proposed only on a route the policy selected a cell or rule for. Pure: nothing is written, and
+ * the policy's mode is not consulted (proposals exist with equivalence off).
+ */
+export function spawnAlternatives(input: SpawnAlternativesInput): SpawnAlternativesResult {
+  const { policy, task, runKind, defaults } = input;
+  const requested = exactSelection(task, runKind, defaults).selection;
+  const others = input.candidates.filter((k, i) => k !== requested.runner && input.candidates.indexOf(k) === i);
+  const none = (reason: UnavailableReason, detail: string): SpawnAlternativesResult => ({ requested, alternatives: [], unmapped: others.map((runner) => ({ runner, reason, detail })) });
+  const reg = buildAliasRegistry(policy.aliases);
+  if (!reg.ok) return none('unknown-source', `the policy's aliases do not form a registry: ${reg.issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`);
+  const registry = reg.value;
+  const confirmed = (d: KindDefault): SourceDefault => ({ ...d, modelConfirmed: true, effortConfirmed: true });
+  const cap = captureSource(task, runKind, { 'claude-code': confirmed(defaults['claude-code']), codex: confirmed(defaults.codex), opencode: confirmed(defaults.opencode) }, registry);
+  if (cap.unresolved || !cap.identity) return none(cap.unresolved?.reason ?? 'unknown-source', cap.unresolved?.detail ?? `${cap.model} has no registered identity`);
+  const identity = cap.identity;
+  const alternatives: SpawnAlternative[] = [];
+  const unmapped: SpawnUnmapped[] = [];
+  for (const runner of others) {
+    const routes: Route[] =
+      runner !== 'opencode'
+        ? [{ runner }]
+        : uniqueRoutes([...policy.targets.filter((c) => c.runner === 'opencode').map(routeOf), ...policy.rules.filter((r) => r.target.runner === 'opencode').map((r) => routeOf(r.target))]);
+    if (routes.length === 0) {
+      unmapped.push({ runner, reason: 'missing-cell', detail: 'no opencode route has a selected cell or exact rule in runner.profileEquivalence; OpenCode IDs are never synthesized' });
+      continue;
+    }
+    for (const route of routes) {
+      const where = routeName(route);
+      const miss = (reason: UnavailableReason, detail: string): void => {
+        unmapped.push({ runner, ...(runner === 'opencode' ? { route: where } : {}), reason, detail: `${where}: ${detail}` });
+      };
+      const ruled = matchRule(policy.rules, cap, identity, route, registry);
+      if (!ruled.ok) {
+        miss('ambiguous-cell', `rules ${ruled.ids.join(', ')} match this source equally specifically`);
+        continue;
+      }
+      const rule = ruled.rule;
+      const tm = targetModel(identity, route, policy.targets, rule ? { rule: { id: rule.id, target: rule.target } } : {});
+      if (!tm.ok) {
+        miss(tm.reason, tm.detail);
+        continue;
+      }
+      const t = tm.value;
+      const control = declaredControl(policy, route, t.model, t.cell);
+      if (!control) {
+        miss('missing-target-metadata', `${t.model} has no declared effort control in ${policy.matrix} or the policy`);
+        continue;
+      }
+      const em = mapEffort(cap.effort, { runner, author: t.author, model: t.model, effortControl: control }, {
+        // The policy's own loss flag: a lossy proposal needs it, as a negotiated binding does. Omission is never proposed:
+        // a task selector cannot request an omitted effort.
+        allowLossyEffort: policy.allowLossyEffort,
+        ...(rule ? { rule: { id: rule.id, ...(rule.target.effort !== undefined ? { effort: rule.target.effort } : {}), effortAction: rule.target.effortAction } } : {}),
+        omissionSupported: false,
+      });
+      if (!em.ok) {
+        miss(em.reason, em.detail);
+        continue;
+      }
+      const ruleId = t.via === 'rule' ? (t.ruleId ?? 'rule') : t.via === 'role-cell' ? (t.cell?.id ?? `${policy.matrix}.role-cell`) : `${policy.matrix}.same-author`;
+      alternatives.push({
+        runner,
+        author: t.author,
+        model: t.model,
+        ...(route.servingProvider !== undefined ? { servingProvider: route.servingProvider } : {}),
+        ...(route.endpointPolicy !== undefined ? { endpointPolicy: route.endpointPolicy } : {}),
+        effort: em.effective,
+        via: t.via,
+        ruleId,
+        ...(em.ruleId !== undefined && em.ruleId !== ruleId ? { effortRuleId: em.ruleId } : {}),
+        effortLoss: em.loss,
+        matrix: policy.matrix,
+        selectors: { runner, model: t.model, ...(em.effective !== null ? { effort: em.effective } : {}) },
+      });
+    }
+  }
+  return { requested, alternatives, unmapped };
+}
+
+function uniqueRoutes(routes: readonly Route[]): Route[] {
+  const seen = new Set<string>();
+  const out: Route[] = [];
+  for (const r of routes) {
+    if (seen.has(routeKey(r))) continue;
+    seen.add(routeKey(r));
+    out.push(r);
+  }
+  return out;
+}
