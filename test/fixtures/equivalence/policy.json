@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "mode": "pull-equivalent",
+  "matrix": "coding-v1",
+  "allowLossyEffort": false,
+  "allowedTargets": [
+    { "runner": "claude-code", "provider": "anthropic" },
+    { "runner": "codex", "provider": "openai" },
+    { "runner": "opencode", "provider": "deepseek", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter" },
+    { "runner": "opencode", "provider": "minimax", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter" },
+    { "runner": "opencode", "provider": "qwen", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter" },
+    { "runner": "opencode", "provider": "qwen", "servingProvider": "ollama", "endpointPolicy": "workstation" }
+  ],
+  "endpointPolicies": [
+    { "id": "team-openrouter", "route": "gateway", "servingProvider": "openrouter", "endpoints": ["deepinfra", "together"], "requiredControls": ["tools", "reasoning"] },
+    { "id": "workstation", "route": "local", "servingProvider": "ollama", "baseUrl": "http://127.0.0.1:11434", "localOnly": true }
+  ],
+  "aliases": [
+    { "alias": "claude-sonnet-5-5", "author": "anthropic", "model": "claude-sonnet-5-5", "runner": "claude-code", "role": "general", "harnessIds": { "opencode": ["anthropic/claude-sonnet-5-5"] } },
+    { "alias": "sonnet", "author": "anthropic", "model": "claude-sonnet-5-5", "runner": "claude-code", "role": "general" },
+    { "alias": "gpt-6-astra", "author": "openai", "model": "gpt-6-astra", "runner": "codex", "role": "complex", "harnessIds": { "codex": "gpt-6-astra" } },
+    { "alias": "openrouter/deepseek/deepseek-v4.1-flash-1017", "author": "deepseek", "model": "deepseek-v4.1-flash-1017", "runner": "opencode", "role": "general" }
+  ],
+  "targets": [
+    { "id": "general-codex", "role": "general", "runner": "codex", "author": "openai", "model": "gpt-6.2-sol", "effortControl": { "kind": "levels", "levels": ["low", "medium", "high", "xhigh", "max", "ultra"] } },
+    { "id": "general-openrouter", "role": "general", "runner": "opencode", "author": "minimax", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter", "model": "openrouter/minimax/minimax-m3.1-flash", "effortControl": { "kind": "levels", "levels": ["low", "medium", "high", "xhigh", "max"] }, "evidenceDate": "2026-11-28" },
+    { "id": "complex-openrouter", "role": "complex", "runner": "opencode", "author": "deepseek", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter", "model": "openrouter/deepseek/deepseek-v4-pro-0813", "effortControl": { "kind": "levels", "levels": ["low", "high", "max"] } },
+    { "id": "economical-openrouter", "role": "economical", "runner": "opencode", "author": "qwen", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter", "model": "openrouter/qwen/qwen3-coder-next", "effortControl": { "kind": "unadjustable" } },
+    { "id": "general-local", "role": "general", "runner": "opencode", "author": "qwen", "servingProvider": "ollama", "endpointPolicy": "workstation", "model": "ollama/qwen3-coder:30b-a3b", "deployment": { "checkpointRevision": "abc123", "quantization": "q4_K_M", "runtime": "ollama-0.9" }, "effortControl": { "kind": "unadjustable" } }
+  ],
+  "rules": [
+    { "id": "sonnet-medium-to-deepseek-high", "source": { "runner": "claude-code", "model": "claude-sonnet-5-5", "effort": "medium" }, "target": { "runner": "opencode", "author": "deepseek", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter", "model": "openrouter/deepseek/deepseek-v4-pro-0813", "effort": "high" } },
+    { "id": "haiku-high-omit-qwen", "source": { "runner": "claude-code", "model": "claude-haiku-5-5", "effort": "high" }, "target": { "runner": "opencode", "author": "qwen", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter", "model": "openrouter/qwen/qwen3-coder-next", "effortAction": "omit" } }
+  ]
+}

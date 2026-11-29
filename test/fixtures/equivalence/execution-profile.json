@@ -1,0 +1,10 @@
+{
+  "protocol": 1,
+  "runner": "opencode",
+  "inventory": [
+    { "runner": "opencode", "author": "deepseek", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter", "endpointPolicyDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "model": "openrouter/deepseek/deepseek-v4.1-flash-1017", "effortControl": { "kind": "levels", "levels": ["low", "high", "max"] }, "evidenceDate": "2026-11-28" },
+    { "runner": "opencode", "author": "moonshotai", "servingProvider": "openrouter", "endpointPolicy": "team-openrouter", "endpointPolicyDigest": "sha256:1111111111111111111111111111111111111111111111111111111111111111", "model": "openrouter/moonshotai/kimi-k3.1-pro", "effortControl": { "kind": "levels", "levels": ["low", "high", "max"] } },
+    { "runner": "opencode", "author": "qwen", "servingProvider": "ollama", "endpointPolicy": "workstation", "endpointPolicyDigest": "sha256:2222222222222222222222222222222222222222222222222222222222222222", "model": "ollama/qwen3-coder:30b-a3b", "deployment": { "checkpointRevision": "abc123", "quantization": "q4_K_M", "runtime": "ollama-0.9" }, "effortControl": { "kind": "unadjustable" } }
+  ],
+  "features": { "effortOmission": true }
+}
