@@ -1,0 +1,72 @@
+{
+  "date": "2026-11-29",
+  "run": "a96781f5ed84268e",
+  "tracker": {
+    "kind": "github",
+    "workspace": "autodidacticon/orchestrator",
+    "inProgressLabel": "in progress",
+    "assignee": "autodidacticon"
+  },
+  "profile": {
+    "runner": "claude-code",
+    "model": "claude-opus-5-5",
+    "effort": "medium",
+    "mode": "spawn"
+  },
+  "capacity": 3,
+  "checkCommand": "npm ci --ignore-scripts && npm run build && npm run typecheck && npm test",
+  "integrationBranch": "main",
+  "ownership": "Both task issues were read, assigned additively, and re-read as solely owned by autodidacticon before admission. The existing daemon uses the legacy tracker protocol; its MCP import schema lacks assignee and the full graph exceeds its HTTP body limit. The current repository mapper validates ownership, and the watched graph receives the merged task nodes with assignees preserved. The existing run tracker record is retained.",
+  "tasks": [
+    {
+      "id": "GH-239",
+      "title": "[M7 chart] Add TLS Ingress and cloud values with offline validation",
+      "url": "https://github.com/autodidacticon/orchestrator/issues/239",
+      "parent": "https://github.com/autodidacticon/orchestrator/issues/41",
+      "deps": [
+        "GH-40"
+      ],
+      "scope": [
+        "deploy/chart/orchestrator/**",
+        "docs/cloud-deployment.md",
+        "docs/kubernetes.md",
+        "test/deploy/cloud/**",
+        "test/host/chart.test.ts",
+        "openspec/changes/m7-cloud-chart/**"
+      ],
+      "assignees": [
+        "autodidacticon"
+      ]
+    },
+    {
+      "id": "GH-107",
+      "title": "Origin fetch: a refusal with text the classifier does not know is retried without end",
+      "url": "https://github.com/autodidacticon/orchestrator/issues/107",
+      "deps": [],
+      "scope": [
+        "openspec/changes/fetch-refusal-texts/**",
+        "src/workspace/origin.ts",
+        "src/verify/verifier.ts",
+        "src/verify/push-retry.ts",
+        "test/slice/origin-failures.test.ts"
+      ],
+      "assignees": [
+        "autodidacticon"
+      ]
+    }
+  ],
+  "scopeExtension": {
+    "id": "GH-226",
+    "paths": [
+      "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+      "test/provider-profile-equivalence/task-3.4/recovery.test.ts"
+    ],
+    "reason": "Use agent commit in existing remote-binding regression fixtures, as required by remote policy compatibility."
+  },
+  "validation": {
+    "compatible": true,
+    "threeWorkersAdmissible": true,
+    "originalNodeCount": 226,
+    "newNodeCount": 228
+  }
+}

@@ -201,9 +201,11 @@
         "test/loop/remote-claim.test.ts",
         "test/loop/schedule.test.ts",
         "test/provider-profile-equivalence/task-3.6/**",
-        "openspec/changes/provider-profile-equivalence/evidence/task-3.6.md"
+        "openspec/changes/provider-profile-equivalence/evidence/task-3.6.md",
+        "test/provider-profile-equivalence/task-3.3/artifacts.test.ts",
+        "test/provider-profile-equivalence/task-3.4/recovery.test.ts"
       ],
-      "note": null,
+      "note": "Extended the two remote-binding regression tests from tasks 3.3/3.4 to use an agent-commit target; preserve their remaining assertions.",
       "blockedBy": [
         225
       ]
