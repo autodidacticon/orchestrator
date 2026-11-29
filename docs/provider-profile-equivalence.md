@@ -196,10 +196,16 @@ The matching OpenCode inventory entry pins the endpoint policy by its digest and
 - For a self-hosted model, register the real deployment (provider key, checkpoint revision, quantization, runtime,
   pinned local base URL), not the upstream weight repository. See `docs/opencode-profile-adapter.md`.
 - Catalog refresh is a deliberate operator change to this configuration. Neither preview nor claim calls a catalog.
-- Known limitation: the Codex/OpenCode work loop (`orchestrator-work --runner opencode`) negotiates and runs the bound
-  model but does not yet apply or verify the endpoint-policy route (`openCodeRouteForClaim`, `verifyOpenCodeRoute`).
-  Gateway allowlists, `require_parameters`, pinned base URLs and bound variant options are therefore not enforced on
-  that loop's requests.
+- An OpenCode worker also needs **route material**: its own copy of each endpoint policy body, plus each model's
+  capabilities and, on a local route, its variant options. Pass it with `--opencode-routes FILE` to
+  `orchestrator-work --runner opencode`, or with `ORCH_WORKER_OPENCODE_ROUTES[_FILE]` to `orchestrator-worker`.
+  Both loops build the bound route from that material and the inventory, and refuse a digest that is not the bound
+  one. They require `runner.opencode.pure` and a plain `opencode` command that carries the route. They check
+  `opencode debug config --pure` in the worktree, with the agent's exact environment, against the route. A bound claim
+  that fails any step is released before OpenCode starts. The gateway allowlist, `require_parameters`, the fallback
+  setting, a pinned local base URL, the bound variant options and an omitted effort are therefore in the configuration
+  the agent runs with. See `docs/opencode-profile-adapter.md` ("Pull workers enforce the route before OpenCode starts"
+  and "Route material").
 
 ## Checking a worker before it claims
 

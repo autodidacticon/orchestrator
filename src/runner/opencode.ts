@@ -16,22 +16,125 @@ import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunne
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
 import { shimCommand, shimEnv } from './shim-command.js';
 import { allowedEnv } from '../runs/childEnv.js';
-import { readResolvedOpenCodeConfig, resolvedConfigProblems, routeCommandProblem, type OpenCodeRoute } from './opencode-policy.js';
+import {
+  claimedOpenCodeRoute,
+  claimNeedsOpenCodeRoute,
+  openCodeTemplateProgram,
+  readResolvedOpenCodeConfig,
+  resolvedConfigProblems,
+  routeCommandProblem,
+  type OpenCodeClaimFacts,
+  type OpenCodeRoute,
+  type OpenCodeRouteMaterial,
+  type RouteInventoryEntry,
+} from './opencode-policy.js';
 
 export { DEFAULT_OPENCODE_COMMAND };
 // Task 4.4: the route API, re-exported so a work loop that loads this module (hosts/codex/bin/work.mjs) reaches it.
 export {
   OPENCODE_ADAPTER_REVISION,
+  OPENCODE_ROUTE_MATERIAL_PROTOCOL,
   capturedRequestProblems,
+  claimedOpenCodeRoute,
+  claimNeedsOpenCodeRoute,
   openCodeRoute,
   openCodeRouteForClaim,
+  openCodeRouteMaterialFromText,
+  openCodeTemplateProgram,
+  parseOpenCodeRouteMaterial,
   readResolvedOpenCodeConfig,
   resolvedConfigProblems,
   routeCommandProblem,
   type ClaimedOpenCodeProfile,
+  type OpenCodeClaimFacts,
   type OpenCodeRoute,
   type OpenCodeRouteInput,
+  type OpenCodeRouteMaterial,
+  type RouteInventoryEntry,
 } from './opencode-policy.js';
+
+/** A bound OpenCode launch the worker refuses to start: nothing of the agent has run. `detail` says why. */
+export class OpenCodeRouteRefused extends Error {
+  constructor(readonly detail: string) {
+    super(`the worker cannot enforce the bound OpenCode route: ${detail}`);
+    this.name = 'OpenCodeRouteRefused';
+  }
+}
+
+type ResolveConfig = (cwd: string, env: Record<string, string | undefined>) => Promise<Record<string, unknown>>;
+
+/** What `enforceClaimedOpenCodeRoute` needs: the claim's facts, the worker's own material, and the launch it would run. */
+export interface ClaimedRouteLaunch {
+  claim: OpenCodeClaimFacts;
+  worker: { material?: OpenCodeRouteMaterial; inventory?: readonly RouteInventoryEntry[] };
+  launch: Pick<Launch, 'worktree' | 'launchId' | 'taskId' | 'model' | 'effort'> & { checkCommand?: string };
+  settings: OpenCodeSettings;
+  allowedTools: readonly string[];
+  maxWaitMs: number;
+  /** The command template; unset is DEFAULT_OPENCODE_COMMAND. */
+  template?: string;
+  /** The stdin file for {brief}; unset is `.orchestrator/brief.md`. */
+  brief?: string;
+  shim?: { command: string; args: string[] };
+  /** The exact environment the agent will get, given the launch's additions (OPENCODE_CONFIG_CONTENT and the data dirs). */
+  childEnv: (extra: Record<string, string>) => Record<string, string | undefined>;
+  /** The verifier (a work loop passes the one of the module it loaded); unset is `verifyOpenCodeRoute`. */
+  verify?: typeof verifyOpenCodeRoute;
+  /** Reads OpenCode's resolved configuration; unset runs the template's own program as `<program> debug config --pure`. */
+  resolveConfig?: ResolveConfig;
+}
+
+/** A launch whose route has been built and verified (or a legacy launch with no route), ready to spawn. */
+export interface EnforcedOpenCodeLaunch {
+  route?: OpenCodeRoute;
+  /** The launch's additions to the agent environment. */
+  extra: Record<string, string>;
+  /** The environment the check ran with: spawn the agent with exactly this. */
+  env: Record<string, string | undefined>;
+  command: string;
+}
+
+/**
+ * PPE repair 7.1: the one gate a pull worker (the local work loop and the remote worker loop) passes before it starts a
+ * claimed OpenCode launch. A claim with no binding and no `opencode.profile` is the legacy exact launch: no route, the
+ * config and command as before. Otherwise the route is built from the worker's own route material and inventory
+ * (`claimedOpenCodeRoute`); `runner.opencode.pure` must be on; the template must be one plain opencode invocation
+ * (`openCodeTemplateProgram`) that carries the bound model and variant (`routeCommandProblem`); the launch config carries
+ * the route's provider block, small model and title setting; and OpenCode's resolved configuration, read by the same
+ * program in the worktree with the exact child environment, must equal the route (`verifyOpenCodeRoute`). Any refusal
+ * throws `OpenCodeRouteRefused` before a model process starts.
+ */
+export async function enforceClaimedOpenCodeRoute(o: ClaimedRouteLaunch): Promise<EnforcedOpenCodeLaunch> {
+  const template = o.template ?? DEFAULT_OPENCODE_COMMAND;
+  const checkCommand = o.launch.checkCommand;
+  if (!claimNeedsOpenCodeRoute(o.claim)) {
+    const config = openCodeConfig(o.settings, o.allowedTools, o.maxWaitMs, o.shim, checkCommand);
+    const extra = await prepareOpenCodeLaunch(o.launch, o.settings, config);
+    return { extra, env: o.childEnv(extra), command: composeOpenCodeCommand(o.launch, { template, settings: o.settings, ...(o.brief ? { brief: o.brief } : {}) }) };
+  }
+  const r = claimedOpenCodeRoute(o.claim, o.worker);
+  if (!r.ok) throw new OpenCodeRouteRefused(r.detail);
+  const route = r.route!;
+  if (!o.settings.pure) throw new OpenCodeRouteRefused(`opencode route ${route.model}: a bound route runs only under runner.opencode.pure`);
+  const prog = openCodeTemplateProgram(template);
+  if (!prog.ok) throw new OpenCodeRouteRefused(prog.detail);
+  let command: string;
+  try {
+    command = composeOpenCodeCommand(o.launch, { template, settings: o.settings, route, ...(o.brief ? { brief: o.brief } : {}) });
+  } catch (e) {
+    throw new OpenCodeRouteRefused((e as Error).message);
+  }
+  const config = openCodeConfig(o.settings, o.allowedTools, o.maxWaitMs, o.shim, checkCommand, route);
+  const extra = await prepareOpenCodeLaunch(o.launch, o.settings, config);
+  const env = o.childEnv(extra);
+  const resolveConfig = o.resolveConfig ?? ((cwd: string, e: Record<string, string | undefined>) => readResolvedOpenCodeConfig(cwd, e, { command: prog.program }));
+  try {
+    await (o.verify ?? verifyOpenCodeRoute)({ worktree: o.launch.worktree, env, settings: o.settings, route, resolveConfig });
+  } catch (e) {
+    throw new OpenCodeRouteRefused((e as Error).message);
+  }
+  return { route, extra, env, command };
+}
 
 /**
  * provider-profile-equivalence task 4.4: the one check every caller runs before executing a bound route, whether the

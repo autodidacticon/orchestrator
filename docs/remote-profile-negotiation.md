@@ -97,5 +97,9 @@ from the latest preview.
   nothing, the workflow ends that loop with a log line instead of polling to its cycle cap.
 - The remote loop's claim key lives in memory. A restarted process cannot repeat its old binding: an undelivered
   reservation lapses and is rolled back without an attempt, and a delivered launch follows its lease as before.
-- Whether the bound OpenCode options reach the executing adapter is task 4.4. Shared host skills and READMEs are
-  task 4.3.
+- A command agent runs a claim bound to an OpenCode route only through that route (PPE repair 7.1). The route is
+  built from `ORCH_WORKER_OPENCODE_ROUTES` (or `_FILE`) and the inventory. `ORCH_WORKER_COMMAND` must be one plain
+  `opencode` invocation with `{model}`, `--pure` or `{pure}`, and `{variant}` on a controlled route. The command is
+  composed with the route, and `opencode debug config --pure` in the clone, with the agent's exact environment, must
+  equal the route. Otherwise the loop prints `route-refused` and releases the launch before `agent-start`. The
+  scripted agent runs no model and is not checked. See `docs/opencode-profile-adapter.md`.

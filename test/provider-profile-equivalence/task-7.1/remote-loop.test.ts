@@ -1,0 +1,277 @@
+/**
+ * PPE repair 7.1, the remote worker path: `runWorkerLoop` (src/worker/loop.ts, the orchestrator-worker entry's loop)
+ * with a command agent, a negotiated claim bound to an OpenCode route, a real clone of a local repository, and the
+ * OpenCode stand-in as the template's program. The bound launch runs only through `opencode run` composed with the
+ * route, with OPENCODE_CONFIG_CONTENT carrying it and the shim's remote settings in the inherited environment, after
+ * `opencode debug config --pure` in the clone with that exact environment equals the route. A worker without route
+ * material, a custom command that cannot carry or verify the route, and a conflicting committed config layer are
+ * released before the agent starts (`route-refused`, no `agent-start`, no `run`). A legacy claim runs as before.
+ */
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { resetEnvPolicy, setEnvPolicy } from '../../../src/runs/childEnv.js';
+import { parseExecutionProfile } from '../../../src/runner/equivalence.js';
+import { parseOpenCodeRouteMaterial } from '../../../src/runner/opencode.js';
+import { runWorkerLoop, workerSettings, type WorkerSettings } from '../../../src/worker/loop.js';
+import { CAPTURE_PORT } from '../task-4.4/cases.js';
+import {
+  bindingOf,
+  claimedProfile,
+  executionProfile,
+  inputOf,
+  invocations,
+  openCodeSettings,
+  realOpenCode,
+  ROUTE_CASES,
+  routeFor,
+  routeMaterial,
+  standinBin,
+  templateFor,
+  type Invocation,
+  type RouteCaseName,
+} from './fixtures.js';
+
+const REAL = realOpenCode();
+const saved = { ...process.env };
+let dir: string | undefined;
+afterEach(() => {
+  resetEnvPolicy();
+  for (const k of ['FAKE_OPENCODE_LOG', 'FAKE_OPENCODE_REAL', 'XDG_CONFIG_HOME']) {
+    if (saved[k] === undefined) delete process.env[k];
+    else process.env[k] = saved[k];
+  }
+  if (dir) rmSync(dir, { recursive: true, force: true });
+  dir = undefined;
+});
+
+const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' } }).trim();
+
+interface Scenario {
+  name: RouteCaseName;
+  material?: Record<string, unknown> | null;
+  /** The worker's command template, given the stand-in's path; default: the default OpenCode command run through it. */
+  template?: (bin: string) => string;
+  settings?: Record<string, unknown>;
+  /** Files committed into the repository the worker clones. */
+  files?: Record<string, unknown>;
+  exact?: boolean;
+  /** How many launches the daemon hands out (and the loop works) before it stops; default 1. */
+  launches?: number;
+}
+
+interface Outcome {
+  code: number;
+  out: string[];
+  err: string;
+  calls: Invocation[];
+  releases: Array<Record<string, unknown>>;
+  clone: string;
+  /** Every pause the loop took, in ms. */
+  sleeps: number[];
+}
+
+async function runScenario(s: Scenario): Promise<Outcome> {
+  dir = mkdtempSync(path.join(tmpdir(), 'ppe-7-1-remote-'));
+  const repo = path.join(dir, 'repo');
+  mkdirSync(repo);
+  git(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(path.join(repo, 'README.md'), '# fixture\n');
+  for (const [rel, v] of Object.entries(s.files ?? {})) {
+    mkdirSync(path.dirname(path.join(repo, rel)), { recursive: true });
+    writeFileSync(path.join(repo, rel), JSON.stringify(v));
+  }
+  git(repo, 'add', '-A');
+  git(repo, 'commit', '-q', '-m', 'fixture');
+  const baseSha = git(repo, 'rev-parse', 'HEAD');
+  const binDir = path.join(dir, 'bin');
+  mkdirSync(binDir);
+  const bin = standinBin(binDir);
+  const log = path.join(dir, 'opencode.log');
+  const configHome = path.join(dir, 'config-home');
+  mkdirSync(configHome);
+  process.env['FAKE_OPENCODE_LOG'] = log;
+  if (REAL) process.env['FAKE_OPENCODE_REAL'] = REAL;
+  process.env['XDG_CONFIG_HOME'] = configHome;
+  // The operator lets the stand-in's own variables and the controlled config home through the runner allowlist.
+  setEnvPolicy({ runner: ['FAKE_OPENCODE_*', 'XDG_CONFIG_HOME'] });
+
+  const i = inputOf(s.name);
+  const claim: Record<string, unknown> = {
+    ok: true,
+    access: 'remote',
+    launchId: 'L1',
+    taskId: 'T1',
+    token: 'launch-token',
+    repoUrl: repo,
+    branch: 'task/T1/l1',
+    baseSha,
+    integrationBranch: 'main',
+    runner: 'opencode',
+    model: i.model,
+    effort: s.exact ? 'high' : i.effort,
+    brief: { taskId: 'T1', acceptanceCriteria: ['c'] },
+    briefMarkdown: '# the brief\n',
+    ...(s.exact ? {} : { binding: bindingOf(s.name) }),
+    opencode: { settings: openCodeSettings(s.settings ?? {}), allowedTools: [], maxWaitMs: 60_000, retryWindowMs: 1000, env: {}, ...(s.exact ? {} : { profile: claimedProfile(s.name) }) },
+  };
+  const releases: Array<Record<string, unknown>> = [];
+  let claims = 0;
+  const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
+    const route = String(url).replace('http://daemon.test', '').split('?')[0]!;
+    const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+    const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status });
+    if (route === '/v1/claims/preview')
+      return json(200, {
+        ok: true,
+        preview: true,
+        graphRev: 'g1',
+        policyDigest: 'sha256:p',
+        negotiation: { requested: true, available: !s.exact },
+        claimWith: s.exact ? 'exact' : 'negotiated',
+        exactRunner: ['opencode'],
+        verdict: claims < (s.launches ?? 1) ? 'claim' : 'finished',
+        eligible: claims < (s.launches ?? 1) ? [{ taskId: 'T1', launchId: 'L1', claim: s.exact ? 'exact' : 'negotiated' }] : [],
+        incompatible: [],
+        reserved: [],
+      });
+    if (route === '/v1/claims') return claims++ < (s.launches ?? 1) ? json(200, claim) : json(404, { ok: false });
+    if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1' }] });
+    if (route.endsWith('/release')) {
+      releases.push(body);
+      return json(200, { ok: true, outcome: 'released' });
+    }
+    return json(200, { ok: true });
+  }) as typeof fetch;
+
+  const profile = parseExecutionProfile(executionProfile());
+  if (!profile.ok) throw new Error('fixture profile');
+  const settings: WorkerSettings = {
+    api: 'http://daemon.test',
+    workerId: 'w-1',
+    cache: path.join(dir, 'cache'),
+    agent: 'command',
+    command: (s.template ?? templateFor)(bin),
+    idleExitMs: 0,
+    retryWindowMs: 1000,
+    backoffMs: 7,
+    backoffMaxMs: 100,
+    maxLaunches: s.launches ?? 1,
+    runnerKinds: ['opencode'],
+    executionProfile: profile.value,
+    ...(s.material === null ? {} : { openCodeRoutes: parseOpenCodeRouteMaterial(s.material ?? routeMaterial()) }),
+  };
+  const out: string[] = [];
+  let err = '';
+  const sleeps: number[] = [];
+  const sleep = (ms: number) => (sleeps.push(ms), new Promise<void>((r) => setTimeout(r, 1)));
+  const code = await runWorkerLoop(settings, { fetch: fetchFn, sleep, out: (l) => out.push(l), err: (t) => void (err += t), claimKey: 'remote-claim-key-0123456789' });
+  const clone = out.find((l) => / checkout /.test(l)) ? (err.match(/checkout: (\S+) on /)?.[1] ?? '') : '';
+  return { code, out, err, calls: invocations(log), releases, clone, sleeps };
+}
+
+describe('orchestrator-worker (runWorkerLoop): a bound OpenCode route is enforced in the clone before the agent starts', () => {
+  for (const name of ROUTE_CASES) {
+    it(`${name}: debug config in the clone with the exact environment, then opencode run with the route, --pure, model and variant`, async () => {
+      const o = await runScenario({ name });
+      expect(o.code).toBe(0);
+      expect(o.out.some((l) => / route-refused /.test(l))).toBe(false);
+      expect(o.out.some((l) => / agent-start /.test(l))).toBe(true);
+      const debug = o.calls.filter((c) => c.kind === 'debug-config');
+      const runs = o.calls.filter((c) => c.kind === 'run');
+      expect(debug).toHaveLength(1);
+      expect(runs).toHaveLength(1);
+      expect(o.calls.indexOf(debug[0]!)).toBeLessThan(o.calls.indexOf(runs[0]!));
+      expect(debug[0]!.cwd).toBe(runs[0]!.cwd);
+      // process.cwd() is the real path (/private/var on macOS).
+      expect(runs[0]!.cwd).toBe(realpathSync(o.clone));
+      expect(debug[0]!.config).toBe(runs[0]!.config);
+      expect(debug[0]!.env).toEqual(runs[0]!.env);
+      // The OpenCode MCP child inherits this environment: the launch identity and the shim's remote settings.
+      expect(runs[0]!.env).toMatchObject({ ORCH_ACCESS: 'remote', ORCH_BRANCH: 'task/T1/l1', ORCH_LAUNCH_ID: 'L1', ORCH_TOKEN: 'launch-token', ORCH_WORKTREE: o.clone, ORCH_API: 'http://daemon.test' });
+      const route = routeFor(name);
+      const config = JSON.parse(runs[0]!.config!) as Record<string, any>;
+      expect(config['provider']).toEqual({ [route.servingProvider]: route.providerBlock });
+      expect(config['small_model']).toBe(route.model);
+      expect(config['agent']).toEqual({ title: { disable: true } });
+      expect(Object.keys(config['mcp'])).toEqual(['orchestrator']);
+      const argv = runs[0]!.argv;
+      expect(argv).toContain('--pure');
+      expect(argv[argv.indexOf('-m') + 1]).toBe(route.model);
+      if (route.variant) expect(argv[argv.indexOf('--variant') + 1]).toBe(route.variant);
+      else expect(argv).not.toContain('--variant');
+      if (name === 'local-controlled-medium') expect(config['provider'].vllm.options).toEqual({ baseURL: `http://127.0.0.1:${CAPTURE_PORT}/v1` });
+      if (name === 'gateway-controlled-high') expect(config['provider'].openrouter.models['deepseek/deepseek-v4.1-flash-1017'].options.provider).toEqual({ only: ['deepinfra', 'novita'], allow_fallbacks: false, require_parameters: true });
+      // The agent exited without a report: the ordinary release, not a route refusal.
+      expect(o.releases.map((r) => String(r['reason']))).toEqual(['the agent exited without a report']);
+    }, 60_000);
+  }
+
+  it('a legacy exact claim runs the custom command as before: no route, no check, no material', async () => {
+    const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, template: (bin) => `${bin} run --model {model} --effort {effort} < {brief}` });
+    expect(o.calls.filter((c) => c.kind === 'debug-config')).toEqual([]);
+    const runs = o.calls.filter((c) => c.kind === 'run');
+    expect(runs).toHaveLength(1);
+    expect(runs[0]!.config).toBeUndefined();
+    expect(runs[0]!.argv).toEqual(['run', '--model', 'openrouter/deepseek/deepseek-v4.1-flash-1017', '--effort', 'high']);
+  }, 60_000);
+});
+
+describe('orchestrator-worker (runWorkerLoop): refusals release the launch before the agent starts', () => {
+  const cases: Array<[string, Scenario, RegExp]> = [
+    ['no route material', { name: 'gateway-controlled-high', material: null }, /holds no OpenCode route material/],
+    ['a custom command that is not opencode', { name: 'gateway-controlled-high', template: () => 'claude -p --model {model} < {brief}' }, /runs claude, not opencode/],
+    ['a wrapper that changes the environment', { name: 'gateway-controlled-high', template: (bin) => `env OPENCODE_CONFIG=/tmp/x.json ${bin} run --pure -m {model} {variant} < {brief}` }, /runs env, not opencode/],
+    ['a command without --pure', { name: 'gateway-omit', template: (bin) => `${bin} run -m {model} < {brief}` }, /would not run --pure/],
+    ['a fixed model instead of {model}', { name: 'gateway-controlled-high', template: (bin) => `${bin} run --pure -m openrouter/deepseek/deepseek-v4.1-flash-1017 {variant} < {brief}` }, /names a model other than the \{model\} slot/],
+    ['a command that sends an effort on an omission route', { name: 'gateway-omit', template: (bin) => `${bin} run --pure -m {model} --variant high < {brief}` }, /variant|effort/],
+    ['pure off in the run settings', { name: 'local-controlled-medium', settings: { pure: false } }, /runs only under runner.opencode.pure/],
+    ['a committed opencode.json that adds a fallback provider order', { name: 'gateway-controlled-high', files: { 'opencode.json': { provider: { openrouter: { options: { order: ['cheap-host'], allow_fallbacks: true } } } } } }, /provider.openrouter differs from the bound route/],
+    ['a committed .opencode agent that sets reasoning options', { name: 'local-controlled-medium', files: { '.opencode/opencode.json': { agent: { build: { options: { reasoningEffort: 'high' } } } } } }, /agent.build.options adds request options/],
+  ];
+  for (const [what, s, detail] of cases) {
+    it(`${what}: route-refused, released, no agent-start and no opencode run`, async () => {
+      const o = await runScenario(s);
+      expect(o.code).toBe(0);
+      expect(o.calls.filter((c) => c.kind === 'run')).toEqual([]);
+      expect(o.out.some((l) => / route-refused L1 T1$/.test(l))).toBe(true);
+      expect(o.out.some((l) => / agent-start /.test(l))).toBe(false);
+      expect(o.releases).toHaveLength(1);
+      expect(String(o.releases[0]!['reason'])).toMatch(/^the worker cannot enforce the bound OpenCode route: /);
+      expect(String(o.releases[0]!['reason'])).toMatch(detail);
+      expect(o.err).toMatch(detail);
+    }, 60_000);
+  }
+});
+
+describe('orchestrator-worker (runWorkerLoop): a worker that keeps refusing backs off between claims', () => {
+  it('three refused launches: each released before the agent starts, with a growing backoff pause before each next claim', async () => {
+    const o = await runScenario({ name: 'gateway-controlled-high', material: null, launches: 3 });
+    expect(o.calls.filter((c) => c.kind === 'run')).toEqual([]);
+    expect(o.out.filter((l) => / route-refused L1 T1$/.test(l))).toHaveLength(3);
+    expect(o.releases).toHaveLength(3);
+    // The pause after the first and second refusal (backoffMs 7, doubling); the third launch ends the loop (maxLaunches).
+    expect(o.sleeps).toEqual([7, 14]);
+  }, 60_000);
+
+  it('a launch that ran is followed by the next claim with no pause', async () => {
+    const o = await runScenario({ name: 'gateway-omit', launches: 2 });
+    expect(o.calls.filter((c) => c.kind === 'run')).toHaveLength(2);
+    expect(o.sleeps).toEqual([]);
+  }, 60_000);
+});
+
+describe('orchestrator-worker settings: ORCH_WORKER_OPENCODE_ROUTES', () => {
+  it('is parsed and validated (inline or _FILE, not both); unset leaves the settings unchanged', () => {
+    const base = { ORCH_API: 'http://d', ORCH_WORKER_AGENT: 'scripted' };
+    expect(workerSettings(base, () => 'h')).not.toHaveProperty('openCodeRoutes');
+    expect(workerSettings({ ...base, ORCH_WORKER_OPENCODE_ROUTES: JSON.stringify(routeMaterial()) }, () => 'h').openCodeRoutes?.models).toHaveLength(3);
+    expect(() => workerSettings({ ...base, ORCH_WORKER_OPENCODE_ROUTES: '{' })).toThrow(/ORCH_WORKER_OPENCODE_ROUTES: OpenCode route material is not JSON/);
+    expect(() => workerSettings({ ...base, ORCH_WORKER_OPENCODE_ROUTES: JSON.stringify({ ...routeMaterial(), protocol: 2 }) })).toThrow(/route material is invalid/);
+    expect(() => workerSettings({ ...base, ORCH_WORKER_OPENCODE_ROUTES: '{}', ORCH_WORKER_OPENCODE_ROUTES_FILE: '/r' })).toThrow(/not both/);
+    const dangling = { ...routeMaterial(), models: [{ ...(routeMaterial()['models'] as Array<Record<string, unknown>>)[0]!, endpointPolicy: 'nowhere' }] };
+    expect(() => workerSettings({ ...base, ORCH_WORKER_OPENCODE_ROUTES: JSON.stringify(dangling) })).toThrow(/names endpoint policy nowhere/);
+  });
+});

@@ -98,13 +98,100 @@ The command must also carry the route. `composeOpenCodeCommand` refuses a templa
 - on a controlled route, has no `{variant}` slot or sets its own variant;
 - on an omission route, would send an effort.
 
-A worker loop that composes the command itself, as `hosts/codex/bin/work.mjs` does, uses the same functions. They are
-all exported from `src/runner/opencode.ts`, the module that loop loads. The steps:
+## Pull workers enforce the route before OpenCode starts
 
-1. call `openCodeRouteForClaim(claim.opencode.profile, workerConfig)`;
-2. pass the route to `openCodeConfig` and `composeOpenCodeCommand`;
-3. call `verifyOpenCodeRoute({ worktree, env, settings, route })` with the exact child environment before running.
-   `OpenCodeRunner.spawn` runs this same check.
+Both pull workers run every claimed OpenCode launch through one gate, `enforceClaimedOpenCodeRoute` in
+`src/runner/opencode.ts`:
+
+- the local work loop (`hosts/codex/bin/work.mjs --runner opencode`; its adapter's `prepare` calls the gate itself);
+- the remote worker loop (`orchestrator-worker`, `src/worker/loop.ts`, with a `command` agent).
+
+A claim with no binding and no `opencode.profile` is a legacy exact launch. It runs exactly as before: no route, no
+check, no route material needed. Any other OpenCode claim (one that carries `opencode.profile`, or a negotiated claim
+bound to runner `opencode`) runs only when every step below passes:
+
+1. The worker builds the route from its own copies (`claimedOpenCodeRoute`):
+   - its execution-profile inventory must list the bound model through the bound endpoint policy, with the bound
+     `endpointPolicyDigest`;
+   - its route material must hold that policy's body, whose digest must equal the bound one, and the model's adapter
+     inputs;
+   - a deployment stated in both the inventory and the material must be the same;
+   - a pinned `adapterDigest` (the binding's or the inventory's) must equal the generated one.
+
+   The daemon's digests alone never build a route.
+2. `runner.opencode.pure` must be on.
+3. The command template must be one plain OpenCode invocation (`openCodeTemplateProgram`):
+   - its first word is `opencode`, or an absolute path ending in `/opencode`;
+   - no variable assignment comes before it;
+   - it has no `;`, `&`, `|`, line break, backtick or `$`. Redirections (`< {brief}`) are allowed;
+   - it passes no flag that runs somewhere else: `--attach`, `--dir`, `--agent`, `--session`/`-s`, `--continue`/`-c`,
+     `--fork`, `--command`, `--port`, `--share`, or server credentials;
+   - it names no model other than `-m {model}`.
+
+   It must also carry the route (`routeCommandProblem`): the model from `{model}`, `--pure`, and `{variant}` on a
+   controlled route, or no effort at all on an omission route. A custom command such as `claude …`, `env X=… opencode …`
+   or `opencode … ; curl …` is refused, because the check below could not see what it runs.
+4. The launch config (`OPENCODE_CONFIG_CONTENT`) carries the route's provider block, `small_model` and disabled title
+   agent.
+5. The template's own program runs `debug config --pure` in the worktree (the remote loop's clone). It runs with the
+   exact environment the agent will get, and that call starts no session and calls no model.
+   `resolvedConfigProblems` must then be empty. A layer is a conflict when it:
+   - adds a provider key, a fallback list, a base URL or a reasoning option (a project `opencode.json`,
+     `.opencode/opencode.json`, the global config when `ignoreUserConfig` is off, or `OPENCODE_CONFIG`);
+   - sets an agent model, variant or options;
+   - configures a plugin.
+
+When a step fails, the launch is released before the agent starts:
+
+- **Local loop:** it logs `<task> refused before opencode run started: …` and releases the launch with reason
+  `opencode was not started: …` and `keep: false`. The launch counts toward `--max-failures`.
+- **Remote loop:** it prints `route-refused` and releases the launch with reason
+  `the worker cannot enforce the bound OpenCode route: …`. No `agent-start` line is printed.
+
+In the remote loop, a bound launch's command is composed by `composeOpenCodeCommand` (it fills `{pure}` and
+`{variant}`). The agent environment adds `ORCH_ACCESS=remote` and `ORCH_BRANCH`, so the OpenCode MCP child (the shim)
+reports from the clone. `OpenCodeRunner.spawn` runs the same resolved-configuration check for a daemon-spawned launch
+with a route.
+
+## Route material
+
+The execution profile names a route only by endpoint policy ID and digest. The adapter also needs the policy body and
+the model's inputs, and the digests cover both. The operator writes them for the worker environment, next to the
+execution profile:
+
+- **Local loop:** `--opencode-routes FILE`, or `ORCH_OPENCODE_ROUTES=FILE`.
+- **Remote loop:** `ORCH_WORKER_OPENCODE_ROUTES` (the JSON itself) or `ORCH_WORKER_OPENCODE_ROUTES_FILE`.
+
+```json
+{
+  "protocol": 1,
+  "endpointPolicies": [
+    { "id": "team-openrouter", "route": "gateway", "servingProvider": "openrouter", "endpoints": ["deepinfra", "novita"],
+      "requiredControls": ["tools"] },
+    { "id": "lab-vllm", "route": "local", "servingProvider": "vllm", "baseUrl": "http://127.0.0.1:8000/v1",
+      "localOnly": true, "requiredControls": ["tools"] }
+  ],
+  "models": [
+    { "model": "openrouter/deepseek/deepseek-v4.1-flash-1017", "endpointPolicy": "team-openrouter",
+      "capabilities": { "tools": true, "context": 128000, "output": 8000 } },
+    { "model": "vllm/openai/gpt-oss-20b", "endpointPolicy": "lab-vllm",
+      "capabilities": { "tools": true, "context": 131072, "output": 8000 },
+      "variantOptions": { "medium": { "reasoningEffort": "medium" } }, "npm": "@ai-sdk/openai-compatible",
+      "deployment": { "checkpointRevision": "openai/gpt-oss-20b@<revision>", "quantization": "mxfp4", "runtime": "vllm-0.11" } }
+  ]
+}
+```
+
+- `endpointPolicies` are copies of the run's policies, field for field. A copy that differs has another digest, and
+  every claim bound to the original is refused.
+- Each `models` entry is one (model, endpoint policy) pair from the inventory, with these fields:
+  - `capabilities`: `tools`, and optionally `context`, `output` and `modalities`;
+  - `variantOptions`: required for each controlled level on a local or direct route;
+  - `npm`: for a self-hosted provider;
+  - `gatewayBaseUrl`: a gateway route only, for a capture harness or an authorized proxy;
+  - `deployment`: optional when the inventory entry states it, and must be the same when both state it.
+- The file is validated at startup: the schema, unique policy IDs and pairs, and every model naming a policy the file
+  holds. A loop without it still works exact claims, but releases every bound OpenCode claim.
 
 ## Self-hosted inventory setup
 

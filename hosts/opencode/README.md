@@ -186,13 +186,24 @@ repository; OpenRouter and self-hosted details are in `docs/opencode-profile-ada
   through an exact `effortAction: omit` rule, with `"features": { "effortOmission": true }`. For a
   self-hosted server register the real deployment (provider key, checkpoint, quantization,
   runtime, pinned local base URL), not the weight repository. A route needs `runner.opencode.pure`.
-- **Known limitation: the work loop does not apply the route yet.** The loop negotiates the
-  binding and runs the bound model, but it builds the OpenCode config and command without the
-  endpoint-policy route: it does not call `openCodeRouteForClaim` or `verifyOpenCodeRoute`, so
-  `provider.only`, `require_parameters`, the pinned base URL and the bound variant options are
-  not enforced on its requests. Do not rely on the loop for OpenRouter or self-hosted route
-  constraints until it does; the route functions and their checks are described in
-  `docs/opencode-profile-adapter.md`.
+- **Route material: the loop enforces the bound route.** Also pass `--opencode-routes FILE`
+  (or `ORCH_OPENCODE_ROUTES=FILE`). It holds this worker's own copy of each endpoint policy body
+  and each model's capabilities (plus `variantOptions`, `npm` and the deployment for a
+  self-hosted route). The format is in `docs/opencode-profile-adapter.md`, "Route material".
+  For each bound claim the loop does four things before `opencode run` starts:
+  - builds the route from that file and the inventory, refusing a policy whose digest is not
+    the bound one;
+  - requires `runner.opencode.pure` and a plain `opencode` command with `{model}` and
+    `{variant}`;
+  - writes the route (`provider.only`, `require_parameters`, the fallback setting, the pinned
+    base URL, the bound variant or no effort at all) into the launch config;
+  - checks that `opencode debug config --pure` in the worktree, with the agent's exact
+    environment, equals it. A repository `opencode.json`, `.opencode/`, the global config or
+    `OPENCODE_CONFIG` that adds or changes a key fails this check.
+
+  A claim that fails any step is released, with `opencode was not started: …`, before
+  `opencode run` starts. Without the file, every bound claim is released that way; exact claims
+  run as before.
 - With a profile, each cycle reads `POST /v1/claims/preview` and stops on that worker-specific
   verdict, not on `workByKind.opencode`. A `202` is repeated with the same claim key for up to
   `--bind-wait-ms`.

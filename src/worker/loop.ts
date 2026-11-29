@@ -20,6 +20,7 @@ import { type ExecutionProfile, parseExecutionProfile } from '../runner/equivale
 import { strongestVerdict, type WorkVerdict } from '../loop/verdict.js';
 import { fixedSlots, quoteRules, substitute, templateEffortConflict } from '../runner/command.js';
 import { shimCommand, shimEnv } from '../runner/shim-command.js';
+import { claimNeedsOpenCodeRoute, enforceClaimedOpenCodeRoute, openCodeRouteMaterialFromText, OpenCodeRouteRefused, type ClaimedOpenCodeProfile, type OpenCodeRouteMaterial, type OpenCodeSettings } from '../runner/opencode.js';
 import { treeFingerprint } from '../workspace/fingerprint.js';
 import { FALLBACK_FILE, gitOut, ORCH_DIR, prepareClone } from './clone.js';
 import { type ApiCall, apiClient, type ApiResult, realSleep } from './http.js';
@@ -72,6 +73,13 @@ export interface WorkerSettings {
    * exact client and never previews or negotiates. See docs/remote-profile-negotiation.md.
    */
   executionProfile?: ExecutionProfile;
+  /**
+   * The OpenCode route material of this worker environment (`ORCH_WORKER_OPENCODE_ROUTES`, JSON, or
+   * `ORCH_WORKER_OPENCODE_ROUTES_FILE`): the endpoint policy bodies and per-model adapter inputs of the routes its
+   * execution profile lists (PPE repair 7.1). A claim bound to an OpenCode route runs only with it; see
+   * docs/opencode-profile-adapter.md "Route material".
+   */
+  openCodeRoutes?: OpenCodeRouteMaterial;
 }
 
 /**
@@ -101,6 +109,29 @@ export function executionProfileOf(env: NodeJS.ProcessEnv, runnerKinds: readonly
   if (!parsed.ok) throw new Error(`${key} is not a valid execution profile: ${parsed.issues.map((i) => `${i.path || '(root)'}: ${i.message}`).join('; ')}`);
   if (runnerKinds && !runnerKinds.includes(parsed.value.runner)) throw new Error(`${key} names runner ${parsed.value.runner}, outside ORCH_WORKER_RUNNER ${runnerKinds.join(',')}`);
   return parsed.value;
+}
+
+/**
+ * The OpenCode route material from the loop's environment: undefined when neither variable is set; throws naming the
+ * variable when both are set, the file cannot be read, or the material is invalid.
+ */
+export function openCodeRoutesOf(env: NodeJS.ProcessEnv, read: (file: string) => string = (f) => readFileSync(f, 'utf8')): OpenCodeRouteMaterial | undefined {
+  const inline = env['ORCH_WORKER_OPENCODE_ROUTES']?.trim() || undefined;
+  const file = env['ORCH_WORKER_OPENCODE_ROUTES_FILE']?.trim() || undefined;
+  if (inline === undefined && file === undefined) return undefined;
+  if (inline !== undefined && file !== undefined) throw new Error('set ORCH_WORKER_OPENCODE_ROUTES or ORCH_WORKER_OPENCODE_ROUTES_FILE, not both');
+  const key = inline !== undefined ? 'ORCH_WORKER_OPENCODE_ROUTES' : 'ORCH_WORKER_OPENCODE_ROUTES_FILE';
+  let text: string;
+  try {
+    text = inline ?? read(file!);
+  } catch (e) {
+    throw new Error(`${key}: cannot read ${file}: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  try {
+    return openCodeRouteMaterialFromText(text);
+  } catch (e) {
+    throw new Error(`${key}: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
 
 /** `ORCH_WORKER_RUNNER` parsed: undefined when unset or blank; throws naming the variable on a value outside the kinds. */
@@ -146,6 +177,7 @@ export function workerSettings(env: NodeJS.ProcessEnv, host: () => string = host
   const conflict = executionProfile?.features.effortOmission ? templateEffortConflict(command) : undefined;
   if (conflict) throw new Error(`ORCH_WORKER_EXECUTION_PROFILE declares features.effortOmission, but ORCH_WORKER_COMMAND cannot omit the effort: ${conflict.replace('the OpenCode command template', 'the template')}`);
   const workerToken = env['ORCH_WORKER_TOKEN']?.trim() || undefined;
+  const openCodeRoutes = openCodeRoutesOf(env);
   return {
     api: api.replace(/\/+$/, ''),
     workerId,
@@ -162,6 +194,7 @@ export function workerSettings(env: NodeJS.ProcessEnv, host: () => string = host
     ...(agentStopMs !== undefined ? { agentStopMs } : {}),
     ...(runnerKinds ? { runnerKinds } : {}),
     ...(executionProfile ? { executionProfile } : {}),
+    ...(openCodeRoutes ? { openCodeRoutes } : {}),
     ...loopEnvPolicy(env),
   };
 }
@@ -215,6 +248,16 @@ export interface RemoteClaim {
   runner?: string;
   /** A negotiated claim's public binding record: its bound target and any translation warning. */
   binding?: NegotiatedBinding;
+  /** The claim's `opencode` block: the effective runner.opencode settings, the permission rules, and a bound route's `profile`. */
+  opencode?: RemoteOpenCodeBlock;
+}
+
+/** The parts of a claim's `opencode` block the loop reads (src/loop/orchestrator.ts runnerBlocks). */
+export interface RemoteOpenCodeBlock {
+  settings?: OpenCodeSettings & { command?: string };
+  allowedTools?: string[];
+  maxWaitMs?: number;
+  profile?: ClaimedOpenCodeProfile;
 }
 
 /** The parts of a negotiated claim's public `binding` the loop reads. See docs/negotiated-claim-artifacts.md. */
@@ -243,6 +286,7 @@ function claimOf(body: Record<string, unknown>): RemoteClaim {
     lease: body['lease'] && typeof body['lease'] === 'object' ? (body['lease'] as RemoteClaim['lease']) : undefined,
     ...(str('runner') ? { runner: str('runner') } : {}),
     ...(body['binding'] && typeof body['binding'] === 'object' ? { binding: body['binding'] as NegotiatedBinding } : {}),
+    ...(body['opencode'] && typeof body['opencode'] === 'object' ? { opencode: body['opencode'] as RemoteOpenCodeBlock } : {}),
   };
 }
 
@@ -540,6 +584,9 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
   if (s.agent === 'command' && !s.runnerKinds && !s.executionProfile) {
     err(`worker ${s.workerId} warning: ORCH_WORKER_RUNNER is unset, so this loop claims launches of every runner kind, not only the kind its agent command runs\n`);
   }
+  if (s.agent === 'command' && s.executionProfile?.runner === 'opencode' && !s.openCodeRoutes) {
+    err(`worker ${s.workerId} warning: ORCH_WORKER_OPENCODE_ROUTES is unset, so every claim bound to an OpenCode route is released before the agent starts\n`);
+  }
   void term.wait.then(() => log('terminating', current));
   // Profile negotiation (task 4.2): only with a configured execution profile. The claim key is this process's secret: it
   // goes only into negotiated claim bodies, never into a log line, an event or the agent's environment.
@@ -618,7 +665,8 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
     }
     if (c.status === 200) {
       const claim = claimOf(c.body);
-      const tools: LaunchTools = { log, err, sleep, schedule: deps.schedule, scriptedIdleMs: deps.scriptedIdleMs, term, reportGraceMs: deps.reportGraceMs ?? DEFAULT_REPORT_GRACE_MS };
+      let routeRefused = false;
+      const tools: LaunchTools = { log, err, sleep, schedule: deps.schedule, scriptedIdleMs: deps.scriptedIdleMs, term, reportGraceMs: deps.reportGraceMs ?? DEFAULT_REPORT_GRACE_MS, onRouteRefused: () => (routeRefused = true) };
       if (term.requested()) {
         log('claimed', claim);
         return releaseUnstarted(call, s, claim, tools);
@@ -640,11 +688,12 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
           log('profile-warning', claim, line);
         }
       }
-      backoff.reset();
       refusedOnce = false;
       current = claim;
       const exit = await workLaunch(s, call, claim, tools);
       current = undefined;
+      // A launch that ran resets the backoff; one released for its route keeps growing it (below).
+      if (!routeRefused) backoff.reset();
       if (exit !== undefined) return exit;
       if (term.requested()) return 0;
       idleSince = now();
@@ -652,6 +701,9 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
         log('max-launches');
         return 0;
       }
+      // A launch released for a route this worker cannot enforce waits a backoff step before the next claim, as a profile
+      // mismatch does, so a worker without the right material does not claim and release the same task in a tight loop.
+      if (routeRefused && !(await term.race(sleep(backoff.delay()))).ok) return 0;
       continue;
     }
     if (term.requested()) return 0;
@@ -703,6 +755,8 @@ interface LaunchTools {
   scriptedIdleMs?: number;
   term: Termination;
   reportGraceMs: number;
+  /** Called when the launch was released for a route this worker cannot enforce (route-refused). */
+  onRouteRefused?: () => void;
 }
 
 /**
@@ -766,6 +820,21 @@ async function workClaimed(s: WorkerSettings, call: ApiCall, claim: RemoteClaim,
       await stopHeartbeat();
       return releaseUnstarted(call, s, claim, t);
     }
+    // PPE repair 7.1: a command agent's claim bound to an OpenCode route runs only on the verified route, else it is
+    // released here, before anything of the agent runs.
+    let run: AgentRun | undefined;
+    if (s.agent === 'command') {
+      try {
+        run = await agentRunOf(s, claim, clone);
+      } catch (e) {
+        if (!(e instanceof OpenCodeRouteRefused)) throw e;
+        log('route-refused', claim, e.detail);
+        t.onRouteRefused?.();
+        await stopHeartbeat();
+        await release(call, s, claim, e.message, t);
+        return ending();
+      }
+    }
     log('agent-start', claim);
     if (s.agent === 'scripted') {
       const res = await runScriptedAgent({
@@ -780,7 +849,7 @@ async function workClaimed(s: WorkerSettings, call: ApiCall, claim: RemoteClaim,
       if (res && !accepted) t.err(`worker ${s.workerId} submit ${claim.taskId}: ${res.status} ${JSON.stringify(res.body).slice(0, 300)}\n`);
     } else {
       const kept = new TailKeeper();
-      const agent = runCommand(composeAgentCommand(s.command!, claim, clone), clone, agentEnv(s, claim, clone), t.err, (d) => kept.push(d));
+      const agent = runCommand(run!.command, clone, run!.env, t.err, (d) => kept.push(d));
       // The agent runs until it exits, the termination is requested, or the daemon ended the launch (a heartbeat answered
       // 401, see revokedWatch). The daemon owns silence: the loop has no clock of its own.
       let agentDone = false;
@@ -943,6 +1012,45 @@ export function agentEnv(s: Pick<WorkerSettings, 'api' | 'retryWindowMs'>, claim
   });
 }
 
+/** The command and the exact environment a command agent runs with. */
+interface AgentRun {
+  command: string;
+  env: Record<string, string | undefined>;
+}
+
+/**
+ * What a command agent runs for a claim. A claim with no OpenCode binding and no `opencode.profile` runs the template as
+ * every runner composes it, with `agentEnv` (the legacy contract). A claim bound to an OpenCode route runs only through
+ * `enforceClaimedOpenCodeRoute`: the route built from this worker's own route material (`ORCH_WORKER_OPENCODE_ROUTES`)
+ * and execution-profile inventory, a template that is one plain opencode invocation carrying the bound model and variant
+ * under `--pure`, a launch config (OPENCODE_CONFIG_CONTENT) with the route, and OpenCode's resolved configuration, read
+ * by the template's own program in the clone with the exact child environment, equal to the route. The OpenCode MCP
+ * child inherits that environment, so it also carries the shim's remote settings. Throws `OpenCodeRouteRefused`.
+ */
+export async function agentRunOf(s: Pick<WorkerSettings, 'api' | 'retryWindowMs' | 'command' | 'executionProfile' | 'openCodeRoutes'>, claim: RemoteClaim, clone: string, resolveConfig?: (cwd: string, env: Record<string, string | undefined>) => Promise<Record<string, unknown>>): Promise<AgentRun> {
+  const facts = { bound: claim.binding !== undefined, runner: claim.binding?.target?.runner ?? claim.runner, ...(claim.opencode?.profile ? { profile: claim.opencode.profile } : {}) };
+  if (!claimNeedsOpenCodeRoute(facts)) return { command: composeAgentCommand(s.command!, claim, clone), env: agentEnv(s, claim, clone) };
+  const oc = claim.opencode;
+  if (!oc?.settings) throw new OpenCodeRouteRefused('the claim carries no opencode settings block (an older daemon)');
+  const base = { ...agentEnv(s, claim, clone), ORCH_ACCESS: 'remote', ORCH_BRANCH: claim.branch };
+  const done = await enforceClaimedOpenCodeRoute({
+    claim: facts,
+    worker: { ...(s.openCodeRoutes ? { material: s.openCodeRoutes } : {}), ...(s.executionProfile ? { inventory: s.executionProfile.inventory } : {}) },
+    launch: { worktree: clone, launchId: claim.launchId, taskId: claim.taskId, model: claim.model, effort: (claim.effort ?? undefined) as Launch['effort'], ...(typeof claim.brief?.['checkCommand'] === 'string' ? { checkCommand: claim.brief['checkCommand'] } : {}) },
+    settings: oc.settings,
+    allowedTools: oc.allowedTools ?? [],
+    maxWaitMs: oc.maxWaitMs ?? DEFAULT_RETRY_WINDOW_MS,
+    template: s.command!,
+    childEnv: (extra) => {
+      const env: Record<string, string | undefined> = { ...base, ...extra };
+      for (const k of Object.keys(env)) if (env[k] === undefined || env[k] === '') delete env[k];
+      return env;
+    },
+    ...(resolveConfig ? { resolveConfig } : {}),
+  });
+  return { command: done.command, env: done.env };
+}
+
 /**
  * `.orchestrator/brief.md` (the claim's `briefMarkdown`), `brief.json` (the claim's `brief`, its `worktree` the clone)
  * and `mcp.json` (the MCP shim with the launch token, mode 0600), as the Claude Code runner writes them for a local launch.
@@ -1084,7 +1192,15 @@ finished. Environment:
                              /v1/claims/preview), negotiates a pull binding when the run allows
                              it, prints the translation warning before the agent starts, and
                              stops on its own preview verdict; without one it claims exactly
-  ORCH_RUNNER_ENV           names (or NAME_* patterns) the agent gets from this environment, added
+  ORCH_WORKER_OPENCODE_ROUTES
+                             the JSON OpenCode route material (protocol 1, endpointPolicies,
+                             models) of the routes the profile lists; or
+  ORCH_WORKER_OPENCODE_ROUTES_FILE
+                             a file holding it. A claim bound to an OpenCode route runs only when
+                             the route built from it verifies (opencode debug config --pure in the
+                             clone) and ORCH_WORKER_COMMAND is one plain opencode command carrying
+                             it; otherwise it is released before the agent starts (route-refused)
+  ORCH_RUNNER_ENV          names (or NAME_* patterns) the agent gets from this environment, added
                              to the built-in runner allowlist; nothing else is inherited
   ORCH_GIT_ENV               names added to the built-in allowlist of git subprocesses
   ORCH_GIT_SSH_KEY_FILE      a mounted private key: git and the agent get GIT_SSH_COMMAND naming it

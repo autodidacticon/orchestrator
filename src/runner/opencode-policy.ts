@@ -26,10 +26,11 @@
  * Everything but `readResolvedOpenCodeConfig` is pure.
  */
 import { spawn } from 'node:child_process';
-import { canonicalJson, contentDigest, isMutableModelId, isRouteModelId, servingProviderOf, type DeploymentIdentity, type EndpointPolicy } from './equivalence.js';
+import { z } from 'zod';
+import { canonicalJson, contentDigest, deploymentSchema, endpointPolicySchema, isMutableModelId, isRouteModelId, servingProviderOf, type DeploymentIdentity, type EndpointPolicy } from './equivalence.js';
 import { endpointPolicyDigestOf, routeDirective, type RouteDirective } from './endpoint-policy.js';
 import { hasModelSlot, templateEffortConflict } from './command.js';
-import type { Effort } from './selection.js';
+import { effortSchema, type Effort } from './selection.js';
 
 /**
  * The adapter revision the generated config and the captures were established against. It is part of the adapter
@@ -230,6 +231,180 @@ export function openCodeRouteForClaim(
     ...(profile.adapterDigest !== undefined ? { adapterDigest: profile.adapterDigest } : {}),
   });
 }
+
+// ---------------------------------------------------------------------------------------------------------------
+// Worker-held route material (PPE repair 7.1). The execution profile names a route by policy ID and digest only; the
+// adapter needs the policy body and the per-model inputs the digests cover. The operator writes them for the worker
+// environment, next to the execution profile. docs/opencode-profile-adapter.md "Route material" is the guide.
+
+/** The protocol of an OpenCode route material file. */
+export const OPENCODE_ROUTE_MATERIAL_PROTOCOL = 1;
+
+const capabilitiesSchema = z
+  .object({
+    tools: z.boolean(),
+    context: z.number().int().positive().optional(),
+    output: z.number().int().positive().optional(),
+    modalities: z.object({ input: z.array(z.string().min(1)), output: z.array(z.string().min(1)) }).strict().optional(),
+  })
+  .strict();
+
+const routeModelSchema = z
+  .object({
+    /** The full OpenCode selector, as in the execution profile's inventory entry. */
+    model: z.string().min(1),
+    /** The endpoint policy ID this entry is for (one model can be served through several policies). */
+    endpointPolicy: z.string().min(1),
+    capabilities: capabilitiesSchema,
+    /** The request options of each declared level (OpenCode variant options); required on a local or direct route. */
+    variantOptions: z.record(effortSchema, z.record(z.unknown())).optional(),
+    /** The AI SDK package of a self-hosted provider. */
+    npm: z.string().min(1).optional(),
+    /** A pinned gateway base URL (a capture harness or an authorized proxy); a gateway route only. */
+    gatewayBaseUrl: z.string().url().optional(),
+    /** The deployment identity of a self-hosted model; must equal the inventory entry's when both state it. */
+    deployment: deploymentSchema.optional(),
+  })
+  .strict();
+
+const routeMaterialSchema = z
+  .object({
+    protocol: z.literal(OPENCODE_ROUTE_MATERIAL_PROTOCOL),
+    /** The worker's own copies of the endpoint policies it routes through; each digest must equal the bound one. */
+    endpointPolicies: z.array(endpointPolicySchema).min(1),
+    models: z.array(routeModelSchema).min(1),
+  })
+  .strict();
+
+export type OpenCodeRouteMaterial = z.infer<typeof routeMaterialSchema>;
+export type OpenCodeRouteModel = OpenCodeRouteMaterial['models'][number];
+
+/** Parse route material (already JSON-decoded): the schema, unique policy IDs and (model, policy) pairs, and known policy references. Throws naming the problem. */
+export function parseOpenCodeRouteMaterial(raw: unknown): OpenCodeRouteMaterial {
+  const r = routeMaterialSchema.safeParse(raw);
+  if (!r.success) throw new Error(`OpenCode route material is invalid: ${r.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; ')}`);
+  const m = r.data;
+  const ids = new Set<string>();
+  for (const p of m.endpointPolicies) {
+    if (ids.has(p.id)) throw new Error(`OpenCode route material is invalid: endpoint policy ${p.id} is listed twice`);
+    ids.add(p.id);
+  }
+  const keys = new Set<string>();
+  for (const e of m.models) {
+    if (!ids.has(e.endpointPolicy)) throw new Error(`OpenCode route material is invalid: model ${e.model} names endpoint policy ${e.endpointPolicy}, which the material does not hold`);
+    const k = `${e.model}|${e.endpointPolicy}`;
+    if (keys.has(k)) throw new Error(`OpenCode route material is invalid: model ${e.model} via ${e.endpointPolicy} is listed twice`);
+    keys.add(k);
+  }
+  return m;
+}
+
+/** Route material from JSON text; throws naming the problem. */
+export function openCodeRouteMaterialFromText(text: string): OpenCodeRouteMaterial {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (e) {
+    throw new Error(`OpenCode route material is not JSON: ${(e as Error).message}`);
+  }
+  return parseOpenCodeRouteMaterial(raw);
+}
+
+/** The inventory fields of the worker's execution profile this check reads. */
+export interface RouteInventoryEntry {
+  runner?: string;
+  model: string;
+  endpointPolicy?: string;
+  endpointPolicyDigest?: string;
+  adapterDigest?: string;
+  deployment?: DeploymentIdentity;
+}
+
+/** What a claim says about its OpenCode route: whether it is a negotiated binding, its runner, and its `opencode.profile`. */
+export interface OpenCodeClaimFacts {
+  /** The claim carries a public binding record (a negotiated claim). */
+  bound: boolean;
+  /** The runner the claim names (the binding's target runner first). */
+  runner?: string;
+  /** The claim's `opencode.profile`, if any. */
+  profile?: ClaimedOpenCodeProfile;
+}
+
+/** Whether a claim must run on an enforced route: it carries an `opencode.profile`, or it is a binding whose runner is OpenCode. */
+export function claimNeedsOpenCodeRoute(c: OpenCodeClaimFacts): boolean {
+  return c.profile !== undefined || (c.bound && c.runner === 'opencode');
+}
+
+export type ClaimRouteResult = { ok: true; route?: OpenCodeRoute } | { ok: false; detail: string };
+
+/**
+ * The route a claimed OpenCode launch must run on, from the worker's own material and inventory (never from the
+ * daemon's digests alone). No route (legacy exact execution) only for a claim with no binding and no profile. Refused:
+ * a bound OpenCode claim without a profile, a worker without route material or without an execution-profile inventory,
+ * a bound model and policy the inventory or the material does not list, an inventory digest other than the bound one, a
+ * deployment the inventory and the material state differently, an inventory adapter digest other than the bound one,
+ * and anything `openCodeRoute` refuses (a policy body whose digest is not the bound one, a generated adapter digest that
+ * is not the pinned one, missing controls).
+ */
+export function claimedOpenCodeRoute(c: OpenCodeClaimFacts, worker: { material?: OpenCodeRouteMaterial; inventory?: readonly RouteInventoryEntry[] }): ClaimRouteResult {
+  if (!claimNeedsOpenCodeRoute(c)) return { ok: true };
+  const p = c.profile;
+  if (!p) return { ok: false, detail: 'the negotiated OpenCode claim carries no opencode.profile, so its route cannot be built' };
+  if (!worker.material) return { ok: false, detail: 'this worker holds no OpenCode route material (the endpoint policy bodies and model inputs of its routes)' };
+  if (!worker.inventory) return { ok: false, detail: 'this worker has no execution-profile inventory to match the bound route against' };
+  if (p.endpointPolicy === undefined || p.endpointPolicyDigest === undefined) return { ok: false, detail: `the claim for ${p.model} binds no endpoint policy` };
+  const inv = worker.inventory.find((e) => (e.runner === undefined || e.runner === 'opencode') && e.model === p.model && e.endpointPolicy === p.endpointPolicy);
+  if (!inv) return { ok: false, detail: `this worker's execution profile lists no ${p.model} via ${p.endpointPolicy}` };
+  if (inv.endpointPolicyDigest !== p.endpointPolicyDigest) return { ok: false, detail: `the bound endpoint policy digest ${p.endpointPolicyDigest} is not the inventory's ${String(inv.endpointPolicyDigest)}` };
+  const mm = worker.material.models.find((e) => e.model === p.model && e.endpointPolicy === p.endpointPolicy);
+  if (!mm) return { ok: false, detail: `this worker's route material has no entry for ${p.model} via ${p.endpointPolicy}` };
+  if (inv.deployment && mm.deployment && canonicalJson(inv.deployment) !== canonicalJson(mm.deployment)) return { ok: false, detail: `the route material's deployment of ${p.model} is not the inventory's` };
+  if (inv.adapterDigest !== undefined && p.adapterDigest !== undefined && inv.adapterDigest !== p.adapterDigest)
+    return { ok: false, detail: `the bound adapter digest ${p.adapterDigest} is not the inventory's ${inv.adapterDigest}` };
+  const deployment = mm.deployment ?? inv.deployment;
+  const adapterDigest = p.adapterDigest ?? inv.adapterDigest;
+  const r = openCodeRouteForClaim(
+    { ...p, ...(adapterDigest !== undefined ? { adapterDigest } : {}) },
+    {
+      endpointPolicies: worker.material.endpointPolicies,
+      capabilities: mm.capabilities,
+      ...(mm.variantOptions ? { variantOptions: mm.variantOptions } : {}),
+      ...(mm.npm ? { npm: mm.npm } : {}),
+      ...(mm.gatewayBaseUrl ? { gatewayBaseUrl: mm.gatewayBaseUrl } : {}),
+      ...(deployment ? { deployment } : {}),
+    },
+  );
+  return r.ok ? { ok: true, route: r.route } : r;
+}
+
+/**
+ * Why a command template cannot be verified as the process that will run, or undefined. The resolved-configuration
+ * check runs the template's own program (`<program> debug config --pure`), so the template must be one plain `opencode`
+ * invocation: its first word is `opencode` or a path ending in `/opencode`, with no variable assignment before it and
+ * no command list, pipe, line break, expansion or substitution (`;`, `&`, `|`, a newline, a backtick, `$`) that could run
+ * anything else, change its environment or add arguments. `<` (the brief on stdin) and `>` redirections are allowed.
+ * It must not pass a flag that moves the run off what the check verified (`OPENCODE_RUN_UNVERIFIED_FLAGS`: another
+ * server, directory, agent, session or command) nor a second model (`-m`/`--model` other than `-m {model}`). Answers
+ * the program on success.
+ */
+export function openCodeTemplateProgram(template: string): { ok: true; program: string } | { ok: false; detail: string } {
+  const t = template.trim();
+  if (/[;&|`$\r\n]/.test(t)) return { ok: false, detail: 'the OpenCode command template runs more than one plain opencode command (a ;, &, |, line break, backtick or $ would run or pass something the route check never saw)' };
+  const words = t.split(/\s+/);
+  const program = words[0] ?? '';
+  if (program !== 'opencode' && !/^\/[^\s'"]*\/opencode$/.test(program))
+    return { ok: false, detail: `the OpenCode command template runs ${program || 'nothing'}, not opencode; the route check cannot verify another program` };
+  for (let i = 1; i < words.length; i++) {
+    const flag = (words[i] ?? '').replace(/^['"]|['"]$/g, '').split('=')[0]!;
+    if (OPENCODE_RUN_UNVERIFIED_FLAGS.includes(flag)) return { ok: false, detail: `the OpenCode command template passes ${flag}, which runs somewhere the route check did not verify` };
+    if ((flag === '-m' || flag === '--model') && (words[i] ?? '').includes('=')) return { ok: false, detail: 'the OpenCode command template sets the model itself' };
+    if ((flag === '-m' || flag === '--model') && words[i + 1] !== '{model}') return { ok: false, detail: 'the OpenCode command template names a model other than the {model} slot' };
+  }
+  return { ok: true, program };
+}
+
+/** `opencode run` flags (1.18.30) that would run the task somewhere other than what `debug config` verified in the worktree. */
+export const OPENCODE_RUN_UNVERIFIED_FLAGS: readonly string[] = ['--attach', '--dir', '--agent', '--session', '-s', '--continue', '-c', '--fork', '--command', '--port', '-p', '--password', '-u', '--username', '--share'];
 
 /**
  * Why a launch's command cannot carry the route, or undefined: the model must come from the `{model}` slot and equal

@@ -236,18 +236,31 @@ describe.skipIf(archived)('task 6.3: the change deltas (no CLI)', () => {
     expect([...listed].sort()).toEqual([...scenarios].sort());
   });
 
-  it('every checked task in tasks.md has an evidence file and every evidence file belongs to a checked task', () => {
+  it('every checked task in tasks.md has an evidence file and every evidence file belongs to a known task', () => {
     const tasks = read(path.join(CHANGE_DIR, 'tasks.md'));
     const lines = [...tasks.matchAll(/^- \[( |x)\] (\d+\.\d+) /gm)].map((m) => ({ checked: m[1] === 'x', id: m[2] ?? '' }));
-    expect(lines.length).toBe(27);
-    const evidence = new Set(
-      readdirSync(path.join(CHANGE_DIR, 'evidence'))
-        .map((f) => /^task-(\d+\.\d+)\.md$/.exec(f)?.[1])
-        .filter((id): id is string => Boolean(id)),
-    );
-    expect(lines.filter((l) => !l.checked).map((l) => l.id)).toEqual([]);
-    expect(lines.filter((l) => !evidence.has(l.id)).map((l) => l.id)).toEqual([]);
-    expect([...evidence].filter((id) => !lines.some((l) => l.id === id))).toEqual([]);
+    const ids = lines.map((l) => l.id);
+    expect(new Set(ids).size, 'task IDs are unique').toBe(ids.length);
+    // Sections 1 to 6 are the 27 original tasks, all complete. Section 7 holds the review v1 repairs. The coordinator
+    // checks each repair when it is accepted, so a repair may still be pending here; task 7.4 and the milestone review
+    // require all 31 to be checked at acceptance.
+    const original = lines.filter((l) => Number(l.id.split('.')[0]) <= 6);
+    const repairs = lines.filter((l) => l.id.startsWith('7.'));
+    expect(original).toHaveLength(27);
+    expect(repairs.map((l) => l.id)).toEqual(['7.1', '7.2', '7.3', '7.4']);
+    expect(lines).toHaveLength(31);
+    const evidence = readdirSync(path.join(CHANGE_DIR, 'evidence'))
+      .map((f) => /^task-(\d+\.\d+)\.md$/.exec(f)?.[1])
+      .filter((id): id is string => Boolean(id));
+    expect(original.filter((l) => !l.checked).map((l) => l.id)).toEqual([]);
+    expect(original.filter((l) => !evidence.includes(l.id)).map((l) => l.id)).toEqual([]);
+    expect(lines.filter((l) => l.checked && !evidence.includes(l.id)).map((l) => l.id)).toEqual([]);
+    expect(evidence.filter((id) => !ids.includes(id))).toEqual([]);
+    // The execution scopes name only tasks of this checklist, each once.
+    const scoped = (JSON.parse(read(path.join(CHANGE_DIR, 'execution-scopes.json'))) as { tasks: Array<{ task: string }> }).tasks.map((t) => t.task);
+    expect(new Set(scoped).size).toBe(scoped.length);
+    expect(scoped.filter((id) => !ids.includes(id))).toEqual([]);
+    expect(repairs.filter((l) => !scoped.includes(l.id)).map((l) => l.id)).toEqual([]);
   });
 });
 

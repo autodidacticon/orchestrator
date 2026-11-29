@@ -10,13 +10,18 @@
 //
 //   orchestrator-work [--runner codex|opencode] [--workers N] [--run-tag T] [--capacity C] [--url URL]
 //                     [--repo DIR] [--idle-exit-ms MS] [--poll-ms MS] [--max-failures N] [--max-silence-ms MS]
-//                     [--gap-after-ms MS] [--execution-profile FILE] [--bind-wait-ms MS]
+//                     [--gap-after-ms MS] [--execution-profile FILE] [--bind-wait-ms MS] [--opencode-routes FILE]
 //
 // With an execution profile (--execution-profile FILE or ORCH_EXECUTION_PROFILE, a JSON file the operator writes for
 // this worker environment; never derived from a chat model), each cycle reads POST /v1/claims/preview, stops on the
 // worker-specific verdict, and sends a negotiated claim with a claim key kept per worker for the process lifetime. A
 // pending binding (202) is repeated with bounded backoff, and a translated binding's warning is printed once before
 // the agent starts. See openspec/changes/provider-profile-equivalence and docs/local-profile-negotiation.md.
+//
+// An OpenCode claim with a binding or an opencode.profile runs only on the route built from this worker's own route
+// material (--opencode-routes FILE or ORCH_OPENCODE_ROUTES: endpoint policy bodies and model inputs) and execution-profile
+// inventory, after `opencode debug config --pure` in the worktree, with the exact child environment, equals the route.
+// Otherwise the launch is released before opencode starts. See docs/opencode-profile-adapter.md "Route material".
 //
 // Dependency-light: node built-ins plus the orchestrator package this file ships in, found the
 // way bin/orchestrator.mjs finds it (a checkout, the host-local install, else npx at the pinned
@@ -108,11 +113,13 @@ export function parseWorkArgs(argv) {
       'gap-after-ms': { type: 'string', default: String(DEFAULT_GAP_AFTER_MS) },
       'execution-profile': { type: 'string' },
       'bind-wait-ms': { type: 'string', default: String(DEFAULT_BIND_WAIT_MS) },
+      'opencode-routes': { type: 'string' },
       help: { type: 'boolean', short: 'h' },
     },
     strict: true,
   });
   if (!RUNNER_KINDS.includes(values.runner)) throw new Error(`--runner must be one of ${RUNNER_KINDS.join(', ')}; got ${values.runner}`);
+  if (values['opencode-routes'] && values.runner !== 'opencode') throw new Error('--opencode-routes applies only to --runner opencode');
   const requested = Math.max(1, Math.min(16, Number.parseInt(values.workers, 10) || 1));
   const capacity = values.capacity === undefined ? undefined : Number.parseInt(values.capacity, 10);
   // A loop beyond the daemon's capacity would only poll for a slot that is never filled.
@@ -135,6 +142,8 @@ export function parseWorkArgs(argv) {
     // The operator's execution profile for this worker environment, by path; undefined keeps the legacy exact loop.
     executionProfileFile: values['execution-profile'] || process.env.ORCH_EXECUTION_PROFILE || undefined,
     bindWaitMs: Math.max(1000, Number(values['bind-wait-ms']) || DEFAULT_BIND_WAIT_MS),
+    // The OpenCode route material of this worker environment, by path (PPE repair 7.1); a bound OpenCode claim needs it.
+    openCodeRoutesFile: values.runner === 'opencode' ? values['opencode-routes'] || process.env.ORCH_OPENCODE_ROUTES || undefined : undefined,
   };
 }
 
@@ -461,19 +470,47 @@ export function codexThreadId(text) {
  * turn began; `parseUsage` and `classifyFailure` read the combined output; codex's `session(text, block)`
  * is the line naming the session's thread id, once it is in the output. Built from the kind's module.
  */
-export function makeAdapter(kind, mod) {
+export function makeAdapter(kind, mod, worker = {}) {
   if (kind === 'opencode') {
-    const { composeOpenCodeCommand, openCodeConfig, prepareOpenCodeLaunch, parseOpenCodeUsage, classifyOpenCodeFailure } = mod;
+    const { composeOpenCodeCommand, enforceClaimedOpenCodeRoute, claimNeedsOpenCodeRoute, verifyOpenCodeRoute, parseOpenCodeUsage, classifyOpenCodeFailure } = mod;
+    // PPE repair 7.1: the route each prepared launch was verified on, by launch id; compose refuses a bound launch without one.
+    const routes = new Map();
+    const facts = (oc) => ({ bound: oc.claimBound === true, ...(oc.claimRunner !== undefined ? { runner: oc.claimRunner } : {}), ...(oc.profile ? { profile: oc.profile } : {}) });
     return {
       kind,
       label: 'opencode run',
-      block: (c) => c.opencode,
+      // The block with what the route check needs of the claim: whether it is a negotiated binding, and its runner.
+      block: (c) => c.opencode && { ...c.opencode, claimBound: Boolean(c.binding), claimRunner: c.binding?.target?.runner ?? c.runner },
+      /**
+       * The launch's environment additions. A claim with a binding or an `opencode.profile` runs only on the route built
+       * from this worker's own route material and execution-profile inventory, after OpenCode's resolved configuration in
+       * the worktree, with the exact child environment, was checked against it (enforceClaimedOpenCodeRoute). A refusal
+       * throws OpenCodeRouteRefused; nothing has been started then.
+       */
       async prepare(launch, oc) {
-        const config = openCodeConfig(oc.settings, oc.allowedTools ?? [], oc.maxWaitMs, undefined, launch.checkCommand);
         // The MCP child inherits this environment, so the shim gets its identity from it; no env file.
-        return { ORCH_RETRY_WINDOW_MS: String(oc.retryWindowMs ?? 60_000), ...(await prepareOpenCodeLaunch(launch, oc.settings, config)) };
+        const retry = { ORCH_RETRY_WINDOW_MS: String(oc.retryWindowMs ?? 60_000) };
+        routes.delete(launch.launchId);
+        const done = await enforceClaimedOpenCodeRoute({
+          claim: facts(oc),
+          worker: { material: worker.material, inventory: worker.inventory },
+          launch,
+          settings: oc.settings,
+          allowedTools: oc.allowedTools ?? [],
+          maxWaitMs: oc.maxWaitMs,
+          template: oc.settings.command,
+          childEnv: (extra) => launchProcessEnv(oc, { ...retry, ...extra }),
+          verify: verifyOpenCodeRoute,
+          ...(worker.resolveConfig ? { resolveConfig: worker.resolveConfig } : {}),
+        });
+        if (done.route) routes.set(launch.launchId, done.route);
+        return { ...retry, ...done.extra };
       },
-      compose: (launch, oc, brief) => composeOpenCodeCommand(launch, { template: oc.settings.command, settings: oc.settings, brief }),
+      compose(launch, oc, brief) {
+        const route = routes.get(launch.launchId);
+        if (claimNeedsOpenCodeRoute(facts(oc)) && !route) throw new Error(`opencode launch ${launch.launchId}: a bound launch is composed only after its route was verified (prepare)`);
+        return composeOpenCodeCommand(launch, { template: oc.settings.command, settings: oc.settings, brief, ...(route ? { route } : {}) });
+      },
       // No JSONL event at all means opencode never began a session (exitBeforeTurn, startupContended).
       started: (_text, failure) => !failure || (failure.reason !== 'exitBeforeTurn' && failure.reason !== 'startupContended'),
       parseUsage: parseOpenCodeUsage,
@@ -539,14 +576,39 @@ export function makeClient(base, retryWindowMs = 60_000) {
 function agentProcessEnv(agentEnv) {
   const merged = {};
   for (const [k, v] of Object.entries(process.env)) if (!k.startsWith('ORCH_')) merged[k] = v;
-  for (const [k, v] of Object.entries(agentEnv ?? {})) merged[k] = v;
-  for (const k of Object.keys(merged)) if (merged[k] === '' || merged[k] === undefined) delete merged[k];
+  // Only the launch's own entries are overrides: an empty or undefined one removes the key, any other sets it. An
+  // inherited variable whose value is empty is kept as it is (GH-242: GIT_CONFIG_COUNT/KEY_n paired with an empty
+  // GIT_CONFIG_VALUE_n must survive; specs/agent-protocol: an omitted entry preserves the worker's own value).
+  for (const [k, v] of Object.entries(agentEnv ?? {})) {
+    if (v === '' || v === undefined) delete merged[k];
+    else merged[k] = v;
+  }
   return merged;
+}
+
+/** The exact environment a launch's agent runs with: the claim block's agent environment plus the launch's additions. The route check reads the resolved config with this, and the spawn uses it. */
+export function launchProcessEnv(blk, extraEnv) {
+  return agentProcessEnv({ ...blk.env, ...extraEnv });
+}
+
+/**
+ * The OpenCode route material of this worker environment (--opencode-routes FILE or ORCH_OPENCODE_ROUTES): the endpoint
+ * policy bodies and per-model adapter inputs, validated by the package's parseOpenCodeRouteMaterial. Throws naming the
+ * problem. See docs/opencode-profile-adapter.md "Route material".
+ */
+export function loadOpenCodeRoutes(text, mod) {
+  return mod.openCodeRouteMaterialFromText(text);
 }
 
 export async function runWork(opts, mods) {
   const kind = opts.runner ?? DEFAULT_RUNNER;
-  const adapter = makeAdapter(kind, await import(pathToFileURL(mods.runner ?? mods.codex).href));
+  const mod = await import(pathToFileURL(mods.runner ?? mods.codex).href);
+  // The operator's profile for this worker environment (opts.executionProfile wins over the file, for embedding callers).
+  const profile = opts.executionProfile ?? (opts.executionProfileFile ? loadExecutionProfile(await readFile(opts.executionProfileFile, 'utf8'), kind) : undefined);
+  // PPE repair 7.1: the OpenCode route material (opts.openCodeRoutes wins over the file); a bound OpenCode claim runs only with it.
+  const material = kind === 'opencode' ? (opts.openCodeRoutes ?? (opts.openCodeRoutesFile ? loadOpenCodeRoutes(await readFile(opts.openCodeRoutesFile, 'utf8'), mod) : undefined)) : undefined;
+  if (kind === 'opencode' && profile && !material) log('warning: an execution profile without --opencode-routes (ORCH_OPENCODE_ROUTES): every claim bound to an OpenCode route is released before opencode starts');
+  const adapter = makeAdapter(kind, mod, { material, inventory: profile?.inventory, ...(opts.resolveConfig ? { resolveConfig: opts.resolveConfig } : {}) });
   let base = opts.url ?? process.env.ORCH_URL;
   if (!base) {
     const { resolveUrl } = await import(pathToFileURL(mods.cli).href);
@@ -557,8 +619,6 @@ export async function runWork(opts, mods) {
   const active = new Map();
   let stopping = false;
   const outcomes = [];
-  // The operator's profile for this worker environment (opts.executionProfile wins over the file, for embedding callers).
-  const profile = opts.executionProfile ?? (opts.executionProfileFile ? loadExecutionProfile(await readFile(opts.executionProfileFile, 'utf8'), kind) : undefined);
   // One claim key per worker id for the life of this process: a repeat after a 202, a network failure or a lost answer
   // presents the same key, so the daemon hands the binding back to its owner. Never logged, never in a prompt.
   const claimKeys = new Map();
@@ -591,7 +651,7 @@ export async function runWork(opts, mods) {
     log(`${c.taskId}: released (${reason}; keep ${keep}) -> ${r.status} ${r.body.outcome ?? r.body.reason ?? ''}`);
   }
 
-  /** One claimed launch: compose, run, post usage, hand back what the agent did not report. 'started' | 'startFailed' | 'contended' | 'noReport' | 'hung'. */
+  /** One claimed launch: compose, run, post usage, hand back what the agent did not report. 'started' | 'startFailed' | 'refused' | 'contended' | 'noReport' | 'hung'. */
   async function work(workerId, c) {
     // A claim is executed only by the kind it names: a bound negotiated launch names its target runner, which must be this loop's.
     const named = c.binding?.target?.runner ?? c.runner;
@@ -613,11 +673,21 @@ export async function runWork(opts, mods) {
     const orchDir = path.join(c.worktree, '.orchestrator');
     // A negotiated omission binding states effort null: the agent gets no effort at all, never a default.
     const launch = { worktree: c.worktree, launchId: c.launchId, taskId: c.taskId, token: c.token, model: c.model, effort: c.effort ?? undefined, checkCommand: c.brief?.checkCommand };
-    const extraEnv = await adapter.prepare(launch, blk);
-    const brief = await readFile(c.briefPath ?? path.join(orchDir, 'brief.md'), 'utf8').catch(() => '');
+    let extraEnv;
+    let cmd;
     const promptFile = path.join(orchDir, `${kind}-work-prompt.md`);
-    await writeFile(promptFile, workerPreamble(c, workerId, kind) + brief, 'utf8');
-    const cmd = adapter.compose(launch, blk, promptFile);
+    try {
+      extraEnv = await adapter.prepare(launch, blk);
+      const brief = await readFile(c.briefPath ?? path.join(orchDir, 'brief.md'), 'utf8').catch(() => '');
+      await writeFile(promptFile, workerPreamble(c, workerId, kind) + brief, 'utf8');
+      cmd = adapter.compose(launch, blk, promptFile);
+    } catch (err) {
+      // Nothing of the agent has run (a bound route that cannot be enforced, a template that cannot carry it): fail closed.
+      const why = err?.message ?? String(err);
+      log(`${workerId}: ${c.taskId} refused before ${adapter.label} started: ${why}`);
+      await release(c, `${kind} was not started: ${why}`, false);
+      return 'refused';
+    }
     const logFile = path.join(orchDir, `${kind}-work.log`);
     const out = createWriteStream(logFile, { flags: 'a' });
     let text = '';
@@ -630,7 +700,7 @@ export async function runWork(opts, mods) {
     const exit = await new Promise((resolve) => {
       let child;
       try {
-        child = spawn('/bin/sh', ['-c', `${cmd}\n# orch-launch:${c.launchId}`], { cwd: c.worktree, env: agentProcessEnv({ ...blk.env, ...extraEnv }), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        child = spawn('/bin/sh', ['-c', `${cmd}\n# orch-launch:${c.launchId}`], { cwd: c.worktree, env: launchProcessEnv(blk, extraEnv), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (err) {
         spawnError = err;
         resolve({ code: null, signal: null });
@@ -918,7 +988,7 @@ export async function runWork(opts, mods) {
 const USAGE = `usage: orchestrator-work [--runner <codex|opencode>] [--workers N] [--run-tag T] [--capacity C]
                          [--url URL] [--repo DIR] [--idle-exit-ms MS] [--poll-ms MS] [--max-failures N]
                          [--max-silence-ms MS] [--gap-after-ms MS] [--execution-profile FILE]
-                         [--bind-wait-ms MS]
+                         [--bind-wait-ms MS] [--opencode-routes FILE]
 Claims launches of one runner kind from the orchestrator daemon and runs the agent CLI for each:
 codex exec for --runner codex (the default), opencode run for --runner opencode. The daemon is
 found by --url, ORCH_URL, or the run directory of --repo (default: the current directory).
@@ -933,7 +1003,11 @@ equal to --runner, the models this worker environment runs) for profile negotiat
 runner.profileEquivalence on. The loop then reads POST /v1/claims/preview each cycle, stops on that
 worker-specific verdict, claims translated work with a claim key kept for the process lifetime, repeats
 a pending (202) claim with backoff for at most --bind-wait-ms (default 120000), and prints one WARNING
-line per translated binding before the agent starts. Without it the loop claims exactly, as before.\n`;
+line per translated binding before the agent starts. Without it the loop claims exactly, as before.
+--opencode-routes FILE (or ORCH_OPENCODE_ROUTES; --runner opencode only) names this worker's OpenCode route
+material: the endpoint policy bodies and per-model adapter inputs of the routes its execution profile lists.
+A claim bound to an OpenCode route runs only when the route built from it matches the binding and OpenCode's
+resolved configuration (opencode debug config --pure) equals it; otherwise it is released before opencode starts.\n`;
 
 async function main() {
   let opts;

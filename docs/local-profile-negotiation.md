@@ -122,6 +122,10 @@ Without a profile the loop behaves exactly as before:
   - It is printed once per warning id in the process. An exact binding (`outcome: exact`) prints nothing.
 - **Execution.** The agent then runs from the claim's own runner block (`codex` or `opencode`), with the claim's
   `model` and `effort`. The daemon rebuilt that block, the brief and the commit policy for the bound target (task 3.3).
+  A bound OpenCode claim runs only on its route. The route is built from the worker's route material
+  (`--opencode-routes FILE`) and inventory, then checked against `opencode debug config --pure` in the worktree. A
+  claim that fails is released before `opencode run` starts; see `docs/opencode-profile-adapter.md` ("Pull workers
+  enforce the route before OpenCode starts").
 - **Usage.** Usage is posted with the bound model.
 - **Outcome.** The loop's result lists `bindingId` and `outcome` for each negotiated launch.
 

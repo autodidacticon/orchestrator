@@ -76,7 +76,7 @@ describe('host READMEs cover provider equivalence', () => {
       for (const p of ['--execution-profile file', 'orch_execution_profile=file', 'post /v1/claims/preview', '--bind-wait-ms', 'warning profile translated', 'it is never taken from the chat model']) expect(t, `${host}: ${p}`).toContain(p);
     }
     const oc = flat('hosts/opencode/README.md');
-    for (const p of ['`author` is the model\'s author, never the gateway', 'endpointpolicydigest', 'routeenforcement', 'effortomission', 'self-hosted server register the real deployment', 'runner.opencode.pure', 'known limitation: the work loop does not apply the route yet']) expect(oc, p).toContain(p);
+    for (const p of ['`author` is the model\'s author, never the gateway', 'endpointpolicydigest', 'routeenforcement', 'effortomission', 'self-hosted server register the real deployment', 'runner.opencode.pure', 'route material: the loop enforces the bound route', '--opencode-routes file', 'opencode debug config --pure']) expect(oc, p).toContain(p);
   });
 
   it('the Claude Code README documents the workflow args and the stop rule', () => {
