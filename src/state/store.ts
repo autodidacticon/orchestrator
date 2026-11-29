@@ -3,7 +3,7 @@
  * makes a claim, a dedup write, or a transition one transaction.
  */
 import type { RunnerAccess } from '../config.js';
-import type { BoundBinding, PendingBinding } from '../launch/negotiation.js';
+import type { BindingBackoff, BoundBinding, PendingBinding } from '../launch/negotiation.js';
 import type { Id } from '../graph/model.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
@@ -99,6 +99,11 @@ export interface Launch {
    * store carries it with no schema change.
    */
   binding?: BoundBinding;
+  /**
+   * Targets whose binding preparation failed `prepareFailureLimit` times for this launch, each until a time (task 3.4):
+   * a negotiated claim and the preview do not bind the launch to them until then. Names and times only.
+   */
+  bindingBackoff?: BindingBackoff[];
   /** Usage read from the runner when the launch ended. */
   costUsd?: number;
   turns?: number;

@@ -63,7 +63,16 @@ import {
   activeBinding,
   artifactDigest,
   type BindingArtifacts,
+  BindingCrash,
+  type BindingFailureCode,
+  type BindingFaultPoint,
+  type BindingRollbackReason,
+  backoffFor,
   bindingOf,
+  isBindingScratch,
+  targetKeyOf,
+  undelivered,
+  unexpiredBinding,
   boundFields,
   boundView,
   briefBindingOf,
@@ -2163,12 +2172,21 @@ export class Orchestrator implements OrchestratorCore {
     }
     const now = this.now();
     const lease = entry.lease;
+    let lapsed: PendingBinding | undefined;
     const granted = this.store.transaction((): boolean => {
       // Recheck inside the grant: still parked and not reserved by a negotiated claim (3.2). Nothing awaits between the
       // choice above and here, so this holds in one daemon; it keeps the grant exclusive if that ever changes.
       const cur = this.store.getLaunch(launch!.launchId);
       if (cur?.status !== 'claimable' || activeBinding(cur, now)) return false;
-      // An expired reservation left on the row does not travel into a live exact launch.
+      // An expired reservation left on the row does not travel into a live exact launch; its rollback is recorded
+      // here (task 3.4). It was never promoted (a promotion keeps it active), so the brief in place is the source's.
+      lapsed = cur.pendingBinding;
+      if (lapsed) {
+        this.store.appendEvent(
+          { kind: 'launch.bindingRolledBack', taskId: cur.taskId, launchId: cur.launchId, payload: { bindingId: lapsed.bindingId, workerId: lapsed.workerId, reason: 'exactClaim', staged: lapsed.artifacts !== undefined, promoted: false, restored: false, removed: 0, failures: lapsed.failures?.count ?? 0 } },
+          now,
+        );
+      }
       this.store.updateLaunch(launch!.launchId, { status: 'live', ...(cur.pendingBinding ? { pendingBinding: undefined } : {}), worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}), ...(opts.native ? { native: { coordinator: attachment!.session!.id } } : {}) }, progressAt: now, lastSignal: 'claimed' });
       this.store.setEntry(launch!.taskId, { ...entry, lease: { ...lease, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
       this.store.appendEvent({ kind: 'launch.claimed', taskId: launch!.taskId, launchId: launch!.launchId, payload: { workerId, access } }, now);
@@ -2176,6 +2194,8 @@ export class Orchestrator implements OrchestratorCore {
     });
     if (!granted) return { status: 409, body: { ok: false, code: 'reserved', reason: `launch ${launch.launchId} was taken before it could be claimed`, launchId: launch.launchId } };
     crashPoint('claim.afterRecord');
+    // The lapsed reservation's staged files hold a translated brief and the token: nobody serves them, so they go.
+    if (lapsed) await this.removeBindingScratch(launch).catch(() => undefined);
     // A baseline fingerprint so a release can tell whether the worker touched the tree. A remote launch has no tree on
     // this host: it records none, and only the worker's calls show progress. See specs/pull-runner "Claim".
     if (accessOf(launch) !== 'remote') {
@@ -2226,7 +2246,17 @@ export class Orchestrator implements OrchestratorCore {
       const notOwned = ownershipRefusal(heldRecord, req, credentialHash, held);
       if (notOwned) return notOwned;
       if (opts.taskId && opts.taskId !== held.taskId) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
-      return { status: 200, body: { ...(await this.claimResponse(held, true)), binding: publicBinding(heldRecord) } };
+      const body = { ...(await this.claimResponse(held, true)), binding: publicBinding(heldRecord) };
+      // Task 3.4: the first 200 is the handover. It is recorded on the row (no event), so a lease that lapses after it
+      // is an ordinary expiry, and one that lapses before it spends no attempt.
+      if (held.binding && held.binding.deliveredAt === undefined) {
+        this.store.transaction(() => {
+          const cur = this.store.getLaunch(held.launchId);
+          if (cur?.binding?.bindingId === held.binding!.bindingId && cur.binding.deliveredAt === undefined) this.store.updateLaunch(held.launchId, { binding: { ...cur.binding, deliveredAt: now } });
+        });
+        this.fault('binding.afterDeliver');
+      }
+      return { status: 200, body };
     }
     // Its own reservation: the same credential, key and profile get the same receipt; anything else changes nothing.
     const mine = held ? undefined : this.reservedBy(workerId, now);
@@ -2301,6 +2331,7 @@ export class Orchestrator implements OrchestratorCore {
       return { launch: { ...cur, pendingBinding: binding } };
     });
     if ('refused' in reserved) return reserved.refused;
+    this.fault('binding.afterReserve');
     // The tick stages and completes the binding (settleNegotiatedBindings); until then every answer is this receipt.
     this.wake();
     return { status: 202, body: this.pendingClaimResponse(reserved.launch, binding, false) };
@@ -2374,6 +2405,9 @@ export class Orchestrator implements OrchestratorCore {
   ): { ok: true; result: ResolutionResult; bound: NonNullable<ReturnType<typeof bindingOf>> } | { ok: false; reason: string; detail: string; alternatives: unknown[]; exact?: true } {
     const r = this.resolveForWorker(launch.launchId, launch.taskId, profile, facts);
     const bound = bindingOf(r, profile, (k) => this.commitPolicyFor(k));
+    // Task 3.4: a target whose preparation failed too often for this launch is backed off for a while.
+    const backedOff = bound ? backoffFor(launch, bound.target, this.now()) : undefined;
+    if (bound && backedOff) return { ok: false, reason: 'bindingBackoff', detail: `preparing this launch for ${bound.target.runner} ${bound.target.model} failed repeatedly (${backedOff.reason}); it is not bound to that target again before ${new Date(backedOff.until).toISOString()}`, alternatives: [] };
     if (bound) return { ok: true, result: r, bound };
     if (r.outcome === 'unavailable') return { ok: false, reason: r.reason, detail: r.detail, alternatives: r.alternatives };
     return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
@@ -2666,59 +2700,111 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /**
+   * Task 3.4: the test seam at each binding boundary (`BINDING_FAULT_POINTS`). A hook that returns true stops the
+   * binding there as a crash would: `BindingCrash` is thrown and never caught by the binding code, so nothing after the
+   * point runs. Without a hook, `ORCH_CRASH_AT` naming the point exits the daemon with code 137, like `src/crash.ts`.
+   */
+  bindingFault: ((point: BindingFaultPoint) => boolean | void) | undefined;
+  /** Launches whose binding this process is completing right now: the rollback and reset passes leave them alone. */
+  private readonly bindingsInFlight = new Set<string>();
+
+  private fault(point: BindingFaultPoint): void {
+    if (this.bindingFault) {
+      if (this.bindingFault(point) === true) throw new BindingCrash(point);
+      return;
+    }
+    if (process.env['ORCH_CRASH_AT'] === point) {
+      try {
+        process.stderr.write(`[crashPoint] exiting at ${point}\n`);
+      } catch {
+        /* ignore */
+      }
+      process.exit(137);
+    }
+  }
+
+  /**
    * Stage a pending binding's target artifacts (task 3.3), step one of completing it. Local: the rebuilt brief is
    * written next to the source brief under staged names (each file through a temporary name and a rename), so the
    * source brief stays in place while the reservation can still lapse into an exact claim. Then, in one transaction
    * that rechecks the reservation, the artifact record (digests and file names only) is written onto the pending
-   * binding. Idempotent: the same reservation stages the same revision again. Nothing is handed to anyone here.
+   * binding. Idempotent: the same reservation stages the same revision again, and leftovers of an earlier staging that
+   * a crash cut short are removed first (task 3.4). Nothing is handed to anyone here. `counted` marks a failure that
+   * spends one of the reservation's `prepareFailureLimit` preparation tries.
    */
-  async stageBindingArtifacts(launchId: string): Promise<{ ok: true; artifacts: BindingArtifacts } | { ok: false; reason: string }> {
+  async stageBindingArtifacts(launchId: string): Promise<{ ok: true; artifacts: BindingArtifacts } | { ok: false; reason: string; counted?: true; code?: BindingFailureCode }> {
     const launch = this.store.getLaunch(launchId);
     const now = this.now();
-    const b = launch ? activeBinding(launch, now) : undefined;
+    const b = launch ? unexpiredBinding(launch, now) : undefined;
     if (!launch || launch.status !== 'claimable' || !b) return { ok: false, reason: 'no active reservation' };
+    if (b.promotion) return { ok: false, reason: 'a promotion is in progress' };
     const local = accessOf(launch) !== 'remote';
-    if (local && (!launch.worktree || !existsSync(launch.worktree))) return { ok: false, reason: `the worktree ${launch.worktree} is missing` };
+    if (local && (!launch.worktree || !existsSync(launch.worktree))) return { ok: false, reason: `the worktree ${launch.worktree} is missing`, counted: true, code: 'worktreeMissing' };
     const set = this.composeBindingArtifacts(launch, b);
     const revision = b.bindingId;
     const staged: string[] = [];
     if (local) {
       const dir = path.join(launch.worktree, '.orchestrator');
+      await this.removeBindingScratch(launch);
       await writeAtomic(path.join(dir, stagedName('brief.json', revision)), JSON.stringify(set.briefJson, null, 2));
       await writeAtomic(path.join(dir, stagedName('brief.md', revision)), set.briefMarkdown);
       staged.push(stagedName('brief.json', revision), stagedName('brief.md', revision));
     }
+    this.fault('binding.afterStageWrite');
     const artifacts: BindingArtifacts = { revision, digest: set.digest, stagedAt: now, access: local ? 'local' : 'remote', ...(local ? { staged } : {}) };
     const recorded = this.store.transaction((): boolean => {
       const cur = this.store.getLaunch(launchId);
-      const cb = cur ? activeBinding(cur, this.now()) : undefined;
-      if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId) return false;
+      const cb = cur ? unexpiredBinding(cur, this.now()) : undefined;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId || cb.promotion) return false;
       this.store.updateLaunch(launchId, { pendingBinding: { ...cb, artifacts } });
       this.store.appendEvent({ kind: 'launch.bindingStaged', taskId: cur.taskId, launchId, payload: { bindingId: b.bindingId, revision, digest: set.digest, access: artifacts.access } }, this.now());
       return true;
     });
-    if (!recorded) return { ok: false, reason: 'the reservation changed while its artifacts were staged' };
+    if (!recorded) {
+      // The reservation lapsed or changed meanwhile: what was just staged belongs to nobody.
+      if (local) await this.removeBindingScratch(launch);
+      return { ok: false, reason: 'the reservation changed while its artifacts were staged' };
+    }
+    this.fault('binding.afterStageRecord');
     return { ok: true, artifacts };
   }
 
   /**
-   * Complete a staged binding (task 3.3's happy path; bounded retries, expiry rollback and crash recovery are 3.4's):
-   * 1. Read the staged artifacts and check their digest against the durable record; recompose a remote brief.
-   * 2. Remove every runner file of another kind from `.orchestrator/` (a stale MCP config, shim env or OpenCode config).
-   * 3. Gate: `staleArtifactProblems` over exactly what will be handed over (brief, Markdown, claim-response runner
-   *    fields and blocks, agent environment, remaining files). Any problem refuses completion; the launch stays pending.
-   * 4. Promote the staged brief over the source brief (renames), then, in one transaction that rechecks the reservation,
-   *    the mode, task ownership and the worker, write the bound row: the target's runner, model, effort and commit
-   *    policy, `binding` (frozen, with its artifact record), live with the worker, and the task's lease. A refused
-   *    transaction puts the source brief back, so a later exact claim never reads a translated brief.
-   * Only after this is a token served: the owner's repeated claim answers from the bound row.
+   * Complete a staged binding. Every step before the bind transaction can be undone, and each destructive one follows a
+   * durable record (task 3.4):
+   * 1. Read the staged artifacts and check their digest against the durable record; recompose a remote brief. A
+   *    mismatch or an unreadable staged file resets the artifacts (counted) so the next pass stages them afresh.
+   * 2. Gate: `staleArtifactProblems` over exactly what will be handed over (brief, Markdown, claim-response runner
+   *    fields and blocks, agent environment, the files left once other kinds' runner files are gone). Any problem
+   *    refuses completion (counted); nothing on disk has changed and the launch stays pending.
+   * 3. Intent: one transaction records `promotion` on the reservation. From here the launch is reserved whatever its
+   *    expiry, until the bind transaction or a rollback with the source brief restored.
+   * 4. Remove every runner file of another kind and rename the staged brief over the source brief.
+   * 5. Bind: one transaction that rechecks the reservation (unexpired, same binding, same promotion), the mode, task
+   *    ownership and the worker writes the bound row: the target's runner, model, effort and commit policy, `binding`
+   *    (frozen, with its artifact record), live with the worker, and the task's lease. A refused transaction, or an
+   *    error in step 4, restores the source brief and only then clears the intent.
+   * Only after step 5 is a token served: the owner's repeated claim answers from the bound row.
    */
-  async completeNegotiatedBinding(launchId: string): Promise<{ ok: true; launch: Launch } | { ok: false; reason: string; problems?: string[] }> {
+  async completeNegotiatedBinding(launchId: string): Promise<{ ok: true; launch: Launch } | { ok: false; reason: string; problems?: string[]; counted?: true }> {
     const launch = this.store.getLaunch(launchId);
-    const b = launch ? activeBinding(launch, this.now()) : undefined;
+    const b = launch ? unexpiredBinding(launch, this.now()) : undefined;
     if (!launch || launch.status !== 'claimable' || !b) return { ok: false, reason: 'no active reservation' };
+    if (b.promotion) return { ok: false, reason: 'a promotion is in progress' };
     if (!b.artifacts || b.artifacts.revision !== b.bindingId) return { ok: false, reason: 'the artifacts are not staged' };
     if (this.effectiveMode() !== 'pull') return { ok: false, reason: `the run is in ${this.effectiveMode()} mode` };
+    if (this.bindingsInFlight.has(launchId)) return { ok: false, reason: 'the binding is being completed' };
+    this.bindingsInFlight.add(launchId);
+    try {
+      return await this.completeStaged(launch, b);
+    } finally {
+      this.bindingsInFlight.delete(launchId);
+    }
+  }
+
+  private async completeStaged(launch: Launch, b: PendingBinding): Promise<{ ok: true; launch: Launch } | { ok: false; reason: string; problems?: string[]; counted?: true }> {
+    const launchId = launch.launchId;
+    const artifacts = b.artifacts!;
     const local = accessOf(launch) !== 'remote';
     const view = boundView(launch, b.target);
     const dir = path.join(launch.worktree, '.orchestrator');
@@ -2729,33 +2815,34 @@ export class Orchestrator implements OrchestratorCore {
         briefJson = JSON.parse(await readFile(path.join(dir, stagedName('brief.json', b.bindingId)), 'utf8')) as Record<string, unknown>;
         briefMarkdown = await readFile(path.join(dir, stagedName('brief.md', b.bindingId)), 'utf8');
       } catch (err) {
-        return { ok: false, reason: `the staged brief cannot be read: ${String(err)}` };
+        const reason = `the staged brief cannot be read: ${String(err)}`;
+        await this.resetBindingArtifacts(launchId, b.bindingId, reason, { code: 'stagedUnreadable' });
+        return { ok: false, reason, counted: true };
       }
-      if (artifactDigest({ briefJson, briefMarkdown, settings: { fields: boundFields(b.target), blocks: this.settingsOf(view) } }) !== b.artifacts.digest) {
-        this.unstage(launchId, b.bindingId);
-        return { ok: false, reason: 'the staged artifacts do not match their recorded digest; they are staged again' };
+      if (artifactDigest({ briefJson, briefMarkdown, settings: { fields: boundFields(b.target), blocks: this.settingsOf(view) } }) !== artifacts.digest) {
+        const reason = 'the staged artifacts do not match their recorded digest; they are staged again';
+        await this.resetBindingArtifacts(launchId, b.bindingId, reason, { code: 'digestMismatch' });
+        return { ok: false, reason, counted: true };
       }
     } else {
       const set = this.composeBindingArtifacts(launch, b);
-      if (set.digest !== b.artifacts.digest) {
-        this.unstage(launchId, b.bindingId);
-        return { ok: false, reason: 'the target artifacts changed since they were staged; they are staged again' };
+      if (set.digest !== artifacts.digest) {
+        const reason = 'the target artifacts changed since they were staged; they are staged again';
+        await this.resetBindingArtifacts(launchId, b.bindingId, reason, { code: 'digestMismatch' });
+        return { ok: false, reason, counted: true };
       }
       briefJson = set.briefJson;
       briefMarkdown = set.briefMarkdown;
     }
-    const removed: string[] = [];
+    // The gate runs before anything on disk changes, over the files as they will be once other kinds' are removed.
+    const stale: string[] = [];
     let files: string[] | undefined;
     if (local) {
       for (const [kind, names] of Object.entries(RUNNER_ARTIFACT_FILES)) {
         if (kind === b.target.runner) continue;
-        for (const name of names) {
-          if (!existsSync(path.join(dir, name))) continue;
-          await rm(path.join(dir, name), { force: true });
-          removed.push(name);
-        }
+        for (const name of names) if (existsSync(path.join(dir, name))) stale.push(name);
       }
-      files = (await readdir(dir)).filter((n) => !n.endsWith('.staged'));
+      files = (await readdir(dir)).filter((n) => !isBindingScratch(n) && !stale.includes(n));
     }
     // The bound row as it will be: what the claim response and the environment are computed from.
     const boundRow: Launch = { ...view, binding: completeBinding(b, this.now()), pendingBinding: undefined, status: 'live', worker: { id: b.workerId, claimedAt: this.now() } };
@@ -2763,19 +2850,42 @@ export class Orchestrator implements OrchestratorCore {
     const problems = staleArtifactProblems({ briefJson, briefMarkdown, response, env: this.agentEnv(boundRow), ...(files ? { files } : {}) }, b);
     if (problems.length) {
       this.log.error('a negotiated binding was not completed: its rebuilt artifacts are inconsistent', { launchId, bindingId: b.bindingId, problems });
+      this.recordBindingFailure(launchId, b.bindingId, 'gateRefused', `the rebuilt artifacts are inconsistent: ${problems[0]}`);
       return { ok: false, reason: 'the rebuilt artifacts are inconsistent', problems };
     }
-    if (local) {
-      for (const file of ['brief.json', 'brief.md'] as const) await rename(path.join(dir, stagedName(file, b.bindingId)), path.join(dir, file));
+    // The intent, durable before the worktree is touched.
+    const intended = this.store.transaction((): boolean => {
+      const cur = this.store.getLaunch(launchId);
+      const cb = cur ? unexpiredBinding(cur, this.now()) : undefined;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId || cb.promotion || cb.artifacts?.digest !== artifacts.digest) return false;
+      this.store.updateLaunch(launchId, { pendingBinding: { ...cb, promotion: { revision: b.bindingId, at: this.now() } } });
+      return true;
+    });
+    if (!intended) return { ok: false, reason: 'the reservation changed before it could be completed' };
+    this.fault('binding.afterIntent');
+    try {
+      if (local) {
+        for (const name of stale) await rm(path.join(dir, name), { force: true });
+        this.fault('binding.afterRemove');
+        await rename(path.join(dir, stagedName('brief.json', b.bindingId)), path.join(dir, 'brief.json'));
+        this.fault('binding.afterPromoteJson');
+        await rename(path.join(dir, stagedName('brief.md', b.bindingId)), path.join(dir, 'brief.md'));
+      }
+    } catch (err) {
+      if (err instanceof BindingCrash) throw err;
+      const reason = `the staged brief could not be promoted: ${String(err)}`;
+      await this.resetBindingArtifacts(launchId, b.bindingId, reason, { code: 'promotionFailed' });
+      return { ok: false, reason, counted: true };
     }
+    this.fault('binding.afterPromote');
     const now = this.now();
     const done = this.store.transaction((): Launch | undefined => {
       const cur = this.store.getLaunch(launchId);
-      const cb = cur ? activeBinding(cur, now) : undefined;
-      if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId || !this.ownsLaunch(cur) || this.effectiveMode() !== 'pull') return undefined;
+      const cb = cur ? unexpiredBinding(cur, now) : undefined;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== b.bindingId || cb.promotion?.revision !== b.bindingId || !this.ownsLaunch(cur) || this.effectiveMode() !== 'pull') return undefined;
       if (this.heldBy(b.workerId)) return undefined;
       const entry = this.entry(cur.taskId);
-      const bound = completeBinding({ ...cb, artifacts: { ...b.artifacts!, ...(removed.length ? { removed } : {}) } }, now);
+      const bound = completeBinding({ ...cb, artifacts: { ...artifacts, ...(stale.length ? { removed: stale } : {}) } }, now);
       const f = boundFields(b.target);
       this.store.updateLaunch(launchId, {
         status: 'live',
@@ -2796,10 +2906,12 @@ export class Orchestrator implements OrchestratorCore {
       return this.store.getLaunch(launchId);
     });
     if (!done) {
-      // Put the source brief back: the reservation lapsed or changed, and the row still describes the source.
-      if (local) await this.restoreSourceBrief(launchId);
+      // The reservation lapsed or changed: put the source brief back, then clear the intent. Not counted; a lapsed
+      // reservation is rolled back by the next pass.
+      await this.resetBindingArtifacts(launchId, b.bindingId, 'the reservation changed before it could be completed', {});
       return { ok: false, reason: 'the reservation changed before it could be completed' };
     }
+    this.fault('binding.afterBind');
     if (local) {
       try {
         this.store.updateLaunch(launchId, { fingerprint: await this.workspace.fingerprint(done) });
@@ -2811,14 +2923,109 @@ export class Orchestrator implements OrchestratorCore {
     return { ok: true, launch: this.store.getLaunch(launchId) ?? done };
   }
 
-  /** Drop a reservation's artifact record (its staged files no longer match), so the next pass stages it afresh. */
-  private unstage(launchId: string, bindingId: string): void {
+  /** Remove a parked launch's staged briefs and atomic-write temporaries from `.orchestrator/` (none for a remote launch). */
+  private async removeBindingScratch(launch: Launch): Promise<string[]> {
+    if (accessOf(launch) === 'remote' || !launch.worktree) return [];
+    const dir = path.join(launch.worktree, '.orchestrator');
+    let names: string[];
+    try {
+      names = (await readdir(dir)).filter(isBindingScratch);
+    } catch {
+      return [];
+    }
+    for (const n of names) await rm(path.join(dir, n), { force: true });
+    return names;
+  }
+
+  /** Whether the brief on disk of a parked launch is a translated one (it names a binding), so it must be restored. */
+  private async briefNamesBinding(launch: Launch): Promise<boolean> {
+    if (accessOf(launch) === 'remote' || !launch.worktree) return false;
+    try {
+      const json = JSON.parse(await readFile(path.join(launch.worktree, '.orchestrator', 'brief.json'), 'utf8')) as Record<string, unknown>;
+      return json['binding'] !== undefined;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Put the source brief back on a parked, still-exact launch when a promotion was recorded or its brief names a binding. */
+  private async restoreIfPromoted(launch: Launch, b: PendingBinding): Promise<boolean> {
+    if (accessOf(launch) === 'remote' || !launch.worktree || !existsSync(launch.worktree)) return false;
+    if (!b.promotion && !(await this.briefNamesBinding(launch))) return false;
+    await this.restoreSourceBrief(launch.launchId);
+    return true;
+  }
+
+  /**
+   * Back a reservation to its reserved state (task 3.4): the source brief restored if it was promoted, staged files and
+   * temporaries removed, then, in one transaction, its artifact record and promotion intent cleared, a counted failure
+   * recorded when `counted`, and `launch.bindingReset` appended. The reservation itself stays, so its worker keeps its
+   * receipt and the next pass stages again. Used for a digest mismatch, a failed or interrupted promotion, a refused bind
+   * transaction and, at startup, every surviving reservation.
+   */
+  async resetBindingArtifacts(launchId: string, bindingId: string, reason: string, opts: { code?: BindingFailureCode }): Promise<void> {
+    const launch = this.store.getLaunch(launchId);
+    const b = launch?.pendingBinding;
+    if (!launch || launch.status !== 'claimable' || launch.binding || b?.bindingId !== bindingId) return;
+    const restored = await this.restoreIfPromoted(launch, b);
+    const removed = await this.removeBindingScratch(launch);
     this.store.transaction(() => {
       const cur = this.store.getLaunch(launchId);
       const cb = cur?.pendingBinding;
-      if (cur?.status !== 'claimable' || cb?.bindingId !== bindingId || !cb.artifacts) return;
-      const { artifacts: _artifacts, ...rest } = cb;
-      this.store.updateLaunch(launchId, { pendingBinding: rest });
+      if (cur?.status !== 'claimable' || cb?.bindingId !== bindingId) return;
+      const { artifacts: _artifacts, promotion: _promotion, ...rest } = cb;
+      const failures = opts.code ? { count: (cb.failures?.count ?? 0) + 1, last: opts.code, at: this.now() } : cb.failures;
+      this.store.updateLaunch(launchId, { pendingBinding: { ...rest, ...(failures ? { failures } : {}) } });
+      this.store.appendEvent(
+        { kind: 'launch.bindingReset', taskId: cur.taskId, launchId, payload: { bindingId, reason, counted: opts.code !== undefined, ...(opts.code ? { code: opts.code } : {}), promoted: cb.promotion !== undefined, restored, removed: removed.length, failures: failures?.count ?? 0 } },
+        this.now(),
+      );
+    });
+  }
+
+  /** Count one failed preparation try of a reservation (task 3.4), leaving its staged artifacts as they are. */
+  private recordBindingFailure(launchId: string, bindingId: string, code: BindingFailureCode, reason: string): void {
+    this.store.transaction(() => {
+      const cur = this.store.getLaunch(launchId);
+      const cb = cur?.pendingBinding;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== bindingId) return;
+      const failures = { count: (cb.failures?.count ?? 0) + 1, last: code, at: this.now() };
+      this.store.updateLaunch(launchId, { pendingBinding: { ...cb, failures } });
+      this.store.appendEvent({ kind: 'launch.bindingFailed', taskId: cur.taskId, launchId, payload: { bindingId, code, reason, failures: failures.count, limit: this.config.prepareFailureLimit } }, this.now());
+    });
+  }
+
+  /**
+   * Roll a reservation back (task 3.4): the source brief restored if it was promoted, staged files removed, then, in one
+   * transaction, `pendingBinding` cleared and `launch.bindingRolledBack` appended. The launch stays parked and
+   * claimable with the same launch id, token, attempt and task lease: no model ran, so no attempt is spent and no work
+   * is destroyed. After repeated failures the target is backed off on the launch for one reservation lifetime. False
+   * when there was nothing to roll back (already bound, claimed, or another reservation).
+   */
+  async rollbackBinding(launchId: string, bindingId: string, reason: BindingRollbackReason): Promise<boolean> {
+    const launch = this.store.getLaunch(launchId);
+    const b = launch?.pendingBinding;
+    if (!launch || launch.status !== 'claimable' || launch.binding || b?.bindingId !== bindingId) return false;
+    const restored = await this.restoreIfPromoted(launch, b);
+    const removed = await this.removeBindingScratch(launch);
+    return this.store.transaction((): boolean => {
+      const cur = this.store.getLaunch(launchId);
+      const cb = cur?.pendingBinding;
+      if (cur?.status !== 'claimable' || cb?.bindingId !== bindingId) return false;
+      const now = this.now();
+      const key = targetKeyOf(cb.target);
+      const backoff = reason === 'preparationFailed' ? { bindingBackoff: [...(cur.bindingBackoff ?? []).filter((x) => x.until > now && x.target !== key), { target: key, reason: cb.failures?.last ?? reason, at: now, until: now + this.config.leaseTtlMs }] } : {};
+      this.store.updateLaunch(launchId, { pendingBinding: undefined, ...backoff });
+      this.store.appendEvent(
+        {
+          kind: 'launch.bindingRolledBack',
+          taskId: cur.taskId,
+          launchId,
+          payload: { bindingId, workerId: cb.workerId, reason, staged: cb.artifacts !== undefined, promoted: cb.promotion !== undefined, restored, removed: removed.length, failures: cb.failures?.count ?? 0, ...(cb.failures ? { lastFailure: cb.failures.last } : {}) },
+        },
+        now,
+      );
+      return true;
     });
   }
 
@@ -2833,31 +3040,141 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /**
-   * The tick's pass over pending negotiated bindings (task 3.3): stage, then complete, each active reservation of a
-   * pull run. A failure leaves the reservation pending and is tried again on the next tick; bounding those retries,
-   * rolling back an expired reservation and recovering after a crash are task 3.4's.
+   * Startup recovery of negotiated bindings (task 3.4), run by `recover` before parked launches are inspected and
+   * before the first tick. No completion is in flight after a restart, so every surviving reservation is settled from
+   * its durable record alone: an expired one is rolled back; an unexpired one with anything staged or promoted is reset
+   * to its reserved state (source brief restored if a promotion was recorded or the brief on disk names a binding,
+   * staged files removed, artifact record and intent cleared), so the tick stages and completes it afresh for the same
+   * worker. A bound launch needs nothing: its bind transaction committed after the renames. A parked launch without a
+   * reservation loses any staged leftovers and gets its source brief back if a translated one is on disk.
+   */
+  async recoverNegotiatedBindings(): Promise<Array<{ launchId: string; bindingId: string; action: 'rolledBack' | 'reset' }>> {
+    const out: Array<{ launchId: string; bindingId: string; action: 'rolledBack' | 'reset' }> = [];
+    const now = this.now();
+    for (const l of this.store.listLaunches({ status: 'claimable' })) {
+      if (accessOf(l) !== 'remote' && (!l.worktree || !existsSync(l.worktree))) {
+        // A lost worktree: recovery prepares it again from the row (the source brief); only the record needs settling.
+        const b = l.pendingBinding;
+        if (b && b.expiresAt <= now && (await this.rollbackBinding(l.launchId, b.bindingId, 'expired'))) out.push({ launchId: l.launchId, bindingId: b.bindingId, action: 'rolledBack' });
+        else if (b && (b.artifacts || b.promotion)) {
+          await this.resetBindingArtifacts(l.launchId, b.bindingId, 'recovered at startup', {});
+          out.push({ launchId: l.launchId, bindingId: b.bindingId, action: 'reset' });
+        }
+        continue;
+      }
+      const b = l.pendingBinding;
+      if (!b) {
+        await this.removeBindingScratch(l);
+        if (await this.briefNamesBinding(l)) await this.restoreSourceBrief(l.launchId);
+        continue;
+      }
+      if (b.expiresAt <= now) {
+        if (await this.rollbackBinding(l.launchId, b.bindingId, 'expired')) out.push({ launchId: l.launchId, bindingId: b.bindingId, action: 'rolledBack' });
+        continue;
+      }
+      const dirty = b.artifacts !== undefined || b.promotion !== undefined || (await this.briefNamesBinding(l));
+      if (!dirty && (await this.removeBindingScratch(l)).length === 0) continue;
+      await this.resetBindingArtifacts(l.launchId, b.bindingId, 'recovered at startup', {});
+      out.push({ launchId: l.launchId, bindingId: b.bindingId, action: 'reset' });
+    }
+    if (out.length) this.log.info('recovery: negotiated bindings settled', { bindings: out });
+    return out;
+  }
+
+  /**
+   * The tick's pass over pending negotiated bindings.
+   * 1. In every mode, paused or held or not (task 3.4): a reservation past its lifetime is rolled back, and one whose
+   *    promotion intent survives with no completion in flight (an interrupted completion) is reset, counted.
+   * 2. In pull mode, not paused or held (task 3.3): stage, then complete, each unexpired reservation. A counted failure
+   *    spends one of its `prepareFailureLimit` tries; the last one rolls the reservation back and backs the target off.
    */
   async settleNegotiatedBindings(): Promise<void> {
+    for (const l of this.store.listLaunches({ status: 'claimable' })) {
+      const b = l.pendingBinding;
+      if (!b || b.state !== 'pending' || this.bindingsInFlight.has(l.launchId)) continue;
+      try {
+        if (b.expiresAt <= this.now()) {
+          if (await this.rollbackBinding(l.launchId, b.bindingId, 'expired')) this.log.warn('a negotiated binding expired before completion; rolled back', { launchId: l.launchId, bindingId: b.bindingId });
+        } else if (b.promotion) {
+          await this.resetBindingArtifacts(l.launchId, b.bindingId, 'an interrupted promotion was undone', { code: 'promotionInterrupted' });
+          await this.rollbackIfExhausted(l.launchId, b.bindingId);
+        }
+      } catch (err) {
+        if (err instanceof BindingCrash) throw err;
+        this.log.error('a negotiated binding could not be rolled back; tried again on the next tick', { launchId: l.launchId, err: String(err) });
+      }
+    }
     // Like both claim paths and the spawn pass: nothing is handed over while the run is paused or held.
     if (this.effectiveMode() !== 'pull' || this.isPaused() || this.inHold()) return;
     const now = this.now();
     for (const l of this.store.listLaunches({ status: 'claimable' })) {
-      const b = activeBinding(l, now);
-      if (!b) continue;
+      const b = unexpiredBinding(l, now);
+      if (!b || b.promotion || this.bindingsInFlight.has(l.launchId)) continue;
       try {
         if (!b.artifacts) {
           const s = await this.stageBindingArtifacts(l.launchId);
           if (!s.ok) {
+            if (s.counted) this.recordBindingFailure(l.launchId, b.bindingId, s.code ?? 'stageFailed', s.reason);
             this.log.warn('a negotiated binding could not be staged; tried again on the next tick', { launchId: l.launchId, bindingId: b.bindingId, reason: s.reason });
+            await this.rollbackIfExhausted(l.launchId, b.bindingId);
             continue;
           }
         }
         const c = await this.completeNegotiatedBinding(l.launchId);
-        if (!c.ok) this.log.warn('a negotiated binding could not be completed; tried again on the next tick', { launchId: l.launchId, bindingId: b.bindingId, reason: c.reason });
+        if (!c.ok) {
+          this.log.warn('a negotiated binding could not be completed; tried again on the next tick', { launchId: l.launchId, bindingId: b.bindingId, reason: c.reason });
+          await this.rollbackIfExhausted(l.launchId, b.bindingId);
+        }
       } catch (err) {
+        if (err instanceof BindingCrash) throw err;
         this.log.error('a negotiated binding could not be settled; tried again on the next tick', { launchId: l.launchId, err: String(err) });
+        this.recordBindingFailure(l.launchId, b.bindingId, 'settleFailed', String(err));
+        await this.rollbackIfExhausted(l.launchId, b.bindingId).catch(() => undefined);
       }
     }
+  }
+
+  /** Roll a reservation back once its counted preparation failures reach `prepareFailureLimit`. */
+  private async rollbackIfExhausted(launchId: string, bindingId: string): Promise<void> {
+    const cb = this.store.getLaunch(launchId)?.pendingBinding;
+    if (cb?.bindingId !== bindingId || (cb.failures?.count ?? 0) < this.config.prepareFailureLimit) return;
+    if (await this.rollbackBinding(launchId, bindingId, 'preparationFailed')) {
+      this.log.warn('a negotiated binding failed its preparation too often; rolled back and its target backed off', { launchId, bindingId, failures: cb.failures?.count, last: cb.failures?.last });
+    }
+  }
+
+  /**
+   * A bound launch whose lease lapsed before its token was ever handed over (task 3.4, `undelivered`): released to
+   * `unstarted` through the uncharged `released` row and ended, so the task is prepared again with no attempt spent.
+   * True when it did; the tick and startup recovery ask this before `expireClaim`, which would charge the attempt.
+   */
+  async expireUndelivered(launch: Launch): Promise<boolean> {
+    this.noteClock();
+    this.recordGaps();
+    const cur = this.store.getLaunch(launch.launchId);
+    const e = this.entry(launch.taskId);
+    if (!cur || cur.status !== 'live' || !undelivered(cur) || e.status.kind !== 'running' || e.lease?.launchId !== cur.launchId || e.lease.expiresAt > this.now()) return false;
+    await this.releaseUndelivered(cur, `no contact from worker for ${this.config.leaseTtlMs}ms`);
+    return true;
+  }
+
+  private async releaseUndelivered(launch: Launch, message: string): Promise<'released'> {
+    this.store.transaction(() => {
+      this.store.appendEvent(
+        {
+          kind: 'launch.released',
+          taskId: launch.taskId,
+          launchId: launch.launchId,
+          payload: { reason: `${message}; the negotiated launch token was never handed over`, reasonCode: 'bindingUndelivered', progressed: false, workerId: launch.worker?.id, bindingId: launch.binding?.bindingId },
+        },
+        this.now(),
+      );
+      this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', {}, { reason: 'bindingUndelivered' });
+      this.endLaunch(launch, 'bindingUndelivered');
+    });
+    await this.workspace.remove(launch);
+    this.wake();
+    return 'released';
   }
 
   /**

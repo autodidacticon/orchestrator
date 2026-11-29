@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs';
 import { crashPoint } from '../crash.js';
 import * as q from '../graph/query.js';
 import { spawnLaunch, startLaunch } from '../launch/launch.js';
-import { activeBinding } from '../launch/negotiation.js';
+import { activeBinding, undelivered } from '../launch/negotiation.js';
 import { prepareRetryDue, settlePrepareJobs, spawnPreparedLaunches } from '../launch/prepare.js';
 import type { Id } from '../graph/model.js';
 import type { AttemptContext, Entry, FailedKind } from '../state/status.js';
@@ -129,13 +129,16 @@ export async function reconcile(o: Orchestrator): Promise<void> {
       if (!active) continue;
       const observed = entry.status.kind === 'running' ? await observeFingerprint(o, launch) : launch;
       if (observed.progressAt !== launch.progressAt) o.renewLease(launch);
-      if (entry.status.kind === 'running') {
+      // A negotiated launch whose token was never handed over has had no agent to time or call stuck: only its lease
+      // bounds it, and its lapse spends no attempt (provider-profile-equivalence 3.4).
+      if (entry.status.kind === 'running' && !undelivered(observed)) {
         if (await checkTimeBudget(o, observed)) continue;
         if (await checkStuck(o, observed)) continue;
       }
       const cur = o.entry(launch.taskId);
       // Expiry with progress in the worktree is a kept release; without it, a failed attempt. See specs/pull-runner "Lease expiry".
-      if (cur.status.kind === 'running' && cur.lease?.launchId === launch.launchId && cur.lease.expiresAt <= now) await o.expireClaim(launch);
+      // A negotiated launch whose token was never handed over is released without spending an attempt (provider-profile-equivalence 3.4).
+      if (cur.status.kind === 'running' && cur.lease?.launchId === launch.launchId && cur.lease.expiresAt <= now && !(await o.expireUndelivered(launch))) await o.expireClaim(launch);
       continue;
     }
 

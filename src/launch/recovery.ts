@@ -130,6 +130,11 @@ export async function recover(o: Orchestrator): Promise<void> {
     if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true });
   }
 
+  // Negotiated bindings (provider-profile-equivalence 3.4) settle from their durable records before parked launches are
+  // inspected or prepared again and before any claim is served: an expired reservation is rolled back, an unexpired
+  // one is reset to reserved with its source brief restored, so the tick completes it afresh for the same worker.
+  await o.recoverNegotiatedBindings();
+
   // Parked launches stay parked; a worktree lost while the daemon was down is prepared again for the same launch.
   for (const launch of store.listLaunches({ status: 'claimable' })) {
     const entry = o.entry(launch.taskId);
@@ -184,6 +189,11 @@ export async function recover(o: Orchestrator): Promise<void> {
       // See specs/crash-recovery "Claimed lease expired while the daemon was down".
       if (entry.status.kind === 'running' && entry.lease && entry.lease.expiresAt <= o.now()) {
         // Startup recovery awaits origin in full (a remote launch's branch tip). See specs/integration-pipeline "The tick never waits for origin".
+        // A negotiated launch whose token never reached its worker spends no attempt (provider-profile-equivalence 3.4).
+        if (await o.expireUndelivered(launch)) {
+          o.log.info('recovery: negotiated launch lease expired before its token was handed over; released', { taskId: launch.taskId, launchId: launch.launchId });
+          continue;
+        }
         const outcome = await o.expireClaim(launch, { awaitOrigin: true });
         o.log.info('recovery: claimed launch lease expired while the daemon was down', { taskId: launch.taskId, launchId: launch.launchId, outcome });
       }

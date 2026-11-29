@@ -245,7 +245,84 @@ export interface PendingBinding {
    * Digests only, never content: this record is served (`publicBinding`) and logged. Absent until staging succeeded.
    */
   artifacts?: BindingArtifacts;
+  /**
+   * Task 3.4: the durable promotion intent, written in its own transaction before the completion step touches the
+   * worktree (removing stale runner files, renaming the staged brief over the source brief). While it is set the launch
+   * is reserved whatever `expiresAt` says (`activeBinding`), so no exact claim or spawn pass can take it with a
+   * half-promoted brief; the bind transaction clears it, and a rollback clears it only after the source brief is back.
+   */
+  promotion?: { revision: string; at: number };
+  /**
+   * Task 3.4: counted preparation failures of this reservation (a staging error, a missing worktree, a digest mismatch,
+   * a gate refusal, an interrupted promotion). At `prepareFailureLimit` the reservation is rolled back.
+   */
+  failures?: { count: number; last: BindingFailureCode; at: number };
 }
+
+/**
+ * Task 3.4: why a preparation try failed, as a stable code. The record is served with the receipt (`publicBinding`), so it
+ * holds only the code: the detail (paths, error text) goes to the log and the operator-side event, never to a worker.
+ */
+export type BindingFailureCode = 'worktreeMissing' | 'stageFailed' | 'stagedUnreadable' | 'digestMismatch' | 'gateRefused' | 'promotionFailed' | 'promotionInterrupted' | 'settleFailed';
+
+/**
+ * Task 3.4: a target a launch's binding preparation failed for, kept on the launch row after the reservation was rolled
+ * back for repeated failures. Until `until` no negotiated claim (nor the preview) binds that launch to that target, so a
+ * worker's poll does not reserve, fail and roll back in a tight loop; other targets stay eligible. No secret.
+ */
+export interface BindingBackoff {
+  target: string;
+  reason: string;
+  at: number;
+  until: number;
+}
+
+/** The identity a backoff is kept for: the target runner, model and serving route. */
+export const targetKeyOf = (t: Pick<BindingTarget, 'runner' | 'model' | 'servingProvider' | 'endpointPolicy'>): string => `${t.runner}|${t.model}|${t.servingProvider ?? ''}|${t.endpointPolicy ?? ''}`;
+
+/** The backoff in force at `now` for a target on a launch, if any. */
+export function backoffFor(launch: { bindingBackoff?: BindingBackoff[] }, target: BindingTarget, now: number): BindingBackoff | undefined {
+  const key = targetKeyOf(target);
+  return launch.bindingBackoff?.find((x) => x.target === key && x.until > now);
+}
+
+/**
+ * Why a pending binding was rolled back (task 3.4), as `launch.bindingRolledBack` records it:
+ * - `expired`: its reservation lifetime ran out before completion (the worker or the daemon went away);
+ * - `preparationFailed`: its artifacts failed `prepareFailureLimit` times;
+ * - `exactClaim`: an exact claim took the launch after the reservation had lapsed.
+ * Rollback never ends the launch or changes its task: launch id, token, attempts and lease owner stay.
+ */
+export type BindingRollbackReason = 'expired' | 'preparationFailed' | 'exactClaim';
+
+/**
+ * Task 3.4: the boundaries between a binding's durable records and its effects on disk or on the wire, in order. The
+ * orchestrator calls its fault hook at each one, so a test can stop the binding there (a crash) and restart; with
+ * `ORCH_CRASH_AT` naming one the daemon exits there with code 137, as `src/crash.ts` does for its points.
+ */
+export const BINDING_FAULT_POINTS = [
+  'binding.afterReserve',
+  'binding.afterStageWrite',
+  'binding.afterStageRecord',
+  'binding.afterIntent',
+  'binding.afterRemove',
+  'binding.afterPromoteJson',
+  'binding.afterPromote',
+  'binding.afterBind',
+  'binding.afterDeliver',
+] as const;
+export type BindingFaultPoint = (typeof BINDING_FAULT_POINTS)[number];
+
+/** What the fault hook throws to stop a binding at a point, as a crash would; the binding code never catches it. */
+export class BindingCrash extends Error {
+  constructor(readonly point: BindingFaultPoint) {
+    super(`binding crash at ${point}`);
+    this.name = 'BindingCrash';
+  }
+}
+
+/** Files a binding's staging or a rollback's restore can leave in `.orchestrator/`: staged briefs and atomic-write temporaries. */
+export const isBindingScratch = (name: string): boolean => /^brief\.(json|md)\.(.+\.staged|.+\.tmp)$/.test(name);
 
 /**
  * The record of a binding's rebuilt target artifacts (task 3.3). `digest` covers the target brief (JSON without its
@@ -351,8 +428,17 @@ export function pendingBindingFor(r: ResolutionResult, f: BindingFacts): Pending
   };
 }
 
-/** A pending binding that still excludes other claims and the spawn pass at `now`. */
+/**
+ * A pending binding that still excludes other claims and the spawn pass at `now`: unexpired, or (task 3.4) mid-promotion
+ * whatever its expiry, since its brief may already be the target's until completion or rollback settles it.
+ */
 export function activeBinding(launch: { pendingBinding?: PendingBinding }, now: number): PendingBinding | undefined {
+  const b = launch.pendingBinding;
+  return b && b.state === 'pending' && (b.expiresAt > now || b.promotion !== undefined) ? b : undefined;
+}
+
+/** A pending binding inside its reservation lifetime: the only kind that may be staged or completed (task 3.4). */
+export function unexpiredBinding(launch: { pendingBinding?: PendingBinding }, now: number): PendingBinding | undefined {
   const b = launch.pendingBinding;
   return b && b.state === 'pending' && b.expiresAt > now ? b : undefined;
 }
@@ -383,15 +469,28 @@ const sameHash = (x: string, y: string): boolean => {
  * live; from then on the runner, model, effort action and commit policy it names are immutable. It keeps the claim-key
  * and credential hashes, so only the reserving worker retrieves the launch again; `publicBinding` drops both.
  */
-export interface BoundBinding extends Omit<PendingBinding, 'state' | 'expiresAt'> {
+export interface BoundBinding extends Omit<PendingBinding, 'state' | 'expiresAt' | 'promotion'> {
   state: 'bound';
   boundAt: number;
+  /**
+   * Task 3.4: when the owner was first answered 200 with the launch token. Until then the token has not been handed
+   * over, so a lease that lapses with no agent call releases the launch without spending an attempt.
+   */
+  deliveredAt?: number;
 }
 
 /** The bound record for a completed reservation; everything the reservation chose is carried over unchanged. */
 export function completeBinding(p: PendingBinding, now: number): BoundBinding {
-  const { state: _state, expiresAt: _expiresAt, ...rest } = p;
+  const { state: _state, expiresAt: _expiresAt, promotion: _promotion, ...rest } = p;
   return { ...rest, state: 'bound', boundAt: now };
+}
+
+/**
+ * Task 3.4: a bound launch whose token never reached its worker: no 200 was served for it and no agent call has used
+ * it. A lease lapse of such a launch spends no attempt.
+ */
+export function undelivered(launch: { binding?: BoundBinding; lastSignal?: string }): boolean {
+  return launch.binding !== undefined && launch.binding.deliveredAt === undefined && (launch.lastSignal === undefined || launch.lastSignal === 'claimed');
 }
 
 /** The hash a binding records for a presented bearer credential; none for an empty one (laptop mode), never a hash of ''. */
