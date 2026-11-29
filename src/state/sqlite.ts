@@ -30,6 +30,7 @@ import type {
 } from './store.js';
 import { readProposedGraph, writeProposedGraph } from './store.js';
 import { bindRow } from './storable.js';
+import { bindingRewriteProblem } from '../launch/negotiation.js';
 
 // Armed after `node:sqlite` has evaluated, so its queued warning is handled before the fallback restore.
 releaseSqliteWarningFilter();
@@ -253,6 +254,9 @@ export class SqliteStore implements Store {
   updateLaunch(launchId: string, patch: Partial<Launch>): void {
     const cur = this.getLaunch(launchId);
     if (!cur) throw new Error(`launch ${launchId} not found`);
+    // A completed negotiated binding and its provenance are immutable (provider-profile-equivalence 5.1).
+    const rewrite = bindingRewriteProblem(cur, patch);
+    if (rewrite) throw new Error(`launch ${launchId}: ${rewrite}`);
     const next = { ...cur, ...patch };
     this.db
       .prepare('UPDATE launches SET status = ?, token = ?, doc = ? WHERE launch_id = ?')

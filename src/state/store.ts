@@ -3,7 +3,7 @@
  * makes a claim, a dedup write, or a transition one transaction.
  */
 import type { RunnerAccess } from '../config.js';
-import type { BindingBackoff, BoundBinding, PendingBinding } from '../launch/negotiation.js';
+import type { BindingBackoff, BoundBinding, PendingBinding, ProfileResolution } from '../launch/negotiation.js';
 import type { Id } from '../graph/model.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
@@ -106,6 +106,14 @@ export interface Launch {
    * store carries it with no schema change.
    */
   binding?: BoundBinding;
+  /**
+   * The final provenance of a negotiated binding (provider-profile-equivalence 5.1): requested selectors, source and
+   * effective profiles, serving route, endpoint-policy and adapter digests, known deployment identity, effort action and
+   * outcome, worker identity, policy digests, rule and warning. Written once, in the transaction that writes `binding`;
+   * never rewritten (`bindingRewriteProblem`). No secret. A row without one is exact, or was bound before 5.1 (its
+   * provenance is then projected from `binding`: `launchProfileResolution`).
+   */
+  profileResolution?: ProfileResolution;
   /**
    * Targets whose binding preparation failed `prepareFailureLimit` times for this launch, each until a time (task 3.4):
    * a negotiated claim and the preview do not bind the launch to them until then. Names and times only.

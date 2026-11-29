@@ -5,6 +5,7 @@
 import * as q from '../graph/query.js';
 import type { Id } from '../graph/model.js';
 import type { Orchestrator } from '../loop/orchestrator.js';
+import { launchProfileResolution, type EffortOutcome, type ProfileResolution } from '../launch/negotiation.js';
 
 export type ReviewView = 'index' | 'task' | 'full';
 
@@ -46,6 +47,8 @@ export interface TaskExtras {
   title: string;
   /** Length of the published job's `changedFiles`; absent when the job has none. */
   changedFileCount?: number;
+  /** Task 5.1: the published launch's binding provenance, when it was negotiated. */
+  profileResolution?: ProfileResolution;
 }
 
 export interface OmittedField {
@@ -63,6 +66,45 @@ export interface IndexEntry {
   summaryLength: number;
   acceptanceCount: number;
   changedFileCount?: number;
+  /** Task 5.1: the substitution warning of the published launch's translated binding, when it had one. */
+  profileWarning?: ReviewProfileWarning;
+}
+
+/** The short warning the index carries for a translated binding: id, effort outcome, requested and effective profiles. */
+export interface ReviewProfileWarning {
+  id: string;
+  bindingId: string;
+  effort: EffortOutcome;
+  requested: string;
+  effective: string;
+  message: string;
+}
+
+/**
+ * The binding provenance of the launch whose work a task published (provider-profile-equivalence task 5.1): read from
+ * that launch's row (`launchProfileResolution`), never re-resolved, so it is the profile the work actually ran under.
+ * Undefined for an exact launch or a task with no published job.
+ */
+export function publishedResolution(orch: Pick<ReviewSource, 'store'>, taskId: Id): ProfileResolution | undefined {
+  const job = orch.store.listJobs({ taskId, status: 'published' }).at(-1);
+  const launch = job ? orch.store.getLaunch(job.launchId) : undefined;
+  return launch ? launchProfileResolution(launch) : undefined;
+}
+
+const withWarning = (w: ReviewProfileWarning | undefined): { profileWarning?: ReviewProfileWarning } => (w ? { profileWarning: w } : {});
+
+function profileWarningOf(r: ProfileResolution | undefined): ReviewProfileWarning | undefined {
+  if (!r?.warning) return undefined;
+  const s = r.source;
+  const e = r.effective;
+  return {
+    id: r.warning.id,
+    bindingId: r.bindingId,
+    effort: r.warning.effort,
+    requested: s ? `${s.runner}/${s.model}/${s.effort}` : '',
+    effective: `${e.runner}/${e.model}/${e.effort === null ? 'none' : e.effort}`,
+    message: r.warning.message,
+  };
 }
 
 export type ReviewAnswer = { status: number; body: Record<string, unknown> };
@@ -187,6 +229,7 @@ export function indexOf(bundle: ReviewBundle, extras: ReadonlyMap<Id, TaskExtras
       summaryLength: whole.length,
       acceptanceCount,
       ...(extra?.changedFileCount !== undefined ? { changedFileCount: extra.changedFileCount } : {}),
+      ...withWarning(profileWarningOf(extra?.profileResolution)),
     };
   });
   const stat = cutStat(bundle.diffStat, cuts.statLines);
@@ -304,11 +347,19 @@ export async function reviewAnswer(orch: ReviewSource, milestoneId: Id, params: 
   if (!r.ok) return { status: 409, body: { ok: false, reason: r.reason } };
   const bundle = r.bundle as unknown as ReviewBundle;
   const facts = await gatherPrevious(orch, bundle);
-  if (params.full) return { status: 200, body: fullOf(bundle, facts) };
+  if (params.full) {
+    // Task 5.1: each closure entry whose published launch was negotiated carries that binding's provenance.
+    const closure = bundle.closure.map((c) => {
+      const r = publishedResolution(orch, c.taskId);
+      return r ? { ...c, profileResolution: r } : c;
+    });
+    return { status: 200, body: fullOf({ ...bundle, closure }, facts) };
+  }
   const extras = new Map<Id, TaskExtras>();
   for (const c of bundle.closure) {
     const changed = orch.store.listJobs({ taskId: c.taskId, status: 'published' }).at(-1)?.changedFiles;
-    extras.set(c.taskId, { title: titleOf(orch, c.taskId), ...(changed ? { changedFileCount: changed.length } : {}) });
+    const r = publishedResolution(orch, c.taskId);
+    extras.set(c.taskId, { title: titleOf(orch, c.taskId), ...(changed ? { changedFileCount: changed.length } : {}), ...(r ? { profileResolution: r } : {}) });
   }
   const cuts: ReviewCuts = {
     statLines: params.statLines ?? orch.config.review.statLines,
@@ -341,6 +392,9 @@ function taskAnswer(orch: ReviewSource, milestoneId: Id, taskId: Id): ReviewAnsw
   };
   const body = report?.body;
   if (body) for (const k of REPORT_FIELDS) if (body[k] !== undefined) entry[k] = body[k];
+  // Task 5.1: the profile the published work ran under, with its substitution warning, when it was negotiated.
+  const resolution = publishedResolution(orch, taskId);
+  if (resolution) entry['profileResolution'] = resolution;
   return {
     status: 200,
     body: {

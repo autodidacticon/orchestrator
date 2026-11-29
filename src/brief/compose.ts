@@ -134,6 +134,21 @@ export function bindingLines(b: BriefBinding): string[] {
   if (b.outcome === 'translated' && b.source) {
     lines.push(`- The task requested runner ${code(b.source.runner)}, model ${code(b.source.model)}, effort ${code(b.source.effort)}; matrix ${code(b.matrix)} rule ${code(b.ruleId ?? '')} translated it for this worker.`);
   }
+  // Task 5.1: the known deployment identity and adapter digest, and what happened to the requested effort.
+  if (t.deployment) {
+    const d = t.deployment;
+    lines.push(`- Deployment: checkpoint ${code(d.checkpointRevision)}${d.quantization ? `, quantization ${code(d.quantization)}` : ''}, runtime ${code(d.runtime)}.`);
+  }
+  if (t.adapterDigest) lines.push(`- Adapter options digest ${code(t.adapterDigest)}.`);
+  const e = b.effort;
+  if (e?.outcome === 'remapped') {
+    const dir = e.direction === 'up' || e.direction === 'down' ? ` ${e.direction}` : '';
+    lines.push(`- Effort remapped${dir} from ${code(e.requested ?? 'none')} to ${code(String(e.effective))}${e.ruleId ? ` by rule ${code(e.ruleId)}` : ''}: a lossy mapping the run's policy allows.`);
+  } else if (e?.kindFallback) {
+    lines.push(`- Effort ${code(String(e.effective))}: requested ${code(e.requested ?? 'none')}, which runner kind ${code(t.runner)} does not accept, so its existing fallback applies.`);
+  } else if (e?.outcome === 'unadjustable') {
+    lines.push(`- Effort unadjustable: requested ${code(e.requested ?? 'none')}; the target has no adjustable effort, so this launch does not run at ${code(e.requested ?? 'none')}.`);
+  }
   if (b.warning) lines.push(`- Warning ${code(b.warning.id)}: ${b.warning.message}`);
   lines.push(`- This launch is bound to that profile (binding ${code(b.bindingId)}). Run it with your own credentials for that runner; none are supplied here.`, '');
   return lines;

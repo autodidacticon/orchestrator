@@ -742,10 +742,15 @@ export interface BriefBinding {
   matrix: string;
   matrixDigest: string;
   policyDigest: string;
-  warning?: { id: string; message: string };
+  /** Task 5.1: the effort provenance, so the brief says remapped or unadjustable rather than only a level. */
+  effort?: EffortProvenance;
+  /** Task 5.1: the worker identity and execution-profile digest the binding was made for; no secret. */
+  worker?: { id: string; executionProfileDigest: string };
+  warning?: { id: string; message: string; effort?: EffortOutcome };
 }
 
 export function briefBindingOf(b: PendingBinding | BoundBinding): BriefBinding {
+  const effort = effortProvenanceOf(b);
   return {
     bindingId: b.bindingId,
     outcome: b.outcome,
@@ -756,8 +761,212 @@ export function briefBindingOf(b: PendingBinding | BoundBinding): BriefBinding {
     matrix: b.matrix,
     matrixDigest: b.matrixDigest,
     policyDigest: b.policyDigest,
-    ...(b.warning ? { warning: { id: b.warning.id, message: b.warning.message } } : {}),
+    effort,
+    worker: { id: b.workerId, executionProfileDigest: b.executionProfileDigest },
+    ...(b.warning ? { warning: { id: b.warning.id, message: b.warning.message, effort: effort.outcome } } : {}),
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Binding provenance (task 5.1)
+
+/**
+ * How the bound effort relates to the requested one (design §3, §8):
+ * - `preserved`: the requested level runs unchanged;
+ * - `remapped`: an explicit rule changed the level (up or down) under `allowLossyEffort`;
+ * - `unadjustable`: the target has no adjustable effort and its binding omits it (`effortAction: omit`). Never shown
+ *   as "running at" the requested level.
+ */
+export type EffortOutcome = 'preserved' | 'remapped' | 'unadjustable';
+
+/** The effort part of a binding's provenance: requested and effective levels, control, action and any allowed loss. */
+export interface EffortProvenance {
+  outcome: EffortOutcome;
+  /** The level the task requested (or its confirmed source default); absent only for an exact binding with no captured source. */
+  requested?: Effort;
+  /** The level the launch runs at; null for an omission binding. */
+  effective: Effort | null;
+  control: BindingTarget['effortControl'];
+  action: BindingTarget['effortAction'];
+  /** True when the effective level is not the requested one: a remap, an omission, or a kind fallback. */
+  lossy: boolean;
+  /**
+   * An exact binding (action `preserve`) whose runner kind's existing fallback changed the level, for instance a Claude
+   * `ultra` request running at `max`, as `effortRequested` records on an exact launch. This is not a matrix remap.
+   */
+  kindFallback?: true;
+  direction?: 'up' | 'down' | 'omitted';
+  /** The rule that changed or dropped the level, when it is not the profile rule. */
+  ruleId?: string;
+}
+
+/**
+ * The provenance a launch document and its `launch.profileBound` event carry for a negotiated binding (design §8;
+ * model-selection delta "Translation warnings and provenance", "Catalog evidence and route accounting"). A pure
+ * projection of the frozen binding record: it is computed once in the bind transaction and never re-resolved, so a
+ * retry, a matrix update or a configuration change reads the same value. No claim-key hash, credential hash or token.
+ * `stage` is `final` for a completed binding; a pending reservation's projection (`provisional`) is only ever served
+ * with a 202 and never persisted.
+ */
+export interface ProfileResolution {
+  version: 1;
+  stage: 'provisional' | 'final';
+  bindingId: string;
+  outcome: 'exact' | 'translated';
+  /** The selectors as the task carried them; absent keys came from confirmed source defaults. */
+  requested: { runner?: RunnerKind; model?: string; effort?: Effort };
+  /** The confirmed source profile the matrix resolved from; absent only for an exact binding of an unregistered model. */
+  source?: SourceProfile;
+  /** The bound target as it executes: runner, author, model, serving route, deployment, effort control/action, adapter digest, commit policy. */
+  effective: BindingTarget;
+  /** Where the bound model is served: the runner, and for OpenCode its serving provider and endpoint policy with its digest. */
+  servingRoute: { runner: RunnerKind; author: string; servingProvider?: string; endpointPolicy?: string; endpointPolicyDigest?: string };
+  /** The known deployment identity (checkpoint revision, quantization, runtime) of a self-hosted or pinned route, when recorded. */
+  deployment?: BindingTarget['deployment'];
+  /** The installed adapter/options digest of the bound inventory entry, when recorded. */
+  adapterDigest?: string;
+  effort: EffortProvenance;
+  /** The worker identity the binding belongs to; never its credential or claim key. */
+  worker: { id: string; attachment?: string; access: 'local' | 'remote'; protocol: number; executionProfileDigest: string };
+  matrix: string;
+  matrixDigest: string;
+  policyDigest: string;
+  graphRev: string;
+  ruleId?: string;
+  effortRuleId?: string;
+  /** The one durable warning of a translated binding; repeats carry the same id. */
+  warning?: { id: string; message: string; effort: EffortOutcome };
+  reservedAt: number;
+  boundAt?: number;
+}
+
+/** The effort outcome of a binding record: keyed on the recorded action, never on a missing effort. */
+export function effortOutcomeOf(b: { target: Pick<BindingTarget, 'effortAction'> }): EffortOutcome {
+  if (b.target.effortAction === 'omit') return 'unadjustable';
+  if (b.target.effortAction === 'remap') return 'remapped';
+  return 'preserved';
+}
+
+function effortProvenanceOf(b: PendingBinding | BoundBinding): EffortProvenance {
+  const t = b.target;
+  const outcome = effortOutcomeOf(b);
+  const loss = b.warning?.effortLoss ?? undefined;
+  const requested = loss?.requested ?? b.source?.effort;
+  const changed = requested !== undefined && t.effort !== null && t.effort !== requested;
+  const kindFallback = outcome === 'preserved' && changed;
+  const direction: EffortProvenance['direction'] =
+    outcome === 'preserved' && !kindFallback
+      ? undefined
+      : (loss?.direction ?? (outcome === 'unadjustable' ? 'omitted' : changed ? (EFFORT_RANK[t.effort!] > EFFORT_RANK[requested!] ? 'up' : 'down') : undefined));
+  const rule = outcome === 'preserved' ? undefined : (b.effortRuleId ?? (outcome === 'unadjustable' ? b.ruleId : undefined));
+  return {
+    outcome,
+    ...(requested !== undefined ? { requested } : {}),
+    effective: t.effort,
+    control: t.effortControl,
+    action: t.effortAction,
+    lossy: outcome !== 'preserved' || kindFallback,
+    ...(kindFallback ? { kindFallback: true as const } : {}),
+    ...(direction ? { direction } : {}),
+    ...(rule ? { ruleId: rule } : {}),
+  };
+}
+
+const EFFORT_RANK: Readonly<Record<Effort, number>> = { low: 0, medium: 1, high: 2, xhigh: 3, max: 4, ultra: 5 };
+
+/** The provenance of a binding record: `final` for a completed binding, `provisional` for a pending reservation. */
+export function profileResolutionOf(b: PendingBinding | BoundBinding): ProfileResolution {
+  const t = b.target;
+  const effort = effortProvenanceOf(b);
+  return {
+    version: 1,
+    stage: b.state === 'bound' ? 'final' : 'provisional',
+    bindingId: b.bindingId,
+    outcome: b.outcome,
+    requested: { ...(b.source?.requested ?? {}) },
+    ...(b.source ? { source: b.source } : {}),
+    effective: t,
+    servingRoute: {
+      runner: t.runner,
+      author: t.author,
+      ...(t.servingProvider !== undefined ? { servingProvider: t.servingProvider } : {}),
+      ...(t.endpointPolicy !== undefined ? { endpointPolicy: t.endpointPolicy } : {}),
+      ...(t.endpointPolicyDigest !== undefined ? { endpointPolicyDigest: t.endpointPolicyDigest } : {}),
+    },
+    ...(t.deployment !== undefined ? { deployment: t.deployment } : {}),
+    ...(t.adapterDigest !== undefined ? { adapterDigest: t.adapterDigest } : {}),
+    effort,
+    worker: { id: b.workerId, ...(b.attachment ? { attachment: b.attachment } : {}), access: b.access, protocol: b.protocol, executionProfileDigest: b.executionProfileDigest },
+    matrix: b.matrix,
+    matrixDigest: b.matrixDigest,
+    policyDigest: b.policyDigest,
+    graphRev: b.graphRev,
+    ...(b.ruleId ? { ruleId: b.ruleId } : {}),
+    ...(b.effortRuleId ? { effortRuleId: b.effortRuleId } : {}),
+    ...(b.warning ? { warning: { id: b.warning.id, message: b.warning.message, effort: effort.outcome } } : {}),
+    reservedAt: b.reservedAt,
+    ...(b.state === 'bound' ? { boundAt: b.boundAt } : {}),
+  };
+}
+
+/**
+ * The final provenance of a launch row: the persisted `profileResolution`, or for a row bound before task 5.1 (a
+ * `binding` without one) its projection from that frozen record. Undefined for an exact, legacy or spawned launch:
+ * a row without binding metadata keeps its historical meaning. Never re-resolves the matrix.
+ */
+export function launchProfileResolution(l: { profileResolution?: ProfileResolution; binding?: BoundBinding }): ProfileResolution | undefined {
+  return l.profileResolution ?? (l.binding ? profileResolutionOf(l.binding) : undefined);
+}
+
+/** The short form status and the review index list for a translated binding's warning. */
+export interface SubstitutionWarning {
+  taskId: string;
+  launchId: string;
+  bindingId: string;
+  warningId: string;
+  effort: EffortOutcome;
+  requested: string;
+  effective: string;
+  message: string;
+}
+
+/** The substitution warning of a launch, or undefined when it has no translated binding. */
+export function substitutionWarningOf(l: { taskId: string; launchId: string; profileResolution?: ProfileResolution; binding?: BoundBinding }): SubstitutionWarning | undefined {
+  const r = launchProfileResolution(l);
+  if (!r?.warning) return undefined;
+  const s = r.source;
+  const e = r.effective;
+  return {
+    taskId: l.taskId,
+    launchId: l.launchId,
+    bindingId: r.bindingId,
+    warningId: r.warning.id,
+    effort: r.warning.effort,
+    requested: s ? `${s.runner}/${s.model}/${s.effort}` : '',
+    effective: `${e.runner}/${e.model}/${e.effort === null ? 'none' : e.effort}`,
+    message: r.warning.message,
+  };
+}
+
+/**
+ * Why a launch update would rewrite a completed binding, or undefined when it does not (task 5.1; pull-runner delta
+ * "Bound profile immutability"). Once a launch has a `binding`, the only change its record accepts is the first
+ * handover time (`deliveredAt`); its `profileResolution`, once written, never changes. The store refuses such a patch,
+ * so no configuration change, retry or recovery path can retarget a bound launch in place.
+ */
+export function bindingRewriteProblem(cur: { binding?: BoundBinding; profileResolution?: ProfileResolution }, patch: { binding?: BoundBinding; profileResolution?: ProfileResolution }): string | undefined {
+  if (cur.binding && 'binding' in patch) {
+    const next = patch.binding;
+    if (next === undefined) return `binding ${cur.binding.bindingId} cannot be removed from its launch`;
+    const { deliveredAt: d1, ...a } = cur.binding;
+    const { deliveredAt: d2, ...c } = next;
+    if (canonicalJson(a) !== canonicalJson(c)) return `binding ${cur.binding.bindingId} is immutable after its first successful claim`;
+    if (d1 !== undefined && d2 !== d1) return `binding ${cur.binding.bindingId} was already handed over`;
+  }
+  if (cur.profileResolution && 'profileResolution' in patch && canonicalJson(patch.profileResolution) !== canonicalJson(cur.profileResolution)) {
+    return `the profile resolution of binding ${cur.profileResolution.bindingId} is immutable`;
+  }
+  return undefined;
 }
 
 /** The digest of a rebuilt artifact set: the brief JSON without its token, the Markdown, and the target settings. */

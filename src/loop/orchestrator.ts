@@ -83,6 +83,11 @@ import {
   boundFields,
   boundView,
   briefBindingOf,
+  launchProfileResolution,
+  profileResolutionOf,
+  substitutionWarningOf,
+  type ProfileResolution,
+  type SubstitutionWarning,
   completeBinding,
   omissionRecordProblems,
   omissionSafeSettings,
@@ -327,6 +332,12 @@ export interface ProfileHeldEntry {
   tasks: number;
 }
 
+/** A launch's final binding provenance as a spread: `{ profileResolution }`, or nothing for an exact launch (task 5.1). */
+function withResolution(l: Launch): { profileResolution?: ProfileResolution } {
+  const r = launchProfileResolution(l);
+  return r ? { profileResolution: r } : {};
+}
+
 export interface StatusReport {
   finished: boolean;
   stalled: boolean;
@@ -357,7 +368,17 @@ export interface StatusReport {
     runner: RunnerKind;
     model?: string;
     effort?: Effort;
+    /**
+     * A negotiated launch's final provenance (provider-profile-equivalence 5.1); absent for an exact launch. Its
+     * `runner`, `model` and `effort` above are the bound ones; an omission binding has no `effort`.
+     */
+    profileResolution?: ProfileResolution;
   }>;
+  /**
+   * One entry per launch with a translated binding, live or not, in creation order: the warning id, the effort outcome
+   * (`preserved`, `remapped` or `unadjustable`) and the message. See docs/profile-resolution-provenance.md.
+   */
+  substitutionWarnings: SubstitutionWarning[];
   /** Health: flagged tasks, why admission is paused, cost and the configured budgets. See specs/health-monitoring. */
   stuck: Id[];
   pausedReason: PausedReason | undefined;
@@ -2462,7 +2483,8 @@ export class Orchestrator implements OrchestratorCore {
       const notOwned = ownershipRefusal(heldRecord, req, credentialHash, held);
       if (notOwned) return notOwned;
       if (opts.taskId && opts.taskId !== held.taskId) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
-      const body = { ...(await this.claimResponse(held, true)), binding: publicBinding(heldRecord) };
+      const resolution = launchProfileResolution(held);
+      const body = { ...(await this.claimResponse(held, true)), binding: publicBinding(heldRecord), ...(resolution ? { profileResolution: resolution } : {}) };
       // Task 3.4: the first 200 is the handover. It is recorded on the row (no event), so a lease that lapses after it
       // is an ordinary expiry, and one that lapses before it spends no attempt.
       if (held.binding && held.binding.deliveredAt === undefined) {
@@ -2675,6 +2697,8 @@ export class Orchestrator implements OrchestratorCore {
       expiresAt: b.expiresAt,
       retryAfterMs: Math.min(1000, Math.max(1, b.expiresAt - this.now())),
       binding: publicBinding(b),
+      // Task 5.1: the reservation's provenance, marked provisional: the final one is persisted only at binding.
+      profileResolution: profileResolutionOf(b),
     };
   }
 
@@ -3122,6 +3146,8 @@ export class Orchestrator implements OrchestratorCore {
       if (this.heldBy(b.workerId)) return undefined;
       const entry = this.entry(cur.taskId);
       const bound = completeBinding({ ...cb, artifacts: { ...artifacts, ...(stale.length ? { removed: stale } : {}) } }, now);
+      // Task 5.1: the final provenance, projected once from the frozen record and written with it.
+      const profileResolution = profileResolutionOf(bound);
       const f = boundFields(b.target);
       this.store.updateLaunch(launchId, {
         status: 'live',
@@ -3131,13 +3157,14 @@ export class Orchestrator implements OrchestratorCore {
         commitPolicy: f.commitPolicy,
         pendingBinding: undefined,
         binding: bound,
+        profileResolution,
         ...(local ? {} : { briefJson, briefMarkdown }),
         worker: { id: b.workerId, claimedAt: now, ...(b.attachment ? { attachment: b.attachment } : {}) },
         progressAt: now,
         lastSignal: 'claimed',
       });
       this.store.setEntry(cur.taskId, { ...entry, lease: { ...entry.lease!, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
-      this.store.appendEvent({ kind: 'launch.profileBound', taskId: cur.taskId, launchId, payload: { ...publicBinding(bound), provisional: { runner: runnerOf(cur), model: cur.model, ...(cur.effort !== undefined ? { effort: cur.effort } : {}), commitPolicy: commitPolicyOf(cur) } } }, now);
+      this.store.appendEvent({ kind: 'launch.profileBound', taskId: cur.taskId, launchId, payload: { ...publicBinding(bound), stage: 'final', profileResolution, provisional: { runner: runnerOf(cur), model: cur.model, ...(cur.effort !== undefined ? { effort: cur.effort } : {}), commitPolicy: commitPolicyOf(cur) } } }, now);
       this.store.appendEvent({ kind: 'launch.claimed', taskId: cur.taskId, launchId, payload: { workerId: b.workerId, access: accessOf(cur), bindingId: b.bindingId } }, now);
       return this.store.getLaunch(launchId);
     });
@@ -3777,6 +3804,7 @@ export class Orchestrator implements OrchestratorCore {
       runner: runnerOf(l),
       model: l.model,
       effort: l.effort,
+      ...withResolution(l),
     }));
     const { claimable, preparing, prepareRetry, ownership, preparingByKind, claimableByKind, counts, run } = this.workFacts();
     const { finished, stalled, paused } = run;
@@ -3797,6 +3825,10 @@ export class Orchestrator implements OrchestratorCore {
       verifying,
       openQuestions,
       liveLaunches,
+      substitutionWarnings: this.store
+        .listLaunches()
+        .map((l) => substitutionWarningOf(l))
+        .filter((w): w is SubstitutionWarning => w !== undefined),
       stuck: liveLaunches.filter((l) => l.stuck).map((l) => l.taskId),
       pausedReason: this.pausedReason(),
       cost: { runUsd: runCostUsd(this.store), byTask: costByTask(this.store), ceilingUsd: ceilingUsd(this.config, this.store), overrides: budgetOverrides(this.store), unpricedLaunches: unpricedLaunches(this.store), unmeteredLaunches: unmeteredLaunches(this.store) },
