@@ -12,7 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
-import { EFFORT_LEVELS_BY_KIND, MODEL_PATTERN, RUNNER_KINDS, effortSchema, type Effort, type RunnerKind, type Selection } from './selection.js';
+import { EFFORT_LEVELS_BY_KIND, MODEL_PATTERN, OPENCODE_MODEL_PATTERN, RUNNER_KINDS, effortSchema, type Effort, type RunnerKind, type Selection } from './selection.js';
 
 /** The policy schema version this daemon reads. */
 export const PROFILE_EQUIVALENCE_VERSION = 1 as const;
@@ -73,13 +73,11 @@ const safeId = z.string().regex(SAFE_ID_PATTERN, { message: 'letters, digits, do
 /**
  * An OpenCode selector with a serving provider and one or more model segments, each of MODEL_PATTERN's shape, so
  * `openrouter/deepseek/deepseek-v4.1-flash-1017` is accepted while empty or traversal segments, whitespace, shell
- * syntax and inline `#variant` are not. Task 1.4 extends selection.ts's OPENCODE_MODEL_PATTERN to the same rule; this
- * local check keeps policy and inventory data independent of that change.
+ * syntax and inline `#variant` are not. This is selection.ts's OPENCODE_MODEL_PATTERN, so policy and inventory data
+ * take exactly the shape graph, import, configuration and price keys take.
  */
 export function isRouteModelId(s: unknown): s is string {
-  if (typeof s !== 'string') return false;
-  const parts = s.split('/');
-  return parts.length >= 2 && parts.every((p) => MODEL_PATTERN.test(p) && p !== '.' && p !== '..');
+  return typeof s === 'string' && OPENCODE_MODEL_PATTERN.test(s);
 }
 
 /** The serving provider of an OpenCode selector: its first segment. */

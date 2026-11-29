@@ -327,6 +327,10 @@ describe('execution profiles', () => {
     expectIssue(profileIssues((p) => delete p.inventory[0].endpointPolicyDigest), 'inventory.0.endpointPolicyDigest', /pins its endpoint policy digest/);
     expectIssue(profileIssues((p) => (p.inventory[1].author = 'openrouter')), 'inventory.1.author', /never a model author/);
     expectIssue(profileIssues((p) => (p.inventory[1].model = 'ollama/kimi')), 'inventory.1.model', /is not served by openrouter/);
+    // Task 1.4: an inventory entry takes the same nested shape as every other surface.
+    for (const bad of ['openrouter//model', 'openrouter/../model', 'openrouter/deepseek/deepseek-v4.1-flash-1017#high', 'openrouter/a b/m', 'openrouter/$(id)/m']) {
+      expectIssue(profileIssues((p) => (p.inventory[0].model = bad)), 'inventory.0.model', /not an opencode provider\/model selector/);
+    }
     const codex = { protocol: 1, runner: 'codex', inventory: [{ runner: 'codex', author: 'deepseek', model: 'gpt-6.2-sol', effortControl: { kind: 'levels', levels: ['high'] } }] };
     const r = parseExecutionProfile(codex);
     expect(r.ok).toBe(false);

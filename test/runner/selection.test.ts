@@ -56,9 +56,9 @@ describe('the opencode kind', () => {
 
 // See specs/model-selection "Run default model and effort".
 describe('model shape per kind', () => {
-  it('takes exactly one slash for opencode and none for the other kinds', () => {
-    for (const ok of ['opencode/big-pickle', 'ollama/qwen3.6:35b-mlx', 'gitlab/duo-chat-fable-5', 'anthropic/claude-opus-5-5']) expect(isModelNameFor('opencode', ok)).toBe(true);
-    for (const bad of ['opencode/a/b', '/x', 'x/', 'a b/c', "a/b'; rm", 'big-pickle', '', 'a/-b']) expect(isModelNameFor('opencode', bad)).toBe(false);
+  it('takes provider/model, with nested model segments, for opencode and no slash for the other kinds', () => {
+    for (const ok of ['opencode/big-pickle', 'ollama/qwen3.6:35b-mlx', 'gitlab/duo-chat-fable-5', 'anthropic/claude-opus-5-5', 'opencode/a/b']) expect(isModelNameFor('opencode', ok)).toBe(true);
+    for (const bad of ['opencode//b', 'opencode/../b', 'opencode/a#high', '/x', 'x/', 'a b/c', "a/b'; rm", 'big-pickle', '', 'a/-b']) expect(isModelNameFor('opencode', bad)).toBe(false);
     expect(isModelNameFor('codex', 'opencode/big-pickle')).toBe(false);
     expect(isModelNameFor('claude-code', 'opencode/big-pickle')).toBe(false);
     expect(isModelNameFor('codex', 'gpt-6-astra')).toBe(true);
@@ -73,7 +73,8 @@ describe('model shape per kind', () => {
   it('accepts either shape where the kind is not yet known', () => {
     expect(isAnyModelName('opencode/big-pickle')).toBe(true);
     expect(isAnyModelName('claude-opus-5-5')).toBe(true);
-    expect(isAnyModelName('opencode/a/b')).toBe(false);
+    expect(isAnyModelName('opencode/a/b')).toBe(true);
+    expect(isAnyModelName('opencode/../b')).toBe(false);
   });
 });
 
@@ -84,7 +85,7 @@ describe('task selectors', () => {
     expect(parseGraph('nodes:\n  - { id: A, deps: [], runner: opencode, model: ollama/qwen3.6:35b-mlx }').nodes.get('A')?.payload).toEqual({ runner: 'opencode', model: 'ollama/qwen3.6:35b-mlx' });
     expect(() => parseGraph('nodes:\n  - { id: A, deps: [], runner: codex, model: opencode/big-pickle }')).toThrow(/model.*not a model for codex/);
     expect(() => parseGraph('nodes:\n  - { id: A, deps: [], runner: opencode, model: big-pickle }')).toThrow(/model.*not a model for opencode/);
-    expect(() => parseGraph('nodes:\n  - { id: A, deps: [], model: opencode/a/b }')).toThrow(/model/);
+    expect(() => parseGraph('nodes:\n  - { id: A, deps: [], model: opencode//b }')).toThrow(/model/);
   });
 
   it('an import label takes a provider/model, and ignores it beside a runner label of another kind', () => {

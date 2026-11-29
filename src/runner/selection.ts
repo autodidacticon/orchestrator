@@ -74,8 +74,20 @@ export interface Selection {
 /** Aliases and ids as the vendors publish them; nothing that could escape the shell template. */
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
-/** OpenCode's `provider/model`: two names of MODEL_PATTERN's shape joined by exactly one slash. */
-export const OPENCODE_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*\/[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+/**
+ * OpenCode's `provider/model`: a serving provider and one or more model segments, each of MODEL_PATTERN's shape,
+ * joined by single slashes (`opencode/big-pickle`, `openrouter/deepseek/deepseek-v4.1-flash-1017`). A segment starts
+ * with a letter or digit, so empty and traversal (`.`, `..`) segments, whitespace, shell syntax, and an inline
+ * `#variant` all fail; effort stays a separate selector. See specs/model-selection "Model shape per kind".
+ */
+export const OPENCODE_MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:-]*)+$/;
+
+/** An OpenCode selector split at its first slash: the serving provider and the model ID kept whole. */
+export function splitOpencodeModel(model: string): { provider: string; model: string } | undefined {
+  if (!OPENCODE_MODEL_PATTERN.test(model)) return undefined;
+  const i = model.indexOf('/');
+  return { provider: model.slice(0, i), model: model.slice(i + 1) };
+}
 
 /** The model shape of each kind. */
 export const MODEL_PATTERN_BY_KIND = { 'claude-code': MODEL_PATTERN, codex: MODEL_PATTERN, opencode: OPENCODE_MODEL_PATTERN } as const satisfies Record<RunnerKind, RegExp>;
@@ -120,7 +132,7 @@ const MODEL_SHAPE = 'letters, digits, dots, colons, underscores, and hyphens, st
 
 /** The model shape a kind takes, in words. */
 export function modelMessage(kind: RunnerKind): string {
-  return kind === 'opencode' ? `an opencode model is provider/model, each part ${MODEL_SHAPE}` : `a model is ${MODEL_SHAPE}`;
+  return kind === 'opencode' ? `an opencode model is provider/model, where model may hold more slash-separated segments, each part ${MODEL_SHAPE}` : `a model is ${MODEL_SHAPE}`;
 }
 
 export const modelSchema = z.string().regex(MODEL_PATTERN, { message: modelMessage('claude-code') });
@@ -132,7 +144,7 @@ export function modelSchemaFor(kind: RunnerKind): z.ZodString {
 }
 
 /** Some kind's model shape: task selectors before their kind is known, and price keys. */
-export const anyModelSchema = z.string().refine(isAnyModelName, { message: `a model is ${MODEL_SHAPE}, or provider/model of those for opencode` });
+export const anyModelSchema = z.string().refine(isAnyModelName, { message: `a model is ${MODEL_SHAPE}, or provider/model (more slash-separated model segments allowed) of those for opencode` });
 export const effortSchema = z.enum(EFFORT_LEVELS_ALL);
 
 /** The effort schema for one kind; the refusal names the kind. */

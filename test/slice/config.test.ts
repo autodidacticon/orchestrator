@@ -601,6 +601,12 @@ describe('the daemon resolves, records, and pins', () => {
     expect(claude.status).toBe(400);
     expect(claude.body).toMatchObject({ key: 'model' });
     expect(readConfigJson(paths.runDir)?.overrides).toEqual({ opencode: { model: 'ollama/qwen3.6:35b-mlx', effort: 'max', dataDir: 'launch' } });
+    // A nested OpenRouter selector goes through the route whole; an unsafe nested one is refused naming the key (provider-profile-equivalence task 1.4).
+    const traversal = await http(set.url, 'PUT', '/v1/config', { opencode: { model: 'openrouter/../model' } });
+    expect(traversal.status).toBe(400);
+    expect(traversal.body).toMatchObject({ key: 'opencode.model' });
+    expect((await http(set.url, 'PUT', '/v1/config', { model: 'openrouter/deepseek/deepseek-v4.1-flash-1017' })).status).toBe(200);
+    expect(readConfigJson(paths.runDir)?.config.model).toEqual({ value: 'openrouter/deepseek/deepseek-v4.1-flash-1017', source: 'argument', applied: true });
     await stopDaemon({ repo, env });
   }, 60_000);
 });
