@@ -26,21 +26,21 @@
       "url": "https://github.com/autodidacticon/orchestrator/issues/240",
       "deps": [],
       "scope": [
-        "`hosts/codex/bin/work.mjs`",
-        "`src/worker/loop.ts`",
-        "`src/worker/http.ts`",
-        "`src/runner/opencode.ts`",
-        "`src/runner/opencode-policy.ts`",
-        "`src/runner/endpoint-policy.ts`",
-        "`src/runner/command.ts`",
-        "`docs/opencode-profile-adapter.md`",
-        "`docs/local-profile-negotiation.md`",
-        "`docs/remote-profile-negotiation.md`",
-        "`docs/provider-profile-equivalence.md`",
-        "`hosts/opencode/README.md`",
-        "`hosts/codex/README.md`",
-        "`test/provider-profile-equivalence/task-7.1/**`",
-        "`openspec/changes/provider-profile-equivalence/evidence/task-7.1.md`"
+        "hosts/codex/bin/work.mjs",
+        "src/worker/loop.ts",
+        "src/worker/http.ts",
+        "src/runner/opencode.ts",
+        "src/runner/opencode-policy.ts",
+        "src/runner/endpoint-policy.ts",
+        "src/runner/command.ts",
+        "docs/opencode-profile-adapter.md",
+        "docs/local-profile-negotiation.md",
+        "docs/remote-profile-negotiation.md",
+        "docs/provider-profile-equivalence.md",
+        "hosts/opencode/README.md",
+        "hosts/codex/README.md",
+        "test/provider-profile-equivalence/task-7.1/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-7.1.md"
       ],
       "assignees": [
         "autodidacticon"
@@ -53,18 +53,18 @@
         "GH-240"
       ],
       "scope": [
-        "`hosts/codex/bin/work.mjs`",
-        "`hosts/claude-code/workflows/work.js`",
-        "`src/worker/loop.ts`",
-        "`src/worker/http.ts`",
-        "`src/loop/orchestrator.ts`",
-        "`src/launch/negotiation.ts`",
-        "`src/operator/routes.ts`",
-        "`docs/local-profile-negotiation.md`",
-        "`docs/remote-profile-negotiation.md`",
-        "`docs/negotiated-binding-lifecycle.md`",
-        "`test/provider-profile-equivalence/task-7.2/**`",
-        "`openspec/changes/provider-profile-equivalence/evidence/task-7.2.md`"
+        "hosts/codex/bin/work.mjs",
+        "hosts/claude-code/workflows/work.js",
+        "src/worker/loop.ts",
+        "src/worker/http.ts",
+        "src/loop/orchestrator.ts",
+        "src/launch/negotiation.ts",
+        "src/operator/routes.ts",
+        "docs/local-profile-negotiation.md",
+        "docs/remote-profile-negotiation.md",
+        "docs/negotiated-binding-lifecycle.md",
+        "test/provider-profile-equivalence/task-7.2/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-7.2.md"
       ],
       "assignees": [
         "autodidacticon"
@@ -75,14 +75,14 @@
       "url": "https://github.com/autodidacticon/orchestrator/issues/242",
       "deps": [],
       "scope": [
-        "`test/agents/**`",
-        "`test/slice/harness.ts`",
-        "`test/slice/codex-work.test.ts`",
-        "`test/host/work-loop.test.ts`",
-        "`test/profile-equivalence-e2e/**`",
-        "`test/provider-profile-equivalence/task-4.1/local-loop.test.ts`",
-        "`test/provider-profile-equivalence/task-7.3/**`",
-        "`openspec/changes/provider-profile-equivalence/evidence/task-7.3.md`"
+        "test/agents/**",
+        "test/slice/harness.ts",
+        "test/slice/codex-work.test.ts",
+        "test/host/work-loop.test.ts",
+        "test/profile-equivalence-e2e/**",
+        "test/provider-profile-equivalence/task-4.1/local-loop.test.ts",
+        "test/provider-profile-equivalence/task-7.3/**",
+        "openspec/changes/provider-profile-equivalence/evidence/task-7.3.md"
       ],
       "assignees": [
         "autodidacticon"
@@ -97,20 +97,21 @@
         "GH-241"
       ],
       "scope": [
-        "`scripts/verify-profile-equivalence.mjs`",
-        "`docs/profile-equivalence-acceptance.md`",
-        "`docs/profile-equivalence-validation.md`",
-        "`docs/provider-profile-equivalence.md`",
-        "`test/profile-equivalence-e2e/**`",
-        "`test/provider-profile-equivalence/task-7.4/**`",
-        "`openspec/changes/provider-profile-equivalence/tasks.md`",
-        "`openspec/changes/provider-profile-equivalence/proposal.md`",
-        "`openspec/changes/provider-profile-equivalence/design.md`",
-        "`openspec/changes/provider-profile-equivalence/adversarial-review.md`",
-        "`openspec/changes/provider-profile-equivalence/specs/**`",
-        "`openspec/changes/provider-profile-equivalence/execution-issues.md`",
-        "`openspec/changes/provider-profile-equivalence/execution-scopes.json`",
-        "`openspec/changes/provider-profile-equivalence/evidence/task-7.4.md`"
+        "scripts/verify-profile-equivalence.mjs",
+        "docs/profile-equivalence-acceptance.md",
+        "docs/profile-equivalence-validation.md",
+        "docs/provider-profile-equivalence.md",
+        "test/profile-equivalence-e2e/**",
+        "test/provider-profile-equivalence/task-7.4/**",
+        "openspec/changes/provider-profile-equivalence/tasks.md",
+        "openspec/changes/provider-profile-equivalence/proposal.md",
+        "openspec/changes/provider-profile-equivalence/design.md",
+        "openspec/changes/provider-profile-equivalence/adversarial-review.md",
+        "openspec/changes/provider-profile-equivalence/specs/**",
+        "openspec/changes/provider-profile-equivalence/execution-issues.md",
+        "openspec/changes/provider-profile-equivalence/execution-scopes.json",
+        "openspec/changes/provider-profile-equivalence/evidence/task-7.4.md",
+        "test/fixtures/equivalence/e2e/acceptance-manifest.json"
       ],
       "assignees": [
         "autodidacticon"
@@ -155,5 +156,6 @@
       "assignedAsExternal": [],
       "ignoredLabels": []
     }
-  }
+  },
+  "scopeNormalization": "Issue scopes use literal path bullets; importer retains Markdown backticks as literal characters."
 }
