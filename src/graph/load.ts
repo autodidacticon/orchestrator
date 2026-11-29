@@ -41,6 +41,12 @@ const nodeSchema = z
     effort: effortSchema.optional(),
     /** The runner kind for this task's launches, over the run default; stays in the payload. See specs/model-selection "Task selectors". */
     runner: z.enum(RUNNER_KINDS).optional(),
+    /**
+     * `exact` keeps this task's profile exact in every mode: a pull worker on another runner cannot translate it. Any other
+     * value is refused rather than ignored, so a typo cannot silently make an exact task portable. See
+     * openspec/changes/provider-profile-equivalence specs/model-selection "Exact task profile escape hatch".
+     */
+    profilePolicy: z.literal('exact', { errorMap: () => ({ message: 'profilePolicy must be "exact" when set' }) }).optional(),
   })
   .passthrough()
   // With the task's own kind known the model takes that kind's shape; otherwise any kind's, bound when the launch is prepared.

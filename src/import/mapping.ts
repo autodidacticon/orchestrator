@@ -105,6 +105,25 @@ function selectorsOf(i: { id: string; labels?: string[] }, ignored: Array<{ id: 
   return out;
 }
 
+/** The only value a `profile-policy:` label may carry. See specs/graph-import "Exact profile selector label". */
+export const PROFILE_POLICY_EXACT = 'exact';
+
+/**
+ * A case-insensitive `profile-policy:` prefix sets `profilePolicy: exact` when every such label's value is exactly
+ * `exact` (trimmed; the value is case-sensitive like the other selector values). Unlike a selector label, a bad value is
+ * not ignored: it is collected and fails the whole import, because dropping it would silently make an exact task portable.
+ */
+function profilePolicyOf(i: { id: string; labels?: string[] }, invalid: Array<{ id: string; label: string }>): { profilePolicy?: 'exact' } {
+  let exact = false;
+  for (const label of i.labels ?? []) {
+    const m = /^profile-policy:(.*)$/i.exec(label);
+    if (!m) continue;
+    if (m[1]!.trim() === PROFILE_POLICY_EXACT) exact = true;
+    else invalid.push({ id: i.id, label });
+  }
+  return exact ? { profilePolicy: 'exact' } : {};
+}
+
 export class ImportError extends Error {
   constructor(
     message: string,
@@ -178,6 +197,7 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
   const nodes: GraphFileNode[] = [];
   const summary: ImportSummary = { tasks: 0, external: 0, milestones: 0, missingCriteria: [], unknownExternal: [], inProgressAsExternal: [], assignedAsExternal: [], ignoredLabels: [] };
   const externalIds = new Set<string>();
+  const invalidPolicy: Array<{ id: string; label: string }> = [];
 
   const payloadOf = (i: IssueRecord) => {
     const { description, acceptanceCriteria, scope } = splitDescription(i.description, options.criteriaHeading, options.scopeHeading);
@@ -188,6 +208,7 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
       ...(scope ? { scope } : {}),
       ...(i.labels ? { labels: i.labels } : {}),
       ...selectorsOf(i, summary.ignoredLabels),
+      ...profilePolicyOf(i, invalidPolicy),
       // Linear's 0 means no priority; every other value passes through unchanged. See specs/graph-import "Priority normalisation".
       ...(i.priority !== undefined && i.priority !== 0 ? { priority: i.priority } : {}),
       ...(i.url ? { url: i.url } : {}),
@@ -253,6 +274,12 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
     trackerState: rootRec?.state ?? 'unknown',
   });
   summary.milestones = 1;
+
+  // Fails before any graph is written, so the active graph stays. Checked on external issues too: fail closed.
+  if (invalidPolicy.length > 0) {
+    const list = invalidPolicy.map((p) => `${p.id} (${JSON.stringify(p.label)})`).join(", ");
+    throw new ImportError(`invalid profile-policy label: ${list}; the only supported value is profile-policy:${PROFILE_POLICY_EXACT}`, { invalidProfilePolicy: invalidPolicy });
+  }
 
   const ordered = [...nodes.filter((n) => n.kind === 'external'), ...nodes.filter((n) => n.kind === 'task'), ...nodes.filter((n) => n.kind === 'milestone')];
   const content = toYaml({ nodes: ordered });

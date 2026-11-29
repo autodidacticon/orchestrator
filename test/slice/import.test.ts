@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { mapIssues } from '../../src/import/mapping.js';
+import { ImportError, mapIssues } from '../../src/import/mapping.js';
 import { makeSlice, single, type SliceHarness } from './harness.js';
 
 let h: SliceHarness | undefined;
@@ -37,6 +37,36 @@ describe('graph import route', () => {
     expect(invalid.body).toMatchObject({ code: 'cycle', details: { path: ['A', 'B', 'A'] } });
     expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
     expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(2);
+  });
+
+  // See openspec/changes/provider-profile-equivalence specs/graph-import "Exact profile selector label" (task 2.2).
+  it('an exact task is adopted with its selectors; an invalid profile policy leaves the active graph unchanged', async () => {
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, config: { leaseTtlMs: 60_000 } });
+    h.orch.pause();
+    const epic = (policyLabel: string) => ({
+      root: 'GH-1',
+      issues: [
+        { id: 'GH-1', title: 'Epic', state: 'open', blockedBy: [] },
+        { id: 'GH-2', title: 'Exact', parent: 'GH-1', state: 'open', blockedBy: [], description: 'D.\n\n## Acceptance criteria\n- works', labels: ['runner:claude-code', 'model:claude-opus-5-5', 'effort:high', policyLabel] },
+      ],
+    });
+    const adopted = await putGraph(h, { content: mapIssues(epic('profile-policy:exact')).content });
+    expect(adopted.body).toMatchObject({ accepted: true });
+    const rev = h.orch.graph().rev;
+    expect(rev).toBe(adopted.body['rev']);
+    expect(h.orch.graph().nodes.get('GH-2')?.payload).toMatchObject({ runner: 'claude-code', model: 'claude-opus-5-5', effort: 'high', profilePolicy: 'exact' });
+    const before = readFileSync(h.graphPath, 'utf8');
+
+    // The import tool maps before it writes: a typo throws, so nothing reaches the graph route.
+    expect(() => mapIssues(epic('profile-policy:excat'))).toThrow(ImportError);
+    // A graph written by hand with the same typo is refused by the route, and nothing is written.
+    const typo = await putGraph(h, { content: before.replace('profilePolicy: exact', 'profilePolicy: excat') });
+    expect(typo.status).toBe(400);
+    expect(typo.body).toMatchObject({ code: 'schema' });
+    expect(String(typo.body['error'])).toMatch(/GH-2.*profilePolicy|profilePolicy.*GH-2/);
+    expect(h.orch.graph().rev).toBe(rev);
+    expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
+    expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
   });
 
   it('an imported epic whose children declare overlapping scopes launches them one at a time', async () => {

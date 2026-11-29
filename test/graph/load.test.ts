@@ -89,6 +89,23 @@ describe('graph loading', () => {
     }
   });
 
+  // See openspec/changes/provider-profile-equivalence specs/model-selection "Exact task profile escape hatch".
+  it('profilePolicy exact loads into the payload with the selectors; any other value is refused naming the node', () => {
+    const g = parseGraph(`nodes:\n  - { id: X, deps: [], runner: claude-code, model: claude-opus-5-5, effort: high, profilePolicy: exact }`);
+    expect(g.nodes.get('X')?.payload).toEqual({ runner: 'claude-code', model: 'claude-opus-5-5', effort: 'high', profilePolicy: 'exact' });
+    for (const bad of ['excat', 'Exact', '""', 'null', 'true', 'portable', '[exact]']) {
+      try {
+        parseGraph(`nodes:\n  - { id: A, deps: [] }\n  - { id: T9, deps: [A], profilePolicy: ${bad} }`);
+        expect.unreachable(bad);
+      } catch (err) {
+        const e = err as GraphValidationError;
+        expect(e.code).toBe('schema');
+        expect(e.message).toMatch(/node "T9"/);
+        expect(e.message).toMatch(/profilePolicy/);
+      }
+    }
+  });
+
   it('scope loads into the payload; a malformed scope is rejected naming the node', () => {
     const g = parseGraph(`nodes:\n  - { id: A, deps: [], scope: ["src/api/**", "package.json"] }\n  - { id: B, deps: [] }`);
     expect(g.nodes.get('A')?.payload).toEqual({ scope: ['src/api/**', 'package.json'] });

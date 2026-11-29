@@ -162,6 +162,17 @@ One record per issue you fetched, including the root:
   a task runs with the run's defaults (the run's runner kind, and that kind's default model at
   `medium`, changeable with `configure`). A label whose value is not recognised is left as a
   plain label and reported under `ignoredLabels`.
+- A fourth label, `profile-policy:exact` (the prefix is case-insensitive; `exact` is the only
+  value), is the exact-task escape hatch. It stays in `labels`, sets `profilePolicy: exact`
+  beside the task's runner, model and effort without changing them, and keeps that profile
+  exact in every mode: a pull worker on another runner is told the task is incompatible and
+  never runs a translated profile, and the task stays available to a matching worker. Use it
+  when the runner or model is a hard requirement (a required tool, a provider restriction,
+  compliance); a plain `runner:` label is a preference that pull-mode provider equivalence may
+  translate once the operator enables it (it is off by default). Any other `profile-policy:`
+  value is never ignored: the import fails naming the issue and the label, and the active
+  graph is left unchanged. Correct the label on the issue and import again; deleting it would
+  make the task portable.
 
 ## 4. Import
 
@@ -190,7 +201,9 @@ owners), then the summary: counts of tasks, external nodes, and milestones; any
 and that the task will use the run default); the tasks missing acceptance criteria, which
 will block at ready until someone adds them; any unknown external blockers; and whether the
 graph was accepted by the daemon. If the import was rejected as an incompatible reload, show
-the reasons and suggest cancelling the affected tasks first.
+the reasons and suggest cancelling the affected tasks first. If the import failed on a `profile-policy:` label, show the issue and label
+from the error and ask the user to correct it on the tracker (or confirm removing it, which
+makes the task portable) before importing again.
 
 **Held tasks.** Call `status` after the import. When `status.profiles` has an entry with
 `held: true`, tell the user how many tasks it holds (its `tasks`) and that the daemon will not

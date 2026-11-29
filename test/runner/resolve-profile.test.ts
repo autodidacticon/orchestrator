@@ -4,6 +4,8 @@ import { endpointPolicyDigestOf } from '../../src/runner/endpoint-policy.js';
 import { endpointPolicySchema, parseExecutionProfile, parseProfileEquivalencePolicy, type ExecutionProfile, type ResolutionResult } from '../../src/runner/equivalence.js';
 import { captureSource, exactSelection, intersectControl, resolveProfile, type ProfileResolutionInput, type RunMode, type SourceDefault, type TaskSelectors } from '../../src/runner/resolve-profile.js';
 import { DEFAULT_MODEL_BY_KIND, type RunnerKind } from '../../src/runner/selection.js';
+import { parseGraph } from '../../src/graph/load.js';
+import { ImportError, mapIssues } from '../../src/import/mapping.js';
 
 // See openspec/changes/provider-profile-equivalence task 1.3, design §1, §3, §5 and specs/model-selection.
 
@@ -528,5 +530,43 @@ describe('purity', () => {
     const args = input({ model: 'opus', effort: 'high' }, { worker: CODEX_WORKER });
     expect('registry' in args).toBe(false);
     expect(resolveProfile(args).outcome).toBe('translated');
+  });
+});
+
+// Task 2.2: the import label reaches the resolver unchanged and blocks translation (specs/graph-import "Exact profile
+// selector label", specs/model-selection "Exact task profile escape hatch").
+describe('profile-policy:exact from import to resolver', () => {
+  const labels = ['runner:claude-code', 'model:claude-opus-5-5', 'effort:high'];
+  const importedPayload = (extra: string[]): TaskSelectors => {
+    const mapped = mapIssues({
+      root: 'E',
+      issues: [
+        { id: 'E', title: 'epic', state: 'open', blockedBy: [] },
+        { id: 'X', parent: 'E', state: 'open', description: 'X.\n\n## Acceptance criteria\n- x', blockedBy: [], labels: [...labels, ...extra] },
+      ],
+    });
+    return parseGraph(mapped.content).nodes.get('X')!.payload as TaskSelectors;
+  };
+  const opus = { runner: 'claude-code', model: 'claude-opus-5-5', effort: 'high' };
+
+  it('an exact task stays exact for a matching worker and is refused, untranslated, to an alternate one', () => {
+    const t = importedPayload(['Profile-Policy:exact']);
+    expect(t).toMatchObject({ ...opus, profilePolicy: 'exact' });
+    const refused = unavailable(resolveProfile(input(t, { worker: CODEX_WORKER })));
+    expect(refused.reason).toBe('exact-policy');
+    expect(refused).not.toHaveProperty('effective');
+    expect(resolveProfile(input(t, { worker: CLAUDE_WORKER }))).toMatchObject({ outcome: 'exact', basis: 'exact-policy', selection: opus });
+    // Spawn and mixed keep the exact selection too.
+    for (const mode of ['spawn', 'mixed'] as const) expect(resolveProfile(input(t, { mode, worker: CLAUDE_WORKER }))).toMatchObject({ outcome: 'exact', selection: opus });
+  });
+
+  it('the same task without the label is portable: an explicit runner alone does not prohibit translation', () => {
+    const t = importedPayload([]);
+    expect(t).not.toHaveProperty('profilePolicy');
+    expect(translated(resolveProfile(input(t, { worker: CODEX_WORKER }))).effective).toMatchObject({ runner: 'codex' });
+  });
+
+  it('a misspelled policy never reaches the resolver: the import fails', () => {
+    expect(() => importedPayload(['profile-policy:excat'])).toThrow(ImportError);
   });
 });

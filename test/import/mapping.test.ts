@@ -145,6 +145,68 @@ describe('mapping rules', () => {
     expect(parseGraph(r.content).nodes.get('X')?.payload).toMatchObject({ runner: 'codex' });
   });
 
+  // See openspec/changes/provider-profile-equivalence specs/graph-import "Exact profile selector label".
+  describe('profile-policy label', () => {
+    const issues = (labels: string[], state: 'open' | 'done' = 'open') => ({
+      root: 'E',
+      issues: [
+        { id: 'E', title: 'epic', state: 'open', blockedBy: [] },
+        { id: 'GH-9', parent: 'E', state, description: 'X.\n\n## Acceptance criteria\n- x', blockedBy: [], labels },
+        { id: 'GH-10', parent: 'E', state: 'open', description: 'Y.\n\n## Acceptance criteria\n- y', blockedBy: [], labels: ['runner:codex'] },
+      ],
+    });
+
+    it('profile-policy:exact keeps all four labels and carries the three selectors plus profilePolicy: exact', () => {
+      const four = ['runner:claude-code', 'model:claude-opus-5-5', 'effort:high', 'profile-policy:exact'];
+      const r = mapIssues(issues(four));
+      const node = r.nodes.find((n) => n.id === 'GH-9')!;
+      expect(node).toMatchObject({ labels: four, runner: 'claude-code', model: 'claude-opus-5-5', effort: 'high', profilePolicy: 'exact' });
+      expect(r.summary.ignoredLabels).toEqual([]);
+      expect(parseGraph(r.content).nodes.get('GH-9')?.payload).toMatchObject({ labels: four, runner: 'claude-code', model: 'claude-opus-5-5', effort: 'high', profilePolicy: 'exact' });
+      // Other tasks are untouched.
+      expect(r.nodes.find((n) => n.id === 'GH-10')).not.toHaveProperty('profilePolicy');
+    });
+
+    it('the prefix is case-insensitive and the value is trimmed; the label alone sets no selector', () => {
+      for (const label of ['Profile-Policy:exact', 'PROFILE-POLICY: exact ']) {
+        const node = mapIssues(issues([label])).nodes.find((n) => n.id === 'GH-9')!;
+        expect(node).toMatchObject({ profilePolicy: 'exact', labels: [label] });
+        for (const k of ['runner', 'model', 'effort']) expect(node).not.toHaveProperty(k);
+      }
+      // Repeating a valid label is harmless.
+      expect(mapIssues(issues(['profile-policy:exact', 'profile-policy:exact'])).nodes.find((n) => n.id === 'GH-9')).toMatchObject({ profilePolicy: 'exact' });
+    });
+
+    it('an unsupported value fails the import naming the issue and label, even beside a valid one or on an external issue', () => {
+      for (const [labels, state] of [
+        [['profile-policy:excat'], 'open'],
+        [['profile-policy:'], 'open'],
+        [['profile-policy:EXACT'], 'open'],
+        [['profile-policy:portable'], 'open'],
+        [['profile-policy:exact', 'Profile-Policy:excat'], 'open'],
+        [['profile-policy:excat'], 'done'],
+      ] as const) {
+        try {
+          mapIssues(issues([...labels], state));
+          expect.unreachable(labels.join(','));
+        } catch (err) {
+          expect(err).toBeInstanceOf(ImportError);
+          const e = err as ImportError;
+          const bad = labels.find((l) => l.split(':')[1]!.trim() !== 'exact')!;
+          expect(e.message).toContain('GH-9');
+          expect(e.message).toContain(JSON.stringify(bad));
+          expect(e.details).toEqual({ invalidProfilePolicy: [{ id: 'GH-9', label: bad }] });
+        }
+      }
+    });
+
+    it('a label that only resembles the prefix is a plain label', () => {
+      const r = mapIssues(issues(['profile-policy-exact', 'policy:exact']));
+      expect(r.nodes.find((n) => n.id === 'GH-9')).not.toHaveProperty('profilePolicy');
+      expect(r.summary.ignoredLabels).toEqual([]);
+    });
+  });
+
   it("the root's description and acceptance criteria ride on the milestone", () => {
     const r = mapIssues({
       root: 'E',
