@@ -99,7 +99,24 @@ export function parseNegotiation(f: NegotiationFields): { ok: true; value: Negot
   if (typeof key !== 'string' || key.length < CLAIM_KEY_MIN || key.length > CLAIM_KEY_MAX || key.trim() !== key) {
     return { ok: false, refusal: refusal(400, 'invalidNegotiation', `claimKey must be a string of ${CLAIM_KEY_MIN} to ${CLAIM_KEY_MAX} characters without surrounding whitespace`, { field: 'claimKey' }) };
   }
-  const p = f.executionProfile;
+  const parsed = parseProfileField(f.executionProfile);
+  if (!parsed.ok) return parsed;
+  const expected: NegotiationRequest['expected'] = {};
+  for (const k of ['graphRev', 'policyDigest'] as const) {
+    const v = f[k];
+    if (v === undefined) continue;
+    if (typeof v !== 'string' || !REVISION.test(v)) return { ok: false, refusal: refusal(400, 'invalidNegotiation', `${k} must be a revision string`, { field: k }) };
+    expected[k] = v;
+  }
+  return { ok: true, value: { executionProfile: parsed.value, keyHash: secretHash(key), expected } };
+}
+
+/**
+ * Validate an `executionProfile` field on its own: the protocol this daemon speaks, then the profile schema and its
+ * digest. Shared by the negotiated claim and the read-only claims preview, which takes no claim key. A refusal names
+ * the field.
+ */
+export function parseProfileField(p: unknown): { ok: true; value: ExecutionProfile } | { ok: false; refusal: NegotiationRefusal } {
   if (p === null || typeof p !== 'object' || Array.isArray(p)) return { ok: false, refusal: refusal(400, 'invalidNegotiation', 'executionProfile must be an object', { field: 'executionProfile' }) };
   const protocol = (p as Record<string, unknown>)['protocol'];
   if (protocol !== EXECUTION_PROFILE_PROTOCOL) {
@@ -122,14 +139,7 @@ export function parseNegotiation(f: NegotiationFields): { ok: true; value: Negot
       }),
     };
   }
-  const expected: NegotiationRequest['expected'] = {};
-  for (const k of ['graphRev', 'policyDigest'] as const) {
-    const v = f[k];
-    if (v === undefined) continue;
-    if (typeof v !== 'string' || !REVISION.test(v)) return { ok: false, refusal: refusal(400, 'invalidNegotiation', `${k} must be a revision string`, { field: k }) };
-    expected[k] = v;
-  }
-  return { ok: true, value: { executionProfile: parsed.value, keyHash: secretHash(key), expected } };
+  return { ok: true, value: parsed.value };
 }
 
 /** The run's facts a negotiated request is checked against. */
@@ -149,7 +159,7 @@ const routeKey = (t: { runner: string; servingProvider?: string; endpointPolicy?
  * allowed-target policy for every inventory entry. Each entry is authorized on its own: one allowed author behind a
  * gateway never authorizes another, and an inventory can narrow the run's targets but never widen them.
  */
-export function checkNegotiation(req: NegotiationRequest, ctx: NegotiationContext): NegotiationRefusal | undefined {
+export function checkNegotiation(req: Pick<NegotiationRequest, 'executionProfile' | 'expected'>, ctx: NegotiationContext): NegotiationRefusal | undefined {
   const p = req.executionProfile;
   if (ctx.kinds !== undefined && !ctx.kinds.includes(p.runner)) {
     return refusal(400, 'invalidNegotiation', `executionProfile.runner ${p.runner} is outside this request's runner filter ${ctx.kinds.join(', ')}`, { field: 'executionProfile.runner' });
@@ -233,41 +243,31 @@ export interface BindingFacts {
   commitPolicyFor: (kind: RunnerKind) => CommitPolicy;
 }
 
-/** The record for a binding resolution, or undefined when the resolution grants this worker nothing. */
-export function pendingBindingFor(r: ResolutionResult, f: BindingFacts): PendingBinding | undefined {
-  const base = {
-    state: 'pending' as const,
-    bindingId: f.bindingId,
-    workerId: f.workerId,
-    ...(f.attachment ? { attachment: f.attachment } : {}),
-    access: f.access,
-    keyHash: f.request.keyHash,
-    protocol: f.request.executionProfile.protocol,
-    executionProfileDigest: f.request.executionProfile.digest,
-    matrix: f.policy.matrix,
-    matrixDigest: f.matrixDigest,
-    policyDigest: f.policyDigest,
-    graphRev: f.graphRev,
-    reservedAt: f.now,
-    expiresAt: f.now + f.ttlMs,
-  };
+/**
+ * What a resolution binds for a negotiating worker: the outcome, the target as it will execute, and the provenance;
+ * undefined when the resolution grants this worker nothing. The one eligibility rule shared by the claim's
+ * reservation (`pendingBindingFor`) and the read-only preview (task 2.3): a translated profile, or an exact one for a
+ * negotiating worker that matches the source. The gates' other exact answers belong to the exact claim path.
+ */
+export function bindingOf(
+  r: ResolutionResult,
+  profile: ExecutionProfile,
+  commitPolicyFor: (kind: RunnerKind) => CommitPolicy,
+): Pick<PendingBinding, 'outcome' | 'source' | 'target' | 'ruleId' | 'effortRuleId' | 'warning'> | undefined {
   if (r.outcome === 'translated') {
     return {
-      ...base,
       outcome: 'translated',
       source: r.source,
-      target: { ...r.effective, commitPolicy: f.commitPolicyFor(r.effective.runner) },
+      target: { ...r.effective, commitPolicy: commitPolicyFor(r.effective.runner) },
       ruleId: r.ruleId,
       ...(r.effortRuleId ? { effortRuleId: r.effortRuleId } : {}),
       warning: r.warning,
     };
   }
-  // Only a negotiating worker that matches the source binds exactly; the gates' exact answers are for other paths.
   if (r.outcome === 'exact' && r.basis === 'matching-worker') {
     const s = r.selection;
-    const entry = f.request.executionProfile.inventory.find((e) => e.model === s.model) ?? f.request.executionProfile.inventory[0]!;
+    const entry = profile.inventory.find((e) => e.model === s.model) ?? profile.inventory[0]!;
     return {
-      ...base,
       outcome: 'exact',
       ...(r.source ? { source: r.source } : {}),
       target: {
@@ -282,11 +282,34 @@ export function pendingBindingFor(r: ResolutionResult, f: BindingFacts): Pending
         effortControl: 'controlled',
         effortAction: 'preserve',
         ...(entry.adapterDigest !== undefined ? { adapterDigest: entry.adapterDigest } : {}),
-        commitPolicy: f.commitPolicyFor(s.runner),
+        commitPolicy: commitPolicyFor(s.runner),
       },
     };
   }
   return undefined;
+}
+
+/** The record for a binding resolution, or undefined when the resolution grants this worker nothing. */
+export function pendingBindingFor(r: ResolutionResult, f: BindingFacts): PendingBinding | undefined {
+  const bound = bindingOf(r, f.request.executionProfile, f.commitPolicyFor);
+  if (!bound) return undefined;
+  return {
+    state: 'pending',
+    bindingId: f.bindingId,
+    workerId: f.workerId,
+    ...(f.attachment ? { attachment: f.attachment } : {}),
+    access: f.access,
+    keyHash: f.request.keyHash,
+    protocol: f.request.executionProfile.protocol,
+    executionProfileDigest: f.request.executionProfile.digest,
+    ...bound,
+    matrix: f.policy.matrix,
+    matrixDigest: f.matrixDigest,
+    policyDigest: f.policyDigest,
+    graphRev: f.graphRev,
+    reservedAt: f.now,
+    expiresAt: f.now + f.ttlMs,
+  };
 }
 
 /** A pending binding that still excludes other claims and the spawn pass at `now`. */

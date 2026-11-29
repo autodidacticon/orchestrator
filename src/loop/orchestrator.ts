@@ -56,8 +56,8 @@ import { FINGERPRINT_PATTERN } from '../workspace/fingerprint.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
 import { exactSelection, resolveProfile, type SourceDefault } from '../runner/resolve-profile.js';
-import type { ResolutionResult } from '../runner/equivalence.js';
-import { activeBinding, checkNegotiation, type NegotiationFields, type NegotiationRequest, parseNegotiation, type PendingBinding, pendingBindingFor, publicBinding, refusal, sameKey } from '../launch/negotiation.js';
+import type { ExecutionProfile, ResolutionResult } from '../runner/equivalence.js';
+import { activeBinding, bindingOf, checkNegotiation, type NegotiationFields, type NegotiationRequest, parseNegotiation, parseProfileField, type PendingBinding, pendingBindingFor, publicBinding, refusal, sameKey } from '../launch/negotiation.js';
 import { codexNetworkAccess, type CommitPolicy, type Effort, isRunnerKind, type OpenCodePermission, RUNNER_KINDS, type RunnerKind, type Selection, zeroByKind } from '../runner/selection.js';
 import { isolationEnv } from '../runs/childEnv.js';
 import { bashPatterns } from '../runner/opencode.js';
@@ -67,7 +67,7 @@ import type { ShutdownCaller } from '../runs/runDir.js';
 import type { ToolchainRecord } from '../toolchain/detect.js';
 import { PUSH_REFUSED, pushRetryDue, recordPushRetry } from '../verify/push-retry.js';
 import { renewVerifyLeases, verifyJobChanged, wakeVerifyWaiters } from '../verify/claims.js';
-import { type KindWork, type WorkCounts, workByKindOf } from './verdict.js';
+import { type KindWork, type WorkCounts, type WorkRunFacts, workByKindOf, workVerdict } from './verdict.js';
 
 /** The triggers that remove a task's prepare retry entry. See specs/pull-runner "Prepare failure limit". */
 const PREPARE_RETRY_RESETS: ReadonlySet<string> = new Set(['unblock', 'reopen', 'uncancel', 'cascade']);
@@ -2183,15 +2183,13 @@ export class Orchestrator implements OrchestratorCore {
     }
     if (this.isPaused()) return { status: 404, body: { ok: false, code: 'nothingEligible', error: 'the run is paused; nothing can be claimed', paused: true } };
     const facts = { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '', graphRev };
-    const owns = (l: Launch): boolean => {
-      const e = this.entry(l.taskId);
-      return e.status.kind === 'running' && e.lease?.launchId === l.launchId;
-    };
+    const owns = (l: Launch): boolean => this.ownsLaunch(l);
     let chosen: { launch: Launch; binding: PendingBinding } | undefined;
     const incompatible: Array<{ taskId: Id; launchId: string; reason: string; detail: string }> = [];
     const bind = (l: Launch): PendingBinding | { reason: string; detail: string } => {
-      const r = this.resolveForWorker(l, req, facts);
-      const binding = pendingBindingFor(r, {
+      const e = this.eligibilityFor(l, req.executionProfile, facts);
+      if (!e.ok) return { reason: e.reason, detail: e.detail };
+      const binding = pendingBindingFor(e.result, {
         bindingId: `pb-${randomUUID()}`,
         workerId,
         ...(opts.attachment ? { attachment: opts.attachment } : {}),
@@ -2202,9 +2200,7 @@ export class Orchestrator implements OrchestratorCore {
         ttlMs: this.config.leaseTtlMs,
         commitPolicyFor: (k) => this.commitPolicyFor(k),
       });
-      if (binding) return binding;
-      if (r.outcome === 'unavailable') return { reason: r.reason, detail: r.detail };
-      return { reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it` };
+      return binding!;
     };
     if (opts.taskId) {
       const latest = [...this.store.listLaunches({ taskId: opts.taskId })].sort((a, b) => a.launchNo - b.launchNo).at(-1);
@@ -2215,7 +2211,7 @@ export class Orchestrator implements OrchestratorCore {
       if (!('state' in b)) return refusal(409, 'ineligible', `launch of ${opts.taskId} cannot bind to this worker: ${b.detail}`, { launchId: latest.launchId, reason: b.reason, detail: b.detail });
       chosen = { launch: latest, binding: b };
     } else {
-      const order = [...claimable].filter((l) => !activeBinding(l, now) && owns(l)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
+      const order = this.negotiableOrder(claimable, now);
       for (const l of order) {
         const b = bind(l);
         if ('state' in b) {
@@ -2239,8 +2235,36 @@ export class Orchestrator implements OrchestratorCore {
     return { status: 202, body: this.pendingClaimResponse(reserved, binding, false) };
   }
 
-  /** The resolver's answer for one parked launch's task and a negotiating worker, under the policy in force. */
-  private resolveForWorker(launch: Launch, req: NegotiationRequest, facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string }): ResolutionResult {
+  /** A parked launch its task still owns: the task runs on this very launch. */
+  private ownsLaunch(l: Launch): boolean {
+    const e = this.entry(l.taskId);
+    return e.status.kind === 'running' && e.lease?.launchId === l.launchId;
+  }
+
+  /** The parked launches a negotiated claim considers, oldest first: owned by their task and not reserved at `now`. */
+  private negotiableOrder(claimable: readonly Launch[], now: number): Launch[] {
+    return [...claimable].filter((l) => !activeBinding(l, now) && this.ownsLaunch(l)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
+  }
+
+  /**
+   * Whether one parked launch can bind to a negotiating worker: the resolver's answer under the policy in force and the
+   * shared eligibility rule (`bindingOf`). The negotiated claim and the claims preview both decide through here, so a
+   * preview names exactly the candidates and the reasons a claim at the same revisions would.
+   */
+  private eligibilityFor(
+    launch: Launch,
+    profile: ExecutionProfile,
+    facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string },
+  ): { ok: true; result: ResolutionResult; bound: NonNullable<ReturnType<typeof bindingOf>> } | { ok: false; reason: string; detail: string; alternatives: unknown[]; exact?: true } {
+    const r = this.resolveForWorker(launch.launchId, launch.taskId, profile, facts);
+    const bound = bindingOf(r, profile, (k) => this.commitPolicyFor(k));
+    if (bound) return { ok: true, result: r, bound };
+    if (r.outcome === 'unavailable') return { ok: false, reason: r.reason, detail: r.detail, alternatives: r.alternatives };
+    return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
+  }
+
+  /** The resolver's answer for one task (on the launch `bindingKey`) and a negotiating worker, under the policy in force. */
+  private resolveForWorker(bindingKey: string, taskId: Id, profile: ExecutionProfile, facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string }): ResolutionResult {
     const eff = this.effective();
     const hold = this.confirmProfile();
     // A leaf is confirmed exactly as the profile hold confirms it in pull mode: set by the operator, or the hold is off.
@@ -2253,11 +2277,11 @@ export class Orchestrator implements OrchestratorCore {
       policy: facts.policy,
       policyDigest: facts.policyDigest,
       matrixDigest: facts.matrixDigest,
-      task: this.payloadOf(this.requireNode(launch.taskId)),
+      task: this.payloadOf(this.requireNode(taskId)),
       runKind: eff.kind.value,
       defaults: { 'claude-code': leaf('claude-code', eff.config.runner.claude), codex: leaf('codex', eff.config.runner.codex), opencode: leaf('opencode', eff.config.runner.opencode) },
-      worker: req.executionProfile,
-      bindingKey: launch.launchId,
+      worker: profile,
+      bindingKey,
     });
   }
 
@@ -2274,6 +2298,138 @@ export class Orchestrator implements OrchestratorCore {
       expiresAt: b.expiresAt,
       retryAfterMs: Math.min(1000, Math.max(1, b.expiresAt - this.now())),
       binding: publicBinding(b),
+    };
+  }
+
+  /**
+   * The claims preview (provider-profile-equivalence task 2.3): what this worker could claim now, and its own work
+   * verdict. It passes claim's authorization in the same order (access, attachment, worker id, runner filter, then the
+   * execution profile and checkNegotiation's runner-filter and allowed-target refusals) and decides every candidate with
+   * the claim's own rule: the exact claim's runner filter for a legacy request (no executionProfile) or when the run
+   * cannot negotiate, else `eligibilityFor`, the negotiated claim's resolver call. It is read-only: no event, no wake,
+   * no launch, token, lease, attempt, reservation or secret, so a preview is never a reservation and the claim rechecks
+   * everything. Counts are this worker's and overlap other workers'; they are not fleet capacity. `workByKind` keeps
+   * its exact meaning. See the pull-runner delta "Worker-specific claim preview" and "Alternate worker discovery" and
+   * docs/claims-preview.md.
+   */
+  previewClaims(opts: { workerId?: string; access?: string; attachment?: string; runner?: unknown; executionProfile?: unknown }): ApiResponse {
+    const access = opts.access ?? 'local';
+    if (!(RUNNER_ACCESSES as readonly string[]).includes(access)) return { status: 400, body: { error: `unknown access ${access}` } };
+    const runAccess = this.config.runner.access;
+    if (access !== runAccess) {
+      return { status: 409, body: { ok: false, reason: `this run is ${runAccess}; a worker with access ${access} cannot claim its launches`, access, runAccess } };
+    }
+    if (opts.attachment && !this.store.listAttachments().some((a) => a.id === opts.attachment && !a.ended)) {
+      return { status: 409, body: { error: 'attachment is missing or ended; register before claiming' } };
+    }
+    const workerId = opts.workerId === undefined ? undefined : String(opts.workerId).trim() || undefined;
+    const kinds = opts.runner === undefined ? undefined : Array.isArray(opts.runner) ? opts.runner : [opts.runner];
+    const badKind = kinds?.find((k) => !isRunnerKind(k));
+    if (badKind !== undefined || kinds?.length === 0) return { status: 400, body: { error: `runner must be one of ${RUNNER_KINDS.join(', ')} or a list of them; got ${JSON.stringify(opts.runner)}` } };
+    const eq = this.effective().profileEquivalence;
+    const policy = eq.value;
+    const graphRev = this.graphRev();
+    const mode = this.effectiveMode();
+    let profile: ExecutionProfile | undefined;
+    let negotiation: { requested: boolean; available: boolean; code?: string; reason?: string };
+    if (opts.executionProfile === undefined) {
+      negotiation = { requested: false, available: false };
+    } else {
+      const parsed = parseProfileField(opts.executionProfile);
+      if (!parsed.ok) return parsed.refusal;
+      profile = parsed.value;
+      const bad = checkNegotiation({ executionProfile: profile, expected: {} }, { kinds: kinds as RunnerKind[] | undefined, mode, policy, policyDigest: eq.digest, graphRev });
+      if (bad && bad.body.code !== 'negotiationUnavailable') return bad;
+      negotiation = bad ? { requested: true, available: false, code: bad.body.code, reason: bad.body.error } : { requested: true, available: true };
+    }
+    const now = this.now();
+    const facts = this.workFacts();
+    // The kinds an exact claim from this worker takes: the filter, narrowed to the profile's runner when one is sent.
+    const exactKinds: RunnerKind[] = (kinds as RunnerKind[] | undefined ?? [...RUNNER_KINDS]).filter((k) => !profile || k === profile.runner);
+    const heldLaunch = workerId ? facts.working.find((l) => l.worker?.id === workerId) : undefined;
+    // Its own pending reservation: a repeated negotiated claim answers with it; an exact claim never does.
+    const ownReservation = workerId ? facts.claimable.find((l) => activeBinding(l, now)?.workerId === workerId) : undefined;
+    const ownCounts = ownReservation !== undefined && negotiation.available;
+    const eligible: Array<Record<string, unknown>> = [];
+    const incompatible: Array<Record<string, unknown>> = [];
+    const reserved: Array<{ taskId: Id; launchId: string; expiresAt: number }> = [];
+    // The claim's order: oldest parked first, then oldest created (the exact claim's and negotiableOrder's comparator).
+    const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
+    const exactCandidate = (l: Launch): Record<string, unknown> => ({
+      taskId: l.taskId,
+      launchId: l.launchId,
+      claim: 'exact',
+      outcome: 'exact',
+      effective: { runner: runnerOf(l), model: l.model, ...(l.effort !== undefined ? { effort: l.effort } : {}), commitPolicy: commitPolicyOf(l) },
+    });
+    for (const l of order) {
+      const b = activeBinding(l, now);
+      if (b) {
+        if (b.workerId !== workerId || !negotiation.available) reserved.push({ taskId: l.taskId, launchId: l.launchId, expiresAt: b.expiresAt });
+        continue;
+      }
+      if (!this.ownsLaunch(l)) continue;
+      if (negotiation.available) {
+        const e = this.eligibilityFor(l, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' });
+        // A gate-exact task (profilePolicy: exact) on a runner this worker takes: the negotiated claim declines it, but an
+        // exact claim naming the task takes it, so it stays this worker's work instead of reading as idle.
+        if (!e.ok && e.exact && exactKinds.includes(runnerOf(l))) {
+          eligible.push(exactCandidate(l));
+          continue;
+        }
+        if (!e.ok) {
+          incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: e.reason, detail: e.detail, ...(e.alternatives.length ? { alternatives: e.alternatives } : {}) });
+          continue;
+        }
+        const { target, ...rest } = e.bound;
+        eligible.push({ taskId: l.taskId, launchId: l.launchId, claim: 'negotiated', ...rest, effective: target });
+      } else if (exactKinds.includes(runnerOf(l))) {
+        eligible.push(exactCandidate(l));
+      } else {
+        incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'runner-filter', detail: `the launch is prepared for ${runnerOf(l)}; this worker takes ${exactKinds.join(', ') || 'no runner'} exactly` });
+      }
+    }
+    // This worker's counts. Preparing: launches not yet parked that it could take (negotiated: the tasks the resolver
+    // binds to it; exact: its kinds), plus parked launches another worker's reservation holds, which return on expiry.
+    // Working: live launches of its kinds, and its held launch whatever its kind. Its own reservation and a held launch
+    // count as claimable, since the claim it is told to send answers with them: a held launch is handed back only by an
+    // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
+    const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.prepareRetry.map((r) => r.taskId)];
+    const preparingCount = negotiation.available
+      ? pendingTasks.filter((id) => bindingOf(this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile!, (k) => this.commitPolicyFor(k)) !== undefined).length
+      : exactKinds.reduce((n, k) => n + facts.preparingByKind[k], 0);
+    const workingKinds = negotiation.available ? [profile!.runner] : exactKinds;
+    const counts: WorkCounts = {
+      claimable: eligible.length + (ownCounts ? 1 : 0) + (heldLaunch ? 1 : 0),
+      preparing: preparingCount + reserved.length,
+      working: facts.working.filter((l) => l === heldLaunch || workingKinds.includes(runnerOf(l))).length,
+    };
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        preview: true,
+        reservation: false,
+        mode,
+        graphRev,
+        policyMode: policy.mode,
+        policyDigest: eq.digest,
+        ...(eq.matrixDigest ? { matrixDigest: eq.matrixDigest } : {}),
+        worker: { ...(workerId ? { workerId } : {}), access, runner: kinds ?? null, ...(profile ? { executionProfileDigest: profile.digest, profileRunner: profile.runner } : {}) },
+        negotiation,
+        claimWith: negotiation.available && !heldLaunch ? 'negotiated' : 'exact',
+        // The runner filter to send with an exact claim, so it cannot take a kind this worker does not run.
+        exactRunner: exactKinds,
+        verdict: workVerdict(facts.run, counts),
+        counts,
+        eligible,
+        incompatible,
+        reserved,
+        ...(heldLaunch ? { held: { launchId: heldLaunch.launchId, taskId: heldLaunch.taskId } } : {}),
+        ...(ownReservation ? { pendingBinding: publicBinding(activeBinding(ownReservation, now)!) } : {}),
+        paused: facts.run.paused,
+        note: 'counts are for this worker only and may overlap other workers; do not sum them as fleet capacity',
+      },
     };
   }
 
@@ -2584,6 +2740,62 @@ export class Orchestrator implements OrchestratorCore {
     };
   }
 
+  /**
+   * The store facts behind every work verdict, shared by status() (the per-kind `workByKind`) and previewClaims() (one
+   * worker's verdict), so both read identical run facts. Read-only. See specs/operator-control "Work verdict".
+   */
+  private workFacts(): {
+    claimable: Launch[];
+    preparing: Launch[];
+    prepareRetry: ReturnType<typeof pendingPrepareRetries>;
+    ownership: Id[];
+    preparingByKind: Record<RunnerKind, number>;
+    claimableByKind: Record<RunnerKind, number>;
+    working: Launch[];
+    counts: Record<RunnerKind, WorkCounts>;
+    run: WorkRunFacts;
+  } {
+    const g = this.graph();
+    const o = this.overlay();
+    const live = new Set<Id>();
+    for (const node of g.nodes.values()) {
+      if (node.kind === 'external') continue;
+      const k = this.entry(node.id).status.kind;
+      if (k === 'running' || k === 'waiting') live.add(node.id);
+    }
+    const claimable = [...this.store.listLaunches({ status: 'claimable' })].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt));
+    // Launches being prepared and prepare retries, from the store only. See specs/operator-control "Status report: launches being prepared".
+    const preparing = [...this.store.listLaunches({ status: ['preparing', 'launching'] })].sort((a, b) => a.createdAt - b.createdAt);
+    const preparingTasks = new Set(preparing.map((l) => l.taskId));
+    const prepareRetry = (this.config.prepareCommand ? pendingPrepareRetries(this) : [])
+      .filter((r) => !preparingTasks.has(r.taskId))
+      .sort((a, b) => a.retryAt - b.retryAt || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
+    const preparingByKind = countByKind(preparing);
+    const ownership = ownershipPending(this);
+    for (const id of ownership) preparingByKind[this.selectionFor(id).runner] += 1;
+    for (const r of prepareRetry) preparingByKind[this.selectionFor(r.taskId).runner] += 1;
+    const claimableByKind = countByKind(claimable);
+    // Working: live launches whose task runs or waits on them, the predicate of claim(). See specs/operator-control "Work verdict: working launches".
+    const working = this.store.listLaunches({ status: 'live' }).filter((l) => {
+      const e = this.entry(l.taskId);
+      return e.lease?.launchId === l.launchId && (e.status.kind === 'running' || e.status.kind === 'waiting');
+    });
+    const workingByKind = countByKind(working);
+    const awaitingReview = q.awaitingReview(g, o);
+    const counts = Object.fromEntries(
+      RUNNER_KINDS.map((k) => [k, { claimable: claimableByKind[k], preparing: preparingByKind[k], working: workingByKind[k] }]),
+    ) as Record<RunnerKind, WorkCounts>;
+    const run: WorkRunFacts = {
+      finished: q.finished(g, o),
+      stalled: q.stalled(g, o, live),
+      paused: this.isPaused(),
+      verifying: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task').length,
+      openQuestions: q.openQuestions(g, o).length,
+      milestonesAwaitingReview: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone').length,
+    };
+    return { claimable, preparing, prepareRetry, ownership, preparingByKind, claimableByKind, working, counts, run };
+  }
+
   status(): StatusReport {
     const g = this.graph();
     const o = this.overlay();
@@ -2593,7 +2805,6 @@ export class Orchestrator implements OrchestratorCore {
       if (node.kind === 'external') continue;
       byStatus[this.entry(node.id).status.kind].push(node.id);
     }
-    const live = new Set<Id>([...byStatus.running, ...byStatus.waiting]);
     // Elapsed and idle time are awake time: gaps in the daemon's clock are left out.
     this.noteClock();
     const now = this.now();
@@ -2613,38 +2824,12 @@ export class Orchestrator implements OrchestratorCore {
       model: l.model,
       effort: l.effort,
     }));
-    const claimable = [...this.store.listLaunches({ status: 'claimable' })].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt));
-    // Launches being prepared and prepare retries, from the store only. See specs/operator-control "Status report: launches being prepared".
-    const preparing = [...this.store.listLaunches({ status: ['preparing', 'launching'] })].sort((a, b) => a.createdAt - b.createdAt);
-    const preparingTasks = new Set(preparing.map((l) => l.taskId));
-    const prepareRetry = (this.config.prepareCommand ? pendingPrepareRetries(this) : [])
-      .filter((r) => !preparingTasks.has(r.taskId))
-      .sort((a, b) => a.retryAt - b.retryAt || (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0));
-    const preparingByKind = countByKind(preparing);
-    const ownership = ownershipPending(this);
-    for (const id of ownership) preparingByKind[this.selectionFor(id).runner] += 1;
-    for (const r of prepareRetry) preparingByKind[this.selectionFor(r.taskId).runner] += 1;
-    const claimableByKind = countByKind(claimable);
-    // Working: live launches whose task runs or waits on them, the predicate of claim(). See specs/operator-control "Work verdict: working launches".
-    const workingByKind = countByKind(
-      this.store.listLaunches({ status: 'live' }).filter((l) => {
-        const e = this.entry(l.taskId);
-        return e.lease?.launchId === l.launchId && (e.status.kind === 'running' || e.status.kind === 'waiting');
-      }),
-    );
-    const finished = q.finished(g, o);
-    const stalled = q.stalled(g, o, live);
-    const paused = this.isPaused();
+    const { claimable, preparing, prepareRetry, ownership, preparingByKind, claimableByKind, counts, run } = this.workFacts();
+    const { finished, stalled, paused } = run;
     const awaitingReview = q.awaitingReview(g, o);
     const verifying = awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task');
     const openQuestions = q.openQuestions(g, o);
-    const counts = Object.fromEntries(
-      RUNNER_KINDS.map((k) => [k, { claimable: claimableByKind[k], preparing: preparingByKind[k], working: workingByKind[k] }]),
-    ) as Record<RunnerKind, WorkCounts>;
-    const workByKind = workByKindOf(
-      { finished, stalled, paused, verifying: verifying.length, openQuestions: openQuestions.length, milestonesAwaitingReview: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone').length },
-      counts,
-    );
+    const workByKind = workByKindOf(run, counts);
     return {
       finished,
       stalled,

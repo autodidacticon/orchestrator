@@ -216,7 +216,7 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
 
 /**
  * Route classes (src/agent/auth.ts): every route here needs the operator token unless it names another class. Worker
- * routes (`/v1/claims`, a launch's `release` and `usage`, and `/v1/verify/*`) need the worker token; `GET /v1/status`
+ * routes (`/v1/claims`, `/v1/claims/preview`, a launch's `release` and `usage`, and `/v1/verify/*`) need the worker token; `GET /v1/status`
  * takes either, since a worker loop reads it; `renew` is an agent route (the launch token); the probes are open.
  * See specs/operator-control "API authentication".
  */
@@ -326,6 +326,23 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     const negotiating = Object.values(negotiation).some((v) => v !== undefined);
     orch.store.appendEvent({ kind: 'operator.claim', taskId: args.taskId, payload: { ...args, ...(negotiating ? { negotiated: true } : {}) } }, orch.now());
     return orch.claim(negotiating ? { ...args, negotiation } : args);
+  }, 'worker');
+  // The claims preview (provider-profile-equivalence 2.3): the worker token, like a claim, and read-only. It writes no
+  // event and takes no claim key; it reports what this worker could claim and its own work verdict. See docs/claims-preview.md.
+  server.addRoute('POST', /^\/v1\/claims\/preview$/, async (_req, body) => {
+    if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
+    if (body['claimKey'] !== undefined) return { status: 400, body: { ok: false, code: 'invalidNegotiation', field: 'claimKey', error: 'a preview takes no claimKey; send it only with the claim' } };
+    const workerId = typeof body['workerId'] === 'string' && body['workerId'] ? body['workerId'] : undefined;
+    const attachment = typeof body['attachment'] === 'string' && body['attachment'] ? body['attachment'] : undefined;
+    if (workerId !== undefined) assertStorableId('workerId', workerId);
+    if (attachment !== undefined) assertStorableId('attachment', attachment);
+    return orch.previewClaims({
+      workerId,
+      access: typeof body['access'] === 'string' ? body['access'] : undefined,
+      attachment,
+      runner: body['runner'],
+      executionProfile: body['executionProfile'],
+    });
   }, 'worker');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/release$/, async (_req, body, [id]) => {
     const reason = String(body['reason'] ?? 'released by worker');

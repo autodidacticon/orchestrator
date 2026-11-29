@@ -80,10 +80,10 @@ export function authorized(req: http.IncomingMessage, classes: readonly RouteCla
   return ok;
 }
 
-/** The worker routes, by path: `/v1/claims`, a launch's `release` and `usage`, and everything under `/v1/verify/`. */
+/** The worker routes, by path: `/v1/claims` and its read-only `/v1/claims/preview`, a launch's `release` and `usage`, and everything under `/v1/verify/`. */
 export function isWorkerRoute(route: string): boolean {
   const p = route.split('?')[0] ?? '';
-  return p === '/v1/claims' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
+  return p === '/v1/claims' || p === '/v1/claims/preview' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
 }
 
 /**

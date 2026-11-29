@@ -30,12 +30,12 @@ export const TOOL_NAMES = [
   'start', 'stop', 'status', 'runs', 'import_issues', 'import_graph', 'wait', 'review',
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
   'outbox', 'ack', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal',
-  'claim', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
+  'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
   'configure', 'attach_session', 'launch_bind_child', 'launch_usage',
 ] as const;
 
 /** The worker tools: a `repo` they are passed binds that call only and never moves the session repository. See specs/operator-mcp "Operator MCP server". */
-export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['launch_bind_child', 'launch_usage', 'claim', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
+export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
 
 export function clampWait(ms: number | undefined): number {
   if (ms === undefined || !Number.isFinite(ms)) return WAIT_DEFAULT_MS;
@@ -665,6 +665,21 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         }
         return r;
       }),
+  );
+  // The claims preview (provider-profile-equivalence 2.3): read-only, so the tool neither registers nor sends an attachment.
+  tool(
+    'claims_preview',
+    {
+      description:
+        "Read-only: what this worker could claim now, without claiming. Pass the runner filter, access, and optionally workerId and executionProfile (the negotiation protocol object a negotiated claim sends; never a claimKey). Returns verdict (this worker's own work verdict: finished, stalled, paused, claim, standby, human, or idle), counts { claimable, preparing, working } for this worker only (they overlap other workers' counts: never sum them as fleet capacity), eligible (taskId, launchId, claim: exact or negotiated, outcome, effective profile, and for a translated one source, ruleId and warning), incompatible (taskId, launchId, reason, detail), reserved (launches another negotiated claim holds), negotiation { requested, available, code, reason }, claimWith (exact or negotiated: the claim to send next), graphRev and policyDigest (send them with a negotiated claim), and held or pendingBinding when this worker already has one. Allocates no launch, token, lease, attempt or reservation: a later claim rechecks everything and may find a task taken. status workByKind keeps its exact per-kind meaning.",
+      inputSchema: {
+        workerId: z.string().optional(),
+        access: z.enum(['local', 'remote']).optional(),
+        runner: z.union([z.enum(RUNNER_KINDS), z.array(z.enum(RUNNER_KINDS))]).optional(),
+        executionProfile: z.record(z.string(), z.unknown()).optional().describe('The worker execution profile (protocol, runner, inventory, optional digest), as a negotiated claim sends it.'),
+      },
+    },
+    async (a, c) => guarded(() => c.call('POST', '/v1/claims/preview', { workerId: a.workerId, access: a.access, runner: a.runner, executionProfile: a.executionProfile })),
   );
   tool(
     'release',
