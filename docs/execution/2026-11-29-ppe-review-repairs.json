@@ -40,7 +40,9 @@
         "hosts/opencode/README.md",
         "hosts/codex/README.md",
         "test/provider-profile-equivalence/task-7.1/**",
-        "openspec/changes/provider-profile-equivalence/evidence/task-7.1.md"
+        "openspec/changes/provider-profile-equivalence/evidence/task-7.1.md",
+        "test/provider-profile-equivalence/task-4.3/host-docs.test.ts",
+        "test/provider-profile-equivalence/task-6.3/merged-specs.test.ts"
       ],
       "assignees": [
         "autodidacticon"
@@ -111,7 +113,8 @@
         "openspec/changes/provider-profile-equivalence/execution-issues.md",
         "openspec/changes/provider-profile-equivalence/execution-scopes.json",
         "openspec/changes/provider-profile-equivalence/evidence/task-7.4.md",
-        "test/fixtures/equivalence/e2e/acceptance-manifest.json"
+        "test/fixtures/equivalence/e2e/acceptance-manifest.json",
+        "test/provider-profile-equivalence/task-6.3/merged-specs.test.ts"
       ],
       "assignees": [
         "autodidacticon"
