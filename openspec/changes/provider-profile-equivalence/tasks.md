@@ -17,7 +17,7 @@
 
 ## 3. Durable negotiated binding
 
-- [ ] 3.1 Add executionProfile/claimKey protocol validation and a durable pending-binding record to launch documents; verify disallowed targets, wrong access, stale graph/policy revisions, and invalid identities fail before reservation, across SQLite and the journaled store.
+- [x] 3.1 Add executionProfile/claimKey protocol validation and a durable pending-binding record to launch documents; verify disallowed targets, wrong access, stale graph/policy revisions, and invalid identities fail before reservation, across SQLite and the journaled store.
 - [ ] 3.2 Implement exclusive reservation and claim idempotency with credential/key/profile binding; verify two providers racing for one launch produce a single winner, changed profile retries return 409, and a legacy-shaped request cannot retrieve a negotiated token using workerId alone. Reconcile this with M6's worker-claim-key proposal before landing overlapping changes.
 - [ ] 3.3 Rebuild all target-specific briefs, MCP/environment, sandbox/permission, commit-policy, and response artifacts before success; verify no stale provider block or source credential remains and pending responses carry no executable secrets.
 - [ ] 3.4 Implement binding completion, bounded preparation retries, reservation expiry, and crash recovery; verify injected crashes before/after intent, artifact writes, completion, and response delivery never duplicate execution or consume a model attempt before handover. Document the new state transitions.

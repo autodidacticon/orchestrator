@@ -10,6 +10,7 @@ import { existsSync } from 'node:fs';
 import { crashPoint } from '../crash.js';
 import * as q from '../graph/query.js';
 import { spawnLaunch, startLaunch } from '../launch/launch.js';
+import { activeBinding } from '../launch/negotiation.js';
 import { prepareRetryDue, settlePrepareJobs, spawnPreparedLaunches } from '../launch/prepare.js';
 import type { Id } from '../graph/model.js';
 import type { AttemptContext, Entry, FailedKind } from '../state/status.js';
@@ -565,6 +566,8 @@ export async function spawnDueLaunches(o: Orchestrator): Promise<void> {
     const launching = o.store.transaction((): Launch | undefined => {
       const current = o.store.getLaunch(listed.launchId);
       if (current?.status !== 'claimable') return undefined;
+      // A launch a negotiated claim has reserved is never spawned while the reservation stands (provider-profile-equivalence 3.1).
+      if (activeBinding(current, o.now())) return undefined;
       const entry = o.entry(current.taskId);
       if (entry.status.kind !== 'running' || entry.lease?.launchId !== current.launchId) return undefined;
       o.store.updateLaunch(current.launchId, { status: 'launching' });

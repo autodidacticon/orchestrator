@@ -3,6 +3,7 @@
  * makes a claim, a dedup write, or a transition one transaction.
  */
 import type { RunnerAccess } from '../config.js';
+import type { PendingBinding } from '../launch/negotiation.js';
 import type { Id } from '../graph/model.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
@@ -82,6 +83,14 @@ export interface Launch {
   /** The composed brief of a remote launch, kept on the row since no worktree holds it. See specs/remote-workspace. */
   briefMarkdown?: string;
   briefJson?: Record<string, unknown>;
+  /**
+   * A negotiated claim's reservation of this parked launch: worker identity, claim-key hash, execution-profile digest,
+   * source and target profiles, and the graph and policy revisions it was resolved under. Kept on the document, so the
+   * SQLite store, the journal and Postgres carry it unchanged; a row without one is not reserved. While it is pending and
+   * unexpired, no other claim or spawn pass takes the launch. See src/launch/negotiation.ts and the pull-runner delta of
+   * provider-profile-equivalence "Atomic negotiation reservation".
+   */
+  pendingBinding?: PendingBinding;
   /** Usage read from the runner when the launch ended. */
   costUsd?: number;
   turns?: number;

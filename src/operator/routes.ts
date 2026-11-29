@@ -319,8 +319,13 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     assertStorableId('workerId', args.workerId);
     if (args.taskId !== undefined) assertStorableId('taskId', args.taskId);
     if (args.attachment !== undefined) assertStorableId('attachment', args.attachment);
-    orch.store.appendEvent({ kind: 'operator.claim', taskId: args.taskId, payload: { ...args } }, orch.now());
-    return orch.claim(args);
+    // A negotiated claim (provider-profile-equivalence 3.1) also sends executionProfile and claimKey, and may send the
+    // graphRev and policyDigest its preview saw. claim() validates them together before anything else changes. The
+    // claim key is a secret: it never reaches the event, which records only that the request negotiated.
+    const negotiation = { executionProfile: body['executionProfile'], claimKey: body['claimKey'], graphRev: body['graphRev'], policyDigest: body['policyDigest'] };
+    const negotiating = Object.values(negotiation).some((v) => v !== undefined);
+    orch.store.appendEvent({ kind: 'operator.claim', taskId: args.taskId, payload: { ...args, ...(negotiating ? { negotiated: true } : {}) } }, orch.now());
+    return orch.claim(negotiating ? { ...args, negotiation } : args);
   }, 'worker');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/release$/, async (_req, body, [id]) => {
     const reason = String(body['reason'] ?? 'released by worker');
