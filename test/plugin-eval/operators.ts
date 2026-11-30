@@ -16,7 +16,7 @@ import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { TOOL_NAMES } from '../../src/operator/mcp-server.js';
-import { CHECKOUT_ROOT, type AttemptContext, type Operator, type OperatorRun } from './harness.js';
+import { CHECKOUT_ROOT, reviewPin, type AttemptContext, type Operator, type OperatorRun } from './harness.js';
 import { checkoutRevision, describePlugin, installForCodex, PACKAGE_NAME, type PluginSelection, type Revision, stepSync, withApprovals } from './install.js';
 import type { ToolResult, Usage } from './types.js';
 
@@ -102,9 +102,13 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
         const res = (await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 200_000 })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
         const text = (res.content ?? []).map((c) => c.text ?? '').join('');
         const json = parseToolText(text);
-        ctx.trace.add('operator', 'result', { tool, isError: Boolean(res.isError), result: clip(json ?? text) });
+        const pin = reviewPin(json, args);
+        ctx.trace.add('operator', 'result', { tool, isError: Boolean(res.isError), result: clip(json ?? text), ...(pin ? { pin } : {}) });
         snapshot();
-        return { isError: Boolean(res.isError), json, text };
+        const out: ToolResult = { isError: Boolean(res.isError), json, text };
+        // The fixture barrier: the case's hook runs to completion before the script sees this result.
+        if (ctx.afterResult) await ctx.afterResult({ tool, args, result: out });
+        return out;
       };
       const done = script({ repo: ctx.repo, signal: ctx.signal, tracker: ctx.tracker, workspace: ctx.workspace, call }).catch((err: unknown) => {
         throw new Error(`${err instanceof Error ? err.message : String(err)}${stderr ? `; server stderr: ${stderr.slice(-800)}` : ''}`);
@@ -192,7 +196,17 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
         else if (item?.['type'] === 'mcp_tool_call' && e.type === 'item.completed') {
           const content = (item['result'] as { content?: Array<{ text?: string }> } | null)?.content ?? [];
           const text = content.map((c) => c.text ?? '').join('');
-          ctx.trace.add('operator', 'result', { server: item['server'], tool: item['tool'], status: item['status'], isError: item['status'] !== 'completed' || Boolean(item['error']), result: clip(parseToolText(text) ?? (text || item['error'])) });
+          const json = parseToolText(text);
+          const args = (item['arguments'] && typeof item['arguments'] === 'object' ? item['arguments'] : {}) as Record<string, unknown>;
+          const isError = item['status'] !== 'completed' || Boolean(item['error']);
+          const pin = reviewPin(json, args);
+          ctx.trace.add('operator', 'result', { server: item['server'], tool: item['tool'], status: item['status'], isError, result: clip(json ?? (text || item['error'])), ...(pin ? { pin } : {}) });
+          if (ctx.afterResult) {
+            // Codex has already handed the result to the model: the hook runs alongside the session, not before its next call.
+            const tool = String(item['tool']);
+            ctx.trace.add('harness', 'hook.unheld', { tool });
+            ctx.afterResult({ tool, args, result: { isError, json, text } }).catch((err: unknown) => ctx.trace.add('harness', 'hook.error', { tool, error: clip(String(err), 600) }));
+          }
         } else if (item?.['type'] === 'agent_message' && e.type === 'item.completed') ctx.trace.add('operator', 'message', { text: clip(item['text'], 800) });
         else if (item?.['type'] === 'command_execution' && e.type === 'item.completed') ctx.trace.add('operator', 'command', { command: clip(item['command'], 300), exitCode: item['exit_code'] });
         else if (e.type === 'error' || e.type === 'turn.failed') ctx.trace.add('operator', 'error', { event: clip(e, 800) });

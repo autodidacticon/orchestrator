@@ -15,13 +15,14 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFi
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { clientAuthHeaders } from '../../src/agent/auth.js';
 import { listRuns, stopDaemon } from '../../src/runs/lifecycle.js';
 import { pidAlive } from '../../src/runner/subprocess.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import { FakeTracker } from '../slice/fake-tracker.js';
 import { makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
 import type { PluginIdentity, Revision } from './install.js';
-import type { EvalCase, Grader, Observation, Outcome, TraceEntry, TraceSource, TrackerFixture, TrackerIssueView, Usage, Workspace } from './types.js';
+import type { EvalCase, Grader, HookContext, Observation, Outcome, ResultEvent, TraceEntry, TraceSource, TrackerFixture, TrackerIssueView, Usage, Workspace } from './types.js';
 
 export const RECORD_SCHEMA = 'orchestrator.plugin-eval.attempt/v1';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -173,6 +174,39 @@ export interface AttemptContext {
   signal: AbortSignal;
   /** The environment the evaluated session runs with: minimal, plus this attempt's ORCH_HOME. */
   env: NodeJS.ProcessEnv;
+  /** The case's operator hook bound to this attempt, when it has one (see OperatorHooks). */
+  afterResult?: (e: ResultEvent) => Promise<void>;
+}
+
+/**
+ * The review pin of a tool answer, kept unclipped on the trace's result entry so a grader can tell which review version
+ * each piece of evidence came from: view, integrationSha, reviewVersion, the task a one-task answer is about, and the
+ * closure task ids of an index or whole answer. Undefined for an answer that carries no review version.
+ */
+export function reviewPin(json: Record<string, unknown> | undefined, args: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!json || (json['integrationSha'] === undefined && json['reviewVersion'] === undefined)) return undefined;
+  const closure = Array.isArray(json['closure']) ? (json['closure'] as Array<{ taskId?: unknown }>).map((e) => String(e.taskId)) : undefined;
+  const view = typeof json['view'] === 'string' ? json['view'] : 'full';
+  return {
+    view,
+    integrationSha: json['integrationSha'],
+    reviewVersion: json['reviewVersion'],
+    ...(json['milestone'] !== undefined ? { milestone: json['milestone'] } : {}),
+    ...(view === 'task' ? { task: closure?.[0] ?? args?.['task'] } : closure ? { closure } : {}),
+  };
+}
+
+/** A call to the daemon of the attempt's run for `repo`, found under the attempt's ORCH_HOME. */
+async function daemonCall(env: NodeJS.ProcessEnv, repo: string, method: 'GET' | 'POST', route: string, body?: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
+  const run = (await listRuns(env)).find((r) => r.repo === repo && r.healthy && r.url);
+  if (!run?.url) throw new Error(`no healthy daemon for ${repo} under ${env['ORCH_HOME']}`);
+  const res = await fetch(`${run.url}${route}`, {
+    method,
+    headers: { 'content-type': 'application/json', ...clientAuthHeaders(route, env) },
+    body: method === 'GET' ? undefined : JSON.stringify(body ?? {}),
+    signal: AbortSignal.timeout(30_000),
+  });
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
 export interface OperatorRun {
@@ -379,14 +413,23 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
     trace.add('harness', 'plugin.identity', { name: plugin.name, version: plugin.version, root: plugin.root, launcherSource: plugin.launcherSource, digest: plugin.digest, skills: plugin.skills.map((s) => s.qualified) });
     if (prepared.mismatch) throw new Error(`installed plugin is not the selected revision: ${prepared.mismatch}`);
 
-    await c.def.setup({ caseId: c.id, seed: opts.seed, repeat: opts.repeat, rng: seededRng(opts.seed, c.id), workspace, tracker, scriptedRunnerCommand });
+    await c.def.setup({ caseId: c.id, seed: opts.seed, repeat: opts.repeat, rng: seededRng(opts.seed, c.id), workspace, tracker, scriptedRunnerCommand, stateDir });
     if (workspace.git('status', '--porcelain').trim()) workspace.commit(`eval fixture ${c.id}`);
     setupSha = workspace.git('rev-parse', 'HEAD').trim();
     fixtureDigest = commitDigest(workspace, setupSha, scratch);
     prompt = c.def.prompt({ seed: opts.seed, workspace: { dir: repo } });
     trace.add('harness', 'prompt', { text: prompt });
 
-    const ctx: AttemptContext = { attemptId, scratch, orchHome, repo, workspace, tracker, trace, prompt, def: c.def, signal: abort.signal, env };
+    const hooks = c.def.hooks;
+    const hookCtx: HookContext = {
+      repo, stateDir, signal: abort.signal, workspace, tracker,
+      daemon: (method, route, body) => daemonCall(env, repo, method, route, body),
+      note: (kind, fields = {}) => trace.add('fixture', kind, fields),
+    };
+    const ctx: AttemptContext = {
+      attemptId, scratch, orchHome, repo, workspace, tracker, trace, prompt, def: c.def, signal: abort.signal, env,
+      ...(hooks ? { afterResult: (e: ResultEvent) => hooks.afterResult(e, hookCtx) } : {}),
+    };
     run = await operator.start(ctx);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {

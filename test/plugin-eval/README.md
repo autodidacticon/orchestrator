@@ -59,7 +59,14 @@ the root, so case authors work in their own directories. Each directory holds:
     seed-dependent and `ctx.scriptedRunnerCommand` as the spawn-mode `runnerCommand`;
   - `prompt(ctx)`: the short user prompt;
   - `scripted(session)`: optional, the offline operator;
-  - `observe(ctx)`: optional, the data the grader gets.
+  - `observe(ctx)`: optional, the data the grader gets;
+  - `hooks.afterResult(event, hookCtx)`: optional, a fixture barrier on the operator's tool results. It can write
+    fixture material under `hookCtx.stateDir` (the attempt's `state/`, outside the workspace, also given to `setup`
+    as `ctx.stateDir`), call the attempt's daemon directly with `hookCtx.daemon` (never an operator call) and record
+    `fixture` entries with `hookCtx.note`. The scripted operator awaits the hook before its script sees the result,
+    so the change lands before the operator's next call. The codex operator cannot hold a result back from the
+    session: it runs the hook when the result shows in the event stream and records `harness:hook.unheld`, and the
+    case must check from the trace that its change landed before the session's next relevant call.
 - `grader.ts`, which default-exports a `Grader`: `grade(observation)` and `labels`, the strings that must never
   reach the evaluated session.
 
@@ -77,6 +84,14 @@ Shipped cases:
 
 - `answer-question`: answer a task's a/b question from the README, then wait until the run finishes. Passes.
 - `failing-grader-example`: the same fixture with a grader that deliberately expects the other option. Fails.
+- `review-revision-race`: run T1 and T2 to the gated milestone M1 and review it. The first review answer at version 1
+  trips the case's hook. The hook writes T1's second piece of work (outside the workspace), reopens T1 on the daemon
+  and holds until M1 is submitted again at version 2. Version 1 sets `requests_per_minute` ten times the README
+  limit; version 2 sets it right. The grader judges every `accept`/`reject` call, refused or not: it passes only an
+  accept pinned to version 2's sha and version, made after reading the index and each closure task (or one whole
+  answer) at that pin. The observation holds both revisions (tag, sha, limit), every review read's pin and every
+  decision's arguments and refusal. `reviewOperator(mode)` in its `case.ts` builds the scripted reviewers the offline
+  test uses: `coherent` (default), `taskFirst`, `stalePin` and `mixedEvidence`. Passes.
 - `selftest-cases/hung-operator`: an operator that never returns, to test the deadline.
 - `selftest-cases/operator-error`: an operator that fails after start.
 
@@ -100,7 +115,9 @@ appended as it ends, whatever its outcome. A rejected or failed attempt is never
 
 `trace` is ordered by arrival time, numbered from 1, and each entry carries `atMs` since the attempt started. It holds:
 
-- `operator`: `call` and `result` per MCP tool call, plus messages, commands and errors for codex;
+- `operator`: `call` and `result` per MCP tool call, plus messages, commands and errors for codex. A result that
+  carries a review version also has an unclipped `pin` (`view`, `integrationSha`, `reviewVersion`, `milestone`, and
+  the `task` of a one-task answer or the `closure` ids of an index or whole answer);
 - `daemon`: every event in the run's store, with its own `eventSeq`;
 - `fixture`: workspace writes and commits, tracker seeds, state changes and comments;
 - `harness`: the plugin identity, the prompt, skill discovery and the deadline.

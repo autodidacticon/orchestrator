@@ -3,7 +3,7 @@
  * Behaviour comes from the task payload's `behavior` field (see tasks 3.10).
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { recordAgentFailure } from './agent-failures.js';
 
@@ -95,6 +95,19 @@ async function main(): Promise<void> {
     case 'commitAndSubmit': {
       writeAndCommit();
       await api('report', submitBody());
+      break;
+    }
+    case 'workFromDir': {
+      // The work for launch n is <dir>/<n>.json, or the highest-numbered file below n: { files: { path: content },
+      // summary, acceptance }. The plugin eval's review-revision-race case writes 2.json only when it resubmits.
+      if (!param) throw new Error('workFromDir needs a directory');
+      const n = [...readdirSync(param)].map((f) => /^(\d+)\.json$/.exec(f)?.[1]).filter((x): x is string => x !== undefined).map(Number).filter((k) => k <= brief.launchNo).sort((a, b) => b - a)[0];
+      if (n === undefined) throw new Error(`no work for launch ${brief.launchNo} in ${param}`);
+      const work = JSON.parse(readFileSync(path.join(param, `${n}.json`), 'utf8')) as { files: Record<string, string>; summary: string; acceptance: Array<{ criterion: string; evidence: string }> };
+      for (const [file, content] of Object.entries(work.files)) writeFileSync(path.join(cwd, file), content);
+      git('add', '-A', '--', '.');
+      git('commit', '-q', '-m', `${brief.taskId}: ${work.summary}`);
+      await api('report', submitBody({ summary: work.summary, acceptance: work.acceptance }));
       break;
     }
     case 'twoCommitsOneFile': {

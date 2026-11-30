@@ -53,6 +53,42 @@ export interface SetupContext {
    * launches cost no model calls and their pids are logged for the cleanup check.
    */
   readonly scriptedRunnerCommand: string;
+  /**
+   * A directory private to the attempt, outside the workspace (the scratch root's `state/`), for fixture material the
+   * evaluated session must not see in the repository, such as a revision that a hook releases later.
+   */
+  readonly stateDir: string;
+}
+
+/** One operator tool result, as a hook sees it. */
+export interface ResultEvent {
+  tool: string;
+  args: Record<string, unknown>;
+  result: ToolResult;
+}
+
+/** What a case's operator hook can do: change the fixture and talk to the attempt's daemon, outside the operator. */
+export interface HookContext {
+  readonly repo: string;
+  readonly stateDir: string;
+  readonly signal: AbortSignal;
+  readonly workspace: Workspace;
+  readonly tracker: TrackerFixture;
+  /** A call to the attempt's daemon HTTP API (not an operator call: it never appears as one in the trace). */
+  daemon(method: 'GET' | 'POST', route: string, body?: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }>;
+  /** Record a fixture entry in the trace. */
+  note(kind: string, fields?: Record<string, unknown>): void;
+}
+
+/**
+ * A deterministic fixture barrier on the operator's tool results. The scripted operator awaits `afterResult` before it
+ * hands the result to the case's script, so whatever the hook changes has happened before the operator's next call.
+ * The codex operator cannot hold a result back from the session: it runs the hook when the result appears in the
+ * session's event stream, and records `harness:hook.unheld`; a case must check from the trace that its change landed
+ * before the session's next relevant call.
+ */
+export interface OperatorHooks {
+  afterResult(e: ResultEvent, ctx: HookContext): Promise<void>;
 }
 
 export interface PromptContext {
@@ -94,6 +130,8 @@ export interface EvalCase {
   prompt(ctx: PromptContext): string;
   /** The offline operator for this case; without one the case runs only with the codex operator. */
   scripted?: ScriptedOperator;
+  /** Optional fixture barrier on operator results (see OperatorHooks). */
+  hooks?: OperatorHooks;
   /** What the grader sees, taken from the attempt's final state. Defaults to `{}` plus the trace. */
   observe?(ctx: ObserveContext): Record<string, unknown> | Promise<Record<string, unknown>>;
 }
