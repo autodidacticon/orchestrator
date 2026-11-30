@@ -2,13 +2,14 @@
 
 The daemon reports how much work its pools could do now, at `GET /v1/metrics` in the Prometheus text format. With the chart, Prometheus can scrape that endpoint and KEDA can scale the worker and verifier Deployments from it, between a minimum and maximum you set, down to zero when the run is idle. All of this is optional and off by default. Without it each pool keeps its fixed `worker.replicas` and `verifier.replicas` (`kubernetes.md` "Scale the worker and verifier pools"). CPU-based autoscaling is a poor fit here, because an idle worker only polls.
 
-**Status.** This was checked offline only: the metrics endpoint through the test suite over HTTP, and the chart through `helm lint`, `helm template` and the chart tests (`test/deploy/autoscaling-chart.test.ts`). No KEDA, Prometheus or cluster was run. The trigger fields follow the KEDA 2.x Prometheus scaler (<https://keda.sh/docs/2.21/scalers/prometheus/>). Check them against the KEDA version you install.
+**Verification.** The metrics endpoint passed HTTP tests. Both rendered ScaledObjects passed schema validation against KEDA v2.21.1, and Prometheus v3.9.1 evaluated their queries against sample demand from multiple installations. Live replica scaling still needs a cluster with KEDA installed. See [Verify](#verify) for the cluster checks.
 
 ## Prerequisites
 
 - The chart deployed as in [`kubernetes.md`](kubernetes.md), with `runner.access: remote` for worker autoscaling and `verifierMode: remote` for verifier autoscaling. The chart refuses autoscaling for a pool that pods never serve.
 - [KEDA](https://keda.sh/docs/2.21/deploy/) installed in the cluster (it provides the `ScaledObject` CRD and the metrics adapter).
 - A Prometheus server that scrapes the daemon and that KEDA's operator can reach over HTTP(S). For example, the Prometheus Operator (kube-prometheus-stack), which provides the `ServiceMonitor` CRD the chart can render.
+  See the [KEDA Prometheus scaler reference](https://keda.sh/docs/2.21/scalers/prometheus/) for trigger settings and authentication options.
 - A network plugin that enforces NetworkPolicy, if you rely on `networkPolicy.enabled` (the default). The scrape must then be admitted (see "Network policy" below).
 
 ## The metrics

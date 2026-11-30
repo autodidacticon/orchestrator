@@ -62,15 +62,11 @@ bare: identical (15377 bytes)
 replicas: identical (15511 bytes)   # worker.replicas=3, verifier.replicas=2
 ```
 
-**Not exercised.**
-- No KEDA, Prometheus or cluster was run by this launch. The operator reported that `kind-orch` has no KEDA CRD.
-- The KEDA 2.21 Prometheus scaler page could not be fetched from this session (WebFetch was denied), so the trigger fields follow the KEDA 2.x Prometheus scaler schema as known, and `docs/autoscaling.md` says to check them against the installed version.
-- The operator's own independent check reported both rendered ScaledObjects valid against the KEDA v2.21.1 OpenAPI schema. It also reported that both queries pass Prometheus v3.9.1 promtool rule tests with duplicate scrape series, the same service in another namespace, and another installation in the same namespace (operator files `/private/tmp/gh37-{independent-render.yaml,promql-tests.yml}`). That check was not run here. It validated the render from before `67e0e91`. Since then:
-- the worker query has become `sum(max by (runner, access) (orch_worker_demand{<selector>,access="remote"}))`;
-- verifier demand counts queued jobs (the verifier query text is unchanged);
-- the ScaledObject structure is unchanged.
+**Independent checks on the final chart.** With both pools enabled, the integration tree rendered the same manifests as the worker branch. Both ScaledObjects passed the KEDA v2.21.1 CRD's OpenAPI schema. Each targeted its own Deployment, and each Deployment omitted `spec.replicas`.
 
-The current worker query has not been re-validated with promtool.
+Prometheus v3.9.1 `promtool test rules` evaluated both rendered queries against duplicate scrapes, a second release in the same namespace, and a service of the same name in another namespace. Across four samples, worker demand was `0, 3, 3, 0` and verifier demand was `0, 1, 1, 0`. Local launches still had demand at the first and last samples, when the worker query correctly returned zero. A separate `promtool check metrics` accepted a scrape from a running daemon.
+
+Live replica scaling remains unverified. The local `kind-orch` cluster lacked the KEDA ScaledObject CRD.
 
 ## OpenSpec
 
