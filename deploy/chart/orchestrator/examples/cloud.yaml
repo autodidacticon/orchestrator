@@ -11,7 +11,7 @@
 image:
   # An explicit registry and tag; never a floating tag on a cloud cluster.
   repository: registry.example.com/set-owner/orchestrator
-  tag: "0.7.0"
+  tag: "0.8.0"
   pullPolicy: IfNotPresent
 imagePullSecrets:
   - name: registry-pull

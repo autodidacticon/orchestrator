@@ -46,7 +46,7 @@ One image serves the daemon, the workers and the verifiers. It holds Node, git a
 
 ```sh
 REGISTRY=ghcr.io/<owner>          # your registry
-VERSION=0.7.0                     # the chart's appVersion, or your own tag
+VERSION=0.8.0                     # the chart's appVersion, or your own tag
 docker build -t "$REGISTRY/orchestrator:$VERSION" .
 docker push "$REGISTRY/orchestrator:$VERSION"
 ```
@@ -64,7 +64,7 @@ A project whose agent or check needs a toolchain builds an image `FROM` one of t
 The values that select images:
 
 ```yaml
-image: { repository: ghcr.io/<owner>/orchestrator, tag: "0.7.0", pullPolicy: IfNotPresent }
+image: { repository: ghcr.io/<owner>/orchestrator, tag: "0.8.0", pullPolicy: IfNotPresent }
 worker:
   image: { repository: ghcr.io/<owner>/orchestrator-worker-claude }   # the tag defaults to image.tag
 verifier:
@@ -203,7 +203,7 @@ export ORCH_OPERATOR_TOKEN="$(kubectl -n "$NS" get secret orchestrator-api-token
 - `ORCH_URL` names the daemon. `ORCH_OPERATOR_TOKEN` is sent as `Authorization: Bearer` on every operator route. Without it, or with the wrong token, the daemon answers 401, and the clients report that the daemon requires API tokens.
 - `ORCH_REMOTE=1` says the daemon at `ORCH_URL` is not this machine's, even though a port-forward makes its address loopback. Without it, a client treats a loopback `ORCH_URL` as its own daemon. The operator MCP server then ignores the URL, uses the run directory of the current repository, and may start a local daemon there. With it, neither the MCP server nor `orchestrator-ctl start` or revival ever spawns a daemon; an unreachable port-forward is reported as unreachable. No spawned agent or check inherits `ORCH_REMOTE`, `ORCH_URL` or the tokens.
 
-**Client version.** `ORCH_REMOTE` is new in the release after 0.7.0. The published 0.7.0 package has `orchestrator-ctl`, which works through a port-forward without it, but its MCP server ignores a loopback `ORCH_URL`. Until that release, run the clients from a build of this repository (`npm ci && npm run build`, then `node dist/src/operator/cli.js` and `node dist/src/operator/mcp.js`).
+**Client version.** Use version 0.8.0 or later for `ORCH_REMOTE`. The 0.7.0 CLI works through a port-forward, but its MCP server ignores a loopback `ORCH_URL`.
 
 **orchestrator-ctl** (`npm i -g @autodidacticon/orchestrator`, or `npx --package=@autodidacticon/orchestrator orchestrator-ctl`):
 

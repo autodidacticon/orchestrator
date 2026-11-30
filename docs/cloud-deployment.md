@@ -10,7 +10,7 @@ This page covers the cloud-specific part of a deployment made with the Helm char
 
 | Value | In the example | Why |
 |---|---|---|
-| `image.repository`, `image.tag` | `registry.example.com/set-owner/orchestrator`, `0.7.0` | an explicit registry and tag; never rely on `appVersion` or a floating tag |
+| `image.repository`, `image.tag` | `registry.example.com/set-owner/orchestrator`, `0.8.0` | an explicit registry and tag; never rely on `appVersion` or a floating tag |
 | `worker.image.repository` | `registry.example.com/set-owner/orchestrator-worker-claude` | the Claude worker image, same tag |
 | `imagePullSecrets` | `[{ name: registry-pull }]` | a private registry; set on every pod |
 | `postgres.cnpg.storage.storageClass` | `set-storage-class` | the CloudNativePG Cluster's volume class; `instances: 2`, `10Gi` |

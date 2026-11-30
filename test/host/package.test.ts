@@ -37,6 +37,15 @@ describe('package entrypoints', () => {
     expect(core.CRASH_POINTS.length).toBeGreaterThan(10);
   });
 
+  it('packs every exported TypeScript entry point', async () => {
+    const { stdout } = await execFileP('npm', ['pack', '--dry-run', '--ignore-scripts', '--json'], { cwd: root });
+    const [archive] = JSON.parse(stdout) as [{ files: { path: string }[] }];
+    const paths = new Set(archive.files.map((f) => f.path));
+    for (const entry of Object.values(pkg.exports)) {
+      if (typeof entry !== 'string' && entry.types) expect(paths).toContain(entry.types.replace(/^\.\//, ''));
+    }
+  });
+
   it('ships a marketplace manifest whose plugin version matches the package, and the plugin validates with the work skill and workflow', async () => {
     const marketplace = JSON.parse(readFileSync(path.join(root, '.claude-plugin', 'marketplace.json'), 'utf8')) as { name: string; plugins: Array<{ name: string; source: string }> };
     expect(marketplace.name).toBe('orchestrator');

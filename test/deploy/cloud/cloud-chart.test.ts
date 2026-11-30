@@ -153,11 +153,13 @@ describe.skipIf(!hasHelm)('examples/cloud.yaml', () => {
   });
 
   it('explicit registry and tag, the pull Secret on every pod, and the TLS Ingress on the placeholder host', () => {
+    const { version } = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+    expect(parse(readFileSync(path.join(chart, 'Chart.yaml'), 'utf8')).appVersion).toBe(version);
     for (const d of deployments()) {
       expect(pod(d).imagePullSecrets, d.metadata.name).toEqual([{ name: 'registry-pull' }]);
-      for (const c of containers(d)) expect(c.image, `${d.metadata.name}/${c.name}`).toMatch(/^registry\.example\.com\/set-owner\/orchestrator(-worker-claude)?:0\.7\.0$/);
+      const image = d.metadata.name === 'orchestrator-worker' ? 'orchestrator-worker-claude' : 'orchestrator';
+      for (const c of containers(d)) expect(c.image, `${d.metadata.name}/${c.name}`).toBe(`registry.example.com/set-owner/${image}:${version}`);
     }
-    expect(containers(find(rs, 'Deployment', 'orchestrator-worker')).map((c) => c.image)).toEqual(['registry.example.com/set-owner/orchestrator-worker-claude:0.7.0']);
     const ing = find(rs, 'Ingress', 'orchestrator');
     expect(ing.spec.ingressClassName).toBe('set-ingress-class');
     expect(ing.spec.tls).toEqual([{ secretName: 'orchestrator-tls', hosts: ['orchestrator.set-domain.example.com'] }]);

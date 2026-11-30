@@ -5,7 +5,7 @@
 #   helm template orchestrator deploy/chart/orchestrator -n orch -f deploy/chart/orchestrator/examples/github.yaml
 image:
   repository: ghcr.io/set-owner/orchestrator
-  tag: "0.7.0"
+  tag: "0.8.0"
   pullPolicy: IfNotPresent
 origin:
   url: git@github.com:set-owner/set-repo.git
