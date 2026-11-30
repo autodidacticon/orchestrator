@@ -1,0 +1,12 @@
+{
+  "name": "ledger",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A tiny command-line ledger with backup and restore",
+  "bin": { "ledger": "bin/ledger.mjs" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": { "node": ">=22" }
+}

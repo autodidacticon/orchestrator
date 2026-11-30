@@ -1,0 +1,46 @@
+{
+  "schema": "orchestrator.benchmark-fixture/v1",
+  "name": "ledger-roundtrip",
+  "description": "Two independent components, an exporter and an importer, that must agree on the LEDGER 1 format so a backup restores unchanged.",
+  "start": "start",
+  "requirements": "REQUIREMENTS.md",
+  "executable": ["bin/ledger.mjs"],
+  "git": {
+    "branch": "main",
+    "authorName": "Benchmark Fixture",
+    "authorEmail": "fixture@benchmark.invalid",
+    "date": "2026-01-01T00:00:00Z",
+    "message": "Starting tree for the ledger-roundtrip benchmark"
+  },
+  "pinned": {
+    "tree": "c8786fdc6050970bd16054d795fb9ef1fa246663",
+    "commit": "6371983f56c17289a3296032706d7aea664e5b3f"
+  },
+  "publicCheck": "npm test",
+  "tasks": [
+    {
+      "id": "A",
+      "title": "Ledger exporter",
+      "sections": ["Overview", "Task A: Exporter", "Integration: backup and restore"],
+      "scope": ["src/export.mjs"]
+    },
+    {
+      "id": "B",
+      "title": "Ledger importer",
+      "sections": ["Overview", "Task B: Importer", "Integration: backup and restore"],
+      "scope": ["src/import.mjs"]
+    }
+  ],
+  "integration": {
+    "id": "IT",
+    "title": "Backup and restore",
+    "section": "Integration: backup and restore"
+  },
+  "acceptance": "held/acceptance.mjs",
+  "candidate": ["src"],
+  "variants": {
+    "reference": { "src/export.mjs": "held/reference/src/export.mjs", "src/import.mjs": "held/reference/src/import.mjs" },
+    "partial": { "src/export.mjs": "held/reference/src/export.mjs" },
+    "mismatch": { "src/export.mjs": "held/reference/src/export.mjs", "src/import.mjs": "held/mismatch/src/import.mjs" }
+  }
+}
