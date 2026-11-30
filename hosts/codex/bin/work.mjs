@@ -50,6 +50,9 @@ export const KILL_GRACE_MS = 5000;
 export const EXECUTION_PROFILE_PROTOCOL = 1;
 /** How long one cycle repeats a pending negotiated claim (202) at most, whatever its receipt's expiry says (--bind-wait-ms). */
 export const DEFAULT_BIND_WAIT_MS = 120_000;
+/** How many times a work loop reads GET /v1/status for a launch's ownership after its agent exits, and the first backoff between reads (doubling). */
+export const OWNERSHIP_READS = 3;
+export const OWNERSHIP_BACKOFF_MS = 250;
 /** The longest pause between two repeats of a pending negotiated claim. */
 export const BIND_BACKOFF_CAP_MS = 5000;
 /** How long past a receipt's expiresAt a cycle still repeats: the daemon rolls an expired reservation back on its next tick. */
@@ -546,12 +549,51 @@ export function makeAdapter(kind, mod, worker = {}) {
   };
 }
 
-/** The API credential for a route: ORCH_WORKER_TOKEN on a worker route, else ORCH_OPERATOR_TOKEN; none when unset. Mirrors src/agent/auth.ts clientAuthHeaders. */
-export function authHeaders(route) {
+/**
+ * The API credential this worker loop sends on a route: ORCH_WORKER_TOKEN on a worker route (src/agent/auth.ts
+ * isWorkerRoute), and on GET /v1/status, which the daemon accepts with either token: the worker token when it is set,
+ * so a stale or missing ORCH_OPERATOR_TOKEN cannot hide the loop's own launch from it (GH-244), else the operator
+ * token. Every other route (the operator-only event stream) gets ORCH_OPERATOR_TOKEN. None when the variable is unset.
+ */
+export function authHeaders(route, env = process.env) {
   const p = String(route).split('?')[0];
   const worker = p === '/v1/claims' || p === '/v1/claims/preview' || /^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p) || p.startsWith('/v1/verify/');
-  const token = (process.env[worker ? 'ORCH_WORKER_TOKEN' : 'ORCH_OPERATOR_TOKEN'] ?? '').trim();
+  const workerToken = (env.ORCH_WORKER_TOKEN ?? '').trim();
+  const operatorToken = (env.ORCH_OPERATOR_TOKEN ?? '').trim();
+  const token = worker ? workerToken : p === '/v1/status' ? workerToken || operatorToken : operatorToken;
   return token ? { authorization: `Bearer ${token}` } : {};
+}
+
+/**
+ * Whether a 200 GET /v1/status body can say anything about ownership: an object with a `workers` array and a `byStatus`
+ * object, each of whose running, waiting, submitted and done lists is an array when present (a missing one is empty). The client turns a body that is not JSON into
+ * `{}`, and a body cut short or from something other than the daemon may lack these; such a body is no evidence that a
+ * launch ended, and is read as an unreadable status (GH-244).
+ */
+export function usableStatus(body) {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.workers)) return false;
+  const by = body.byStatus;
+  return Boolean(by) && typeof by === 'object' && !Array.isArray(by) && ['running', 'waiting', 'submitted', 'done'].every((k) => by[k] === undefined || Array.isArray(by[k]));
+}
+
+/**
+ * The daemon's 409 answers to a release that mean the launch is no longer this claim's: it is not a live claimed launch
+ * (ended, or never claimed), or its task's lease names another launch (superseded). See Orchestrator.release. Any other
+ * 409 is no confirmation.
+ */
+export const RELEASE_GONE_REASON = /^launch \S+ is (not a live claimed launch|superseded; task is \w+)$/;
+
+/**
+ * Whether this worker still holds a claimed launch, from a GET /v1/status answer (or a thrown call, `status`
+ * undefined): 'held' when the daemon lists the worker on that launch and the task is running or waiting, 'gone' when a
+ * 200 status says otherwise, and 'unknown' when status could not be read (401, 5xx, the daemon unreachable). Unknown
+ * is never read as gone: a credential or transport failure is not a loss of ownership (GH-244).
+ */
+export function ownershipOf(s, workerId, c) {
+  if (!s || s.status !== 200 || !usableStatus(s.body)) return 'unknown';
+  const holds = (s.body.workers ?? []).some((w) => w.id === workerId && w.launchId === c.launchId);
+  const by = s.body.byStatus ?? {};
+  return holds && ((by.running ?? []).includes(c.taskId) || (by.waiting ?? []).includes(c.taskId)) ? 'held' : 'gone';
 }
 
 export function makeClient(base, retryWindowMs = 60_000) {
@@ -636,6 +678,10 @@ export async function runWork(opts, mods) {
     return claimKeys.get(workerId);
   };
   const warned = new Set();
+  // Every launch id this process has spawned (or tried to): a claim that hands one back is never run again (GH-244).
+  const executed = new Set();
+  // The keep of the last release this process sent for a launch id: a repeated launch is released the same way again.
+  const releasedKeep = new Map();
   // Set once a preview answered 404 (a daemon without the route): the loop then claims exactly, as before.
   let previewMissing = false;
 
@@ -647,20 +693,42 @@ export async function runWork(opts, mods) {
   };
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => onSignal(sig));
 
-  async function stillHeld(workerId, c) {
-    const s = await http('GET', '/v1/status');
-    if (s.status !== 200) return false;
-    const holds = (s.body.workers ?? []).some((w) => w.id === workerId && w.launchId === c.launchId);
-    const by = s.body.byStatus ?? {};
-    return holds && ((by.running ?? []).includes(c.taskId) || (by.waiting ?? []).includes(c.taskId));
+  /**
+   * Whether this worker still holds the launch: 'held', 'gone' or 'unknown' (ownershipOf). An unreadable status is
+   * read again OWNERSHIP_READS times in all, with a short backoff, before the loop settles on 'unknown'.
+   */
+  async function ownership(workerId, c) {
+    let last;
+    for (let n = 0; n < OWNERSHIP_READS; n++) {
+      if (n > 0) await sleep(OWNERSHIP_BACKOFF_MS * 2 ** (n - 1));
+      let s;
+      try {
+        s = await http('GET', '/v1/status');
+      } catch (err) {
+        s = { status: 0, body: { error: String(err) } };
+      }
+      const own = ownershipOf(s, workerId, c);
+      if (own !== 'unknown') return own;
+      last = s;
+    }
+    log(`${workerId}: ${c.taskId} ownership of launch ${c.launchId.slice(0, 8)} cannot be confirmed: GET /v1/status -> ${last.status} ${last.body?.error ?? last.body?.reason ?? ''}`.trimEnd());
+    return 'unknown';
   }
 
+  /** Hand a launch back; the daemon's answer (`{ status, body }`; status 0 when the daemon could not be reached). Never throws. */
   async function release(c, reason, keep) {
-    const r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep });
-    log(`${c.taskId}: released (${reason}; keep ${keep}) -> ${r.status} ${r.body.outcome ?? r.body.reason ?? ''}`);
+    let r;
+    try {
+      releasedKeep.set(c.launchId, keep);
+      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep });
+    } catch (err) {
+      r = { status: 0, body: { reason: String(err) } };
+    }
+    log(`${c.taskId}: released (${reason}; keep ${keep}) -> ${r.status} ${r.body?.outcome ?? r.body?.reason ?? r.body?.error ?? ''}`);
+    return r;
   }
 
-  /** One claimed launch: compose, run, post usage, hand back what the agent did not report. 'started' | 'startFailed' | 'refused' | 'contended' | 'noReport' | 'hung'. */
+  /** One claimed launch: compose, run, post usage, hand back what the agent did not report. 'started' | 'startFailed' | 'refused' | 'contended' | 'noReport' | 'hung' | 'unconfirmed' (neither status nor the release could confirm who holds it). Every result but 'started' counts toward --max-failures. */
   async function work(workerId, c) {
     // A claim is executed only by the kind it names: a bound negotiated launch names its target runner, which must be this loop's.
     const named = c.binding?.target?.runner ?? c.runner;
@@ -771,9 +839,10 @@ export async function runWork(opts, mods) {
           let state;
           try {
             const s = await http('GET', '/v1/status');
-            state = s.status === 200 ? launchState(s.body, workerId, c) : 'running';
+            // A 200 whose body is unusable is no evidence the launch ended: only the silence limit applies, as when unreachable.
+            state = s.status === 200 && usableStatus(s.body) ? launchState(s.body, workerId, c) : 'running';
             // An answer that is not 200 keeps the limit the loop had.
-            if (s.status === 200) {
+            if (s.status === 200 && usableStatus(s.body)) {
               const limit = silenceLimitMs(opts.maxSilenceMs, c, s.body, maxSilenceMs);
               if (limit !== maxSilenceMs) log(`${workerId}: ${c.taskId} silence limit ${maxSilenceMs}ms -> ${limit}ms (the daemon's health.stuckFailAfterMs)`);
               maxSilenceMs = limit;
@@ -803,32 +872,43 @@ export async function runWork(opts, mods) {
     if (usage?.tokens) {
       // opencode reports a cost per step; codex reports none, and the daemon prices the tokens.
       const cost = typeof usage.costUsd === 'number' && usage.costUsd > 0 ? { costUsd: usage.costUsd } : {};
-      const r = await http('POST', `/v1/launches/${c.launchId}/usage`, { workerId, usage: { tokens: usage.tokens, ...(c.model ? { model: c.model } : {}), ...cost } });
-      if (r.status !== 200) log(`${c.taskId}: usage post -> ${r.status} ${r.body.reason ?? r.body.error ?? ''}`);
+      try {
+        const r = await http('POST', `/v1/launches/${c.launchId}/usage`, { workerId, usage: { tokens: usage.tokens, ...(c.model ? { model: c.model } : {}), ...cost } });
+        if (r.status !== 200) log(`${c.taskId}: usage post -> ${r.status} ${r.body.reason ?? r.body.error ?? ''}`);
+      } catch (err) {
+        log(`${c.taskId}: usage post failed: ${err}`);
+      }
     }
     const failure = spawnError ? { reason: 'exitBeforeTurn', detail: String(spawnError) } : adapter.classifyFailure(text);
     const startFailed = Boolean(spawnError) || exit.code === 127 || !adapter.started(text, failure);
-    const held = await stillHeld(workerId, c);
-    log(`${workerId}: ${c.taskId} ${kind} exited (code ${exit.code}${exit.signal ? `, ${exit.signal}` : ''})${terminated ? ` terminated: ${terminated.why}` : failure ? ` ${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : ''}${held ? '; no report' : ''}`);
+    const own = await ownership(workerId, c);
+    log(`${workerId}: ${c.taskId} ${kind} exited (code ${exit.code}${exit.signal ? `, ${exit.signal}` : ''})${terminated ? ` terminated: ${terminated.why}` : failure ? ` ${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : ''}${own === 'held' ? '; no report' : own === 'unknown' ? '; ownership unknown' : ''}`);
+    // A launch held or of unknown ownership is released; for an unknown one the release's answer is the confirmation:
+    // 200 means this loop still held it (the held outcome), 409 that the daemon no longer has it live as a claim (gone),
+    // anything else (a refused worker token, an unreachable daemon) leaves it 'unconfirmed', a failed outcome. GH-244.
+    const settle = async (reason, keep, heldResult, goneResult) => {
+      const r = await release(c, reason, keep);
+      if (own === 'held' || r.status === 200) return heldResult;
+      // Only the daemon's own not-held answers confirm the launch is gone; another 409 (a proxy, a different refusal) does not.
+      if (r.status === 409 && RELEASE_GONE_REASON.test(String(r.body?.reason ?? ''))) return goneResult;
+      log(`${workerId}: ${c.taskId} launch ${c.launchId.slice(0, 8)} is unconfirmed: neither status nor the release could confirm who holds it; counted as a failure`);
+      return 'unconfirmed';
+    };
     if (terminated && !stopping) {
       // Ended by the watcher, not a start failure, whatever the output says. The daemon's own verdict (failed, stuck, lease
       // expired) stands; a launch still held was silent past the limit and is handed back as an agent failure, without keep.
-      if (held) await release(c, `${kind} was terminated by the work loop: ${terminated.why}`, false);
-      return terminated.hung ? 'hung' : 'started';
+      const result = terminated.hung ? 'hung' : 'started';
+      if (own === 'gone') return result;
+      return settle(`${kind} was terminated by the work loop: ${terminated.why}`, false, result, result);
     }
-    if (!held) return 'started';
-    if (stopping) {
-      await release(c, `the ${kind} work loop was stopped`, true);
-      return 'started';
-    }
+    if (own === 'gone') return 'started';
+    if (stopping) return settle(`the ${kind} work loop was stopped`, true, 'started', 'started');
     if (startFailed) {
       // Nothing ran: hand the launch back with whatever is on the branch so the next claim starts from it.
       // A startupContended death (another opencode held the shared database) is released the same way, for a relaunch at no cost.
-      await release(c, `${kind} failed to start${failure ? `: ${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}` : ''}`, true);
-      return failure?.reason === 'startupContended' ? 'contended' : 'startFailed';
+      return settle(`${kind} failed to start${failure ? `: ${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}` : ''}`, true, failure?.reason === 'startupContended' ? 'contended' : 'startFailed', 'started');
     }
-    await release(c, `${kind} exited without a report${failure ? `: ${failure.reason}` : ''}`, false);
-    return 'noReport';
+    return settle(`${kind} exited without a report${failure ? `: ${failure.reason}` : ''}`, false, 'noReport', 'started');
   }
 
   async function loop(n) {
@@ -860,6 +940,11 @@ export async function runWork(opts, mods) {
     if (profile && !previewMissing) return profileCycle(workerId, st);
     const c = await http('POST', '/v1/claims', { workerId, access: 'local', runner: kind });
     if (c.status === 200) return afterClaim(workerId, st, c.body);
+    if (c.status === 400 || c.status === 401) {
+      // A malformed claim or a refused worker token (ORCH_WORKER_TOKEN): neither changes by waiting.
+      log(`${workerId}: claim -> ${c.status} ${c.body?.error ?? c.body?.reason ?? ''}; this loop stops`.trimEnd());
+      return 'stop';
+    }
     if (c.status !== 404 && c.status !== 409) log(`${workerId}: claim -> ${c.status} ${JSON.stringify(c.body).slice(0, 200)}`);
     const s = await http('GET', '/v1/status');
     if (s.status === 200) {
@@ -871,22 +956,57 @@ export async function runWork(opts, mods) {
       }
       st.quietSince = v.quiet ? (st.quietSince ?? now) : undefined;
       await waitForWork(s.body.latestSeq);
+    } else {
+      statusUnreadable(workerId, s);
+      await sleep(opts.pollMs);
     }
     await sleep(250);
     return 'continue';
   }
 
-  /** Long-poll for a newly parked or ended launch, so a new launch is claimed promptly. */
+  const unreadableLogged = new Set();
+  /** Logged once per worker: status could not be read while idle, so the loop waits a poll interval between claims. */
+  function statusUnreadable(workerId, s) {
+    if (unreadableLogged.has(workerId)) return;
+    unreadableLogged.add(workerId);
+    log(`${workerId}: GET /v1/status -> ${s.status} ${s.body?.error ?? s.body?.reason ?? ''}; no stop rule while it is unreadable, claiming every ${opts.pollMs}ms`.replace(/ +;/, ';'));
+  }
+
+  let eventsUnavailable = false;
+  /**
+   * Long-poll for a newly parked or ended launch, so a new launch is claimed promptly. The event stream is an operator
+   * route: without a valid ORCH_OPERATOR_TOKEN (auth on) it answers 401, and the loop then waits a plain poll interval
+   * instead, logged once, never a tight loop (GH-244).
+   */
   async function waitForWork(latestSeq) {
-    // Only those kinds wake the poll: every claim appends operator.claim, and idle loops would wake each other.
-    // latestSeq is the durable sequence number, so the cursor names no event a crash could give to another. See specs/state-backend "Durable cursor in the status".
-    await http('GET', `/v1/events?after=${Number(latestSeq ?? 0)}&limit=1&kinds=${WAKE_KINDS}&wait=${opts.pollMs}`);
+    if (!eventsUnavailable) {
+      // Only those kinds wake the poll: every claim appends operator.claim, and idle loops would wake each other.
+      // latestSeq is the durable sequence number, so the cursor names no event a crash could give to another. See specs/state-backend "Durable cursor in the status".
+      const r = await http('GET', `/v1/events?after=${Number(latestSeq ?? 0)}&limit=1&kinds=${WAKE_KINDS}&wait=${opts.pollMs}`);
+      if (r.status === 200) return;
+      if (r.status === 401 || r.status === 403) {
+        eventsUnavailable = true;
+        log(`the event stream answered ${r.status} (an operator route; ORCH_OPERATOR_TOKEN is missing or not accepted); idle loops wait ${opts.pollMs}ms between claims instead`);
+      }
+    }
+    await sleep(opts.pollMs);
   }
 
   /** A claim answered 200: work it, and count a launch that ended without the agent running or reporting. */
   async function afterClaim(workerId, st, body) {
     st.quietSince = undefined;
-    const result = await work(workerId, body);
+    let result;
+    if (executed.has(body.launchId)) {
+      // The daemon handed back a launch this process already ran: its end was never confirmed (an unreadable status, a
+      // release that did not land). It is not run again; it is released as this loop last released it
+      // (with keep when it never was), and counted as a failure (GH-244).
+      log(`${workerId}: ${body.taskId} launch ${body.launchId.slice(0, 8)} was already run by this loop; not running it again`);
+      await release(body, `the ${kind} work loop already ran launch ${body.launchId} and could not confirm its end`, releasedKeep.get(body.launchId) ?? true);
+      result = 'repeated';
+    } else {
+      executed.add(body.launchId);
+      result = await work(workerId, body);
+    }
     outcomes.push({ worker: workerId, taskId: body.taskId, launchId: body.launchId, result, ...(body.binding ? { bindingId: body.binding.bindingId, outcome: body.binding.outcome } : {}) });
     // A contended start still counts, so a database that stays locked cannot spin the loop forever.
     st.failures = result === 'started' ? 0 : st.failures + 1;
@@ -896,6 +1016,8 @@ export async function runWork(opts, mods) {
     }
     // Back off a little after a contended start so the other agent's startup can finish.
     if (result === 'contended') await sleep(500 + Math.floor(Math.random() * 1000));
+    // And after a launch whose end could not be confirmed, so a daemon that cannot be read is not claimed from at once.
+    if (result === 'unconfirmed' || result === 'repeated') await sleep(opts.pollMs);
     return 'continue';
   }
 
@@ -985,6 +1107,10 @@ export async function runWork(opts, mods) {
     }
     const s = await http('GET', '/v1/status');
     if (s.status === 200) await waitForWork(s.body.latestSeq);
+    else {
+      statusUnreadable(workerId, s);
+      await sleep(opts.pollMs);
+    }
     await sleep(250);
     return 'continue';
   }

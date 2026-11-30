@@ -8,7 +8,8 @@ it its own work verdict. It does not claim anything. It is part of provider-prof
 ## Authorization
 
 The preview is a worker route, like `POST /v1/claims`. When auth is on it needs `ORCH_WORKER_TOKEN`, and the operator
-token is refused. `clientAuthHeaders` sends the worker token on it. The daemon then checks the request in the same order
+token is refused. `clientAuthHeaders` sends the worker token on it. The local work loop (`hosts/codex/bin/work.mjs`) sends the worker token here and on
+`GET /v1/status`, so a loop with only `ORCH_WORKER_TOKEN` can preview, claim, read status and release (GH-244). The daemon then checks the request in the same order
 as a claim:
 
 1. `access` must match the run's access (409 otherwise) and be `local` or `remote` (400 for anything else).

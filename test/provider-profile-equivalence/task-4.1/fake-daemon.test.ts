@@ -112,8 +112,10 @@ async function fakeDaemon(script: Script, worktree: string): Promise<{ url: stri
         return send(res, answer.status, answer.body);
       }
       if (p === '/v1/status') {
-        // workByKind says nothing is there for codex: a loop reading it would stop at once.
-        return send(res, 200, { latestSeq: 7, workByKind: { codex: { verdict: 'finished' } }, byStatus: submitted ? { submitted: ['T1'] } : {}, workers: [] });
+        // workByKind says nothing is there for codex: a loop reading it would stop at once. byStatus carries every list,
+        // as a real daemon's status does (GH-244: the loop reads ownership only from a usable body).
+        const byStatus = { unstarted: [], running: [], waiting: [], submitted: submitted ? ['T1'] : [], done: [], failed: [], blocked: [], cancelled: [] };
+        return send(res, 200, { latestSeq: 7, workByKind: { codex: { verdict: 'finished' } }, byStatus, workers: [] });
       }
       if (p === '/v1/events') return setTimeout(() => send(res, 200, { events: [] }), 50);
       if (/^\/v1\/launches\/[^/]+\/(release|usage)$/.test(p)) return send(res, 200, { ok: true, outcome: 'released' });
@@ -204,8 +206,9 @@ describe('task 4.1: the local loop against a scripted daemon', () => {
     expect(gaps[0]).toBeGreaterThanOrEqual(55);
     expect(gaps[1]).toBeGreaterThanOrEqual(115);
     expect(gaps[2]).toBeGreaterThanOrEqual(235);
-    // Status is read with the operator token (the watcher and the wake cursor); it never decides the stop.
-    expect(d.reqs.filter((r) => r.url === '/v1/status').every((r) => r.auth === `Bearer ${OPERATOR}`)).toBe(true);
+    // Status is read with the worker token when the loop has one (GH-244: a stale operator token must not hide the
+    // loop's own launch); it never decides the stop.
+    expect(d.reqs.filter((r) => r.url === '/v1/status').every((r) => r.auth === `Bearer ${WORKER}`)).toBe(true);
 
     // One warning, before the agent starts, naming the warning id, the rule, and both profiles.
     const lines = out.stderr.split('\n');
@@ -384,7 +387,9 @@ describe('task 4.1: pure helpers', () => {
       process.env['ORCH_OPERATOR_TOKEN'] = 'o-token';
       expect(authHeaders('/v1/claims/preview')).toEqual({ authorization: 'Bearer w-token' });
       expect(authHeaders('/v1/claims')).toEqual({ authorization: 'Bearer w-token' });
-      expect(authHeaders('/v1/status')).toEqual({ authorization: 'Bearer o-token' });
+      // GH-244: status takes either token, and the loop sends its worker token there; the event stream stays operator-only.
+      expect(authHeaders('/v1/status')).toEqual({ authorization: 'Bearer w-token' });
+      expect(authHeaders('/v1/events?after=0')).toEqual({ authorization: 'Bearer o-token' });
     } finally {
       process.env['ORCH_WORKER_TOKEN'] = saved[0];
       process.env['ORCH_OPERATOR_TOKEN'] = saved[1];
