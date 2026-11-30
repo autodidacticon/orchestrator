@@ -45,6 +45,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "eval:plugin": "node --import tsx test/plugin-eval/cli.ts",
+    "bench:compare": "node --import tsx test/benchmark/cli.ts",
     "dev": "tsx src/main.ts",
     "prepublishOnly": "npm run build"
   },

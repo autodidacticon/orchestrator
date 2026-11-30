@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+// A stand-in for `codex exec --json` in the offline test of the live drivers (test/benchmark/live-driver.test.ts).
+// FAKE_CODEX_MODE=work: copies $FAKE_CODEX_SRC/src into the working directory, reports one completed turn and exits 0.
+// FAKE_CODEX_MODE=hang: completes one turn, starts a second one and never ends it.
+// FAKE_CODEX_MODE=badmodel: fails its only turn and exits 1, as codex does for an unsupported model.
+import { cpSync } from 'node:fs';
+import path from 'node:path';
+
+const emit = (e) => process.stdout.write(`${JSON.stringify(e)}\n`);
+const usage = { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 300, reasoning_output_tokens: 100 };
+const mode = process.env.FAKE_CODEX_MODE ?? 'work';
+process.stdin.resume();
+process.stdin.on('end', () => {
+  emit({ type: 'thread.started', thread_id: '00000000-0000-4000-8000-000000000000' });
+  emit({ type: 'turn.started' });
+  if (mode === 'badmodel') {
+    emit({ type: 'error', message: 'model not supported' });
+    emit({ type: 'turn.failed', error: { message: 'model not supported' } });
+    process.exit(1);
+  }
+  if (mode === 'work') cpSync(path.join(process.env.FAKE_CODEX_SRC, 'src'), path.join(process.cwd(), 'src'), { recursive: true });
+  emit({ type: 'turn.completed', usage });
+  if (mode === 'hang') {
+    emit({ type: 'turn.started' });
+    setInterval(() => undefined, 1000);
+    return;
+  }
+  process.exit(0);
+});
