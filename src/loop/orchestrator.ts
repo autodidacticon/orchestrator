@@ -11,7 +11,7 @@ import { remoteBrief } from '../launch/launch.js';
 import { scrubCarry } from '../brief/lost.js';
 import { checkSubmission, optionalFullSha, remoteSealedSha } from '../agent/seal.js';
 import { crashPoint } from '../crash.js';
-import { commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, storeDurabilityWarning } from '../config.js';
+import { commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, type RunnerAccess, storeDurabilityWarning } from '../config.js';
 import { type Gap, GapClock, noteIntervalMs } from '../health/gaps.js';
 import { classifyReload, type ReloadReason } from '../graph/diff.js';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
@@ -252,6 +252,22 @@ export type AgentOp = 'heartbeat' | 'report' | 'block' | 'inbox' | 'log';
 export interface ApiResponse {
   status: number;
   body: Record<string, unknown>;
+  /** A response that is not JSON (the Prometheus text of GET /v1/metrics): sent as is, `body` ignored. */
+  raw?: { contentType: string; text: string };
+}
+
+/** The counts behind GET /v1/metrics; see Orchestrator.demandMetrics. */
+export interface DemandMetrics {
+  paused: boolean;
+  /** By runner kind and by launch access: a remote pool's worker claims only remote launches. */
+  claimable: Record<RunnerKind, Record<RunnerAccess, number>>;
+  held: Record<RunnerKind, Record<RunnerAccess, number>>;
+  preparing: Record<RunnerKind, number>;
+  workerDemand: Record<RunnerKind, Record<RunnerAccess, number>>;
+  verifyQueued: number;
+  verifyOffered: number;
+  verifyInFlight: number;
+  verifierDemand: number;
 }
 
 export interface OrchestratorDeps {
@@ -3927,6 +3943,60 @@ export class Orchestrator implements OrchestratorCore {
       config: report.config,
       toolchain: report.toolchain,
       needsConfig: report.needsConfig,
+    };
+  }
+
+  /**
+   * The demand counts `GET /v1/metrics` serves, read from the store only, every runner kind (and access) present.
+   * Worker demand, by runner kind and launch access: claimable launches (none while the run is paused, since a claim
+   * is then refused) plus the launches workers hold (live, claimed by a worker, and still the task's lease while it runs
+   * or waits). Verifier demand: the jobs waiting for or under verification, queued (unless held for want of a check
+   * command), offered and not yet claimed, or claimed and without a result. No task, launch, worker or verifier id
+   * leaves this method. See specs/cluster-runtime "Demand metrics: worker demand" and "Demand metrics: verifier demand".
+   */
+  demandMetrics(): DemandMetrics {
+    const paused = this.isPaused();
+    const byAccess = (): Record<RunnerKind, Record<RunnerAccess, number>> =>
+      Object.fromEntries(RUNNER_KINDS.map((k) => [k, Object.fromEntries(RUNNER_ACCESSES.map((a) => [a, 0]))])) as Record<RunnerKind, Record<RunnerAccess, number>>;
+    const claimable = byAccess();
+    const held = byAccess();
+    const preparing = zeroByKind();
+    if (this.hasGraph()) {
+      const facts = this.workFacts();
+      for (const l of facts.claimable) claimable[runnerOf(l)][accessOf(l)] += 1;
+      Object.assign(preparing, facts.preparingByKind);
+      for (const l of facts.working) if (l.worker) held[runnerOf(l)][accessOf(l)] += 1;
+    }
+    const workerDemand = byAccess();
+    for (const k of RUNNER_KINDS) for (const a of RUNNER_ACCESSES) workerDemand[k][a] = (paused ? 0 : claimable[k][a]) + held[k][a];
+    // Each unapplied job is in exactly one of queued, offered or in flight, so their sum counts no job twice. A queued
+    // job held because no check command is configured (one with commits ahead of its base) is never offered: it is
+    // counted in orch_verify_queued but is no verifier demand. See specs/integration-pipeline "Check and verified tree".
+    const checkCommand = this.effective().config.checkCommand;
+    let verifyQueued = 0;
+    let verifyQueuedHeld = 0;
+    let verifyOffered = 0;
+    let verifyInFlight = 0;
+    for (const j of this.store.listJobs({ status: 'queued' })) {
+      if (j.applied) continue;
+      verifyQueued += 1;
+      if (checkCommand === undefined && j.sealedSha !== j.baseSha) verifyQueuedHeld += 1;
+    }
+    for (const j of this.store.listJobs({ status: 'checking', applied: false })) {
+      if (j.offer === undefined || j.result !== undefined) continue;
+      if (j.verifier === undefined) verifyOffered += 1;
+      else verifyInFlight += 1;
+    }
+    return {
+      paused,
+      claimable,
+      held,
+      preparing,
+      workerDemand,
+      verifyQueued,
+      verifyOffered,
+      verifyInFlight,
+      verifierDemand: verifyQueued - verifyQueuedHeld + verifyOffered + verifyInFlight,
     };
   }
 

@@ -388,7 +388,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (!authEnabled(tokens) && !isLoopbackBind(config.apiBind)) {
     stderrLogger.warn('the API binds a non-loopback address with no ORCH_OPERATOR_TOKEN or ORCH_WORKER_TOKEN: every route is open to whoever reaches it', { bind: config.apiBind });
   } else if (authEnabled(tokens) && (!tokens.operator || !tokens.worker)) {
-    stderrLogger.warn('only one API token is set: the routes of the other class refuse every request', { operatorToken: Boolean(tokens.operator), workerToken: Boolean(tokens.worker) });
+    stderrLogger.warn('only one API token is set: the routes of the other class refuse every request', { operatorToken: Boolean(tokens.operator), workerToken: Boolean(tokens.worker), metricsToken: Boolean(tokens.metrics) });
   }
   const server = new ApiServer(orch, { tokens });
   registerOperatorRoutes(server, orch);

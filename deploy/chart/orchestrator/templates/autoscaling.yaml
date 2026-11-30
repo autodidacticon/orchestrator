@@ -1,0 +1,34 @@
+{{- /*
+KEDA ScaledObjects for the worker and verifier pools (docs/autoscaling.md), each opt-in. Each scales its Deployment
+from a Prometheus query over the daemon's demand gauges (GET /v1/metrics), restricted to this installation's series.
+Rendered without a .Capabilities check, so helm template works with no KEDA CRDs; installing needs KEDA.
+*/ -}}
+{{- $as := .Values.autoscaling -}}
+{{- if or $as.worker.enabled $as.verifier.enabled }}
+{{- if not $as.prometheus.serverAddress }}
+{{- fail "autoscaling.prometheus.serverAddress: name the Prometheus server KEDA queries (e.g. http://prometheus-operated.monitoring.svc:9090); a pool cannot autoscale without it" }}
+{{- end }}
+{{- end }}
+{{- if $as.worker.enabled }}
+{{- if ne .Values.runner.access "remote" }}
+{{- fail (printf "autoscaling.worker.enabled: runner.access is %q; only remote launches are claimed by worker pods, so the worker pool has nothing to scale on" .Values.runner.access) }}
+{{- end }}
+{{- $runners := $as.worker.runners | default list }}
+{{- range $runners }}
+{{- if not (has . (list "claude-code" "codex" "opencode")) }}
+{{- fail (printf "autoscaling.worker.runners: %q is not a runner kind (claude-code, codex, opencode)" .) }}
+{{- end }}
+{{- end }}
+{{- /* Only remote launches: a worker pod claims with access remote. */}}
+{{- $sel := printf "%s,access=\"remote\"" (include "orchestrator.promSelector" .) }}
+{{- if $runners }}{{ $sel = printf "%s,runner=~\"%s\"" $sel (join "|" $runners) }}{{ end }}
+{{- $query := printf "sum(max by (runner, access) (orch_worker_demand{%s}))" $sel }}
+{{ include "orchestrator.scaledObject" (dict "root" . "name" (include "orchestrator.workerName" .) "pool" "autoscaling.worker" "cfg" $as.worker "query" $query) }}
+{{- end }}
+{{- if $as.verifier.enabled }}
+{{- if ne .Values.verifierMode "remote" }}
+{{- fail (printf "autoscaling.verifier.enabled: verifierMode is %q; the daemon offers verify jobs only under verifierMode remote, so the verifier pool has nothing to scale on" .Values.verifierMode) }}
+{{- end }}
+{{- $query := printf "max(orch_verifier_demand{%s})" (include "orchestrator.promSelector" .) }}
+{{ include "orchestrator.scaledObject" (dict "root" . "name" (include "orchestrator.verifierName" .) "pool" "autoscaling.verifier" "cfg" $as.verifier "query" $query) }}
+{{- end }}

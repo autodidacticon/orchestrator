@@ -127,3 +127,102 @@ ssh -i {{ .Values.git.ssh.mountPath }}/ssh-privatekey -o IdentitiesOnly=yes -o U
 {{- with .Values.integrationBranch }}{{- $_ := set $cfg "integrationBranch" . -}}{{- end -}}
 {{- toYaml (mustMergeOverwrite $cfg (deepCopy .Values.config)) -}}
 {{- end -}}
+
+{{/* PromQL label matchers selecting this installation's series: autoscaling.prometheus.selector, else the namespace and
+Service target labels a ServiceMonitor scrape attaches. */}}
+{{- define "orchestrator.promSelector" -}}
+{{- default (printf "namespace=%q,service=%q" .Release.Namespace (include "orchestrator.fullname" .)) .Values.autoscaling.prometheus.selector -}}
+{{- end -}}
+
+{{/* Fail unless .value is a whole number of at least .min. Helm reads numbers from a values file as float64 and from
+--set as int64; a string, a fraction or a missing value is refused. */}}
+{{- define "orchestrator.requireInt" -}}
+{{- $v := .value -}}
+{{- if not (or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v)) -}}
+{{- fail (printf "%s: must be a whole number, got %v (%s)" .name $v (kindOf $v)) -}}
+{{- end -}}
+{{- if ne (float64 $v) (float64 (int64 $v)) -}}
+{{- fail (printf "%s: must be a whole number, got %v" .name $v) -}}
+{{- end -}}
+{{- if lt (int64 $v) (int64 .min) -}}
+{{- fail (printf "%s: must be at least %d, got %d" .name (int64 .min) (int64 $v)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* Fail unless .value is a number greater than zero (with .zeroOk, at least zero). A decimal string counts (--set
+reads 0.5 as one), since KEDA takes thresholds as strings. */}}
+{{- define "orchestrator.requireNumber" -}}
+{{- $v := .value -}}
+{{- if not (or (kindIs "int" $v) (kindIs "int64" $v) (kindIs "float64" $v) (and (kindIs "string" $v) (regexMatch "^-?[0-9]+(\\.[0-9]+)?$" $v))) -}}
+{{- fail (printf "%s: must be a number, got %v (%s)" .name $v (kindOf $v)) -}}
+{{- end -}}
+{{- if or (lt (float64 $v) 0.0) (and (not .zeroOk) (eq (float64 $v) 0.0)) -}}
+{{- fail (printf "%s: must be %s 0, got %v" .name (ternary "at least" "greater than" (default false .zeroOk)) $v) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* One KEDA ScaledObject: .name (the Deployment and the object), .pool (the values path, for messages), .cfg, .query. */}}
+{{- define "orchestrator.scaledObject" -}}
+{{- $root := .root -}}
+{{- $cfg := .cfg -}}
+{{- $p := .pool -}}
+{{- include "orchestrator.requireInt" (dict "name" (printf "%s.minReplicas" $p) "value" $cfg.minReplicas "min" 0) -}}
+{{- include "orchestrator.requireInt" (dict "name" (printf "%s.maxReplicas" $p) "value" $cfg.maxReplicas "min" 1) -}}
+{{- if gt (int64 $cfg.minReplicas) (int64 $cfg.maxReplicas) -}}
+{{- fail (printf "%s: minReplicas (%d) is greater than maxReplicas (%d)" $p (int64 $cfg.minReplicas) (int64 $cfg.maxReplicas)) -}}
+{{- end -}}
+{{- include "orchestrator.requireNumber" (dict "name" (printf "%s.threshold" $p) "value" $cfg.threshold) -}}
+{{- include "orchestrator.requireNumber" (dict "name" (printf "%s.activationThreshold" $p) "value" $cfg.activationThreshold "zeroOk" true) -}}
+{{- include "orchestrator.requireInt" (dict "name" (printf "%s.pollingInterval" $p) "value" $cfg.pollingInterval "min" 1) -}}
+{{- include "orchestrator.requireInt" (dict "name" (printf "%s.cooldownPeriod" $p) "value" $cfg.cooldownPeriod "min" 0) -}}
+{{- include "orchestrator.requireInt" (dict "name" (printf "%s.scaleDownStabilizationSeconds" $p) "value" $cfg.scaleDownStabilizationSeconds "min" 0) -}}
+{{- $prom := $root.Values.autoscaling.prometheus -}}
+---
+# Scales the Deployment {{ .name }} from the daemon's demand gauges (docs/autoscaling.md). An empty query result (the
+# daemon or its scrape gone) is an error, not zero: the HPA keeps its replicas, or KEDA applies the fallback.
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ .name }}
+  labels:
+    {{- include "orchestrator.labels" $root | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ .name }}
+  minReplicaCount: {{ int64 $cfg.minReplicas }}
+  maxReplicaCount: {{ int64 $cfg.maxReplicas }}
+  pollingInterval: {{ int64 $cfg.pollingInterval }}
+  cooldownPeriod: {{ int64 $cfg.cooldownPeriod }}
+  {{- with $cfg.fallback }}
+  fallback:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleDown:
+          stabilizationWindowSeconds: {{ int64 $cfg.scaleDownStabilizationSeconds }}
+  triggers:
+    - type: prometheus
+      metricType: AverageValue
+      metadata:
+        serverAddress: {{ $prom.serverAddress | quote }}
+        query: {{ .query | quote }}
+        threshold: {{ $cfg.threshold | toString | quote }}
+        activationThreshold: {{ $cfg.activationThreshold | toString | quote }}
+        ignoreNullValues: "false"
+        unsafeSsl: {{ $prom.unsafeSsl | toString | quote }}
+        {{- with $prom.namespace }}
+        namespace: {{ . | quote }}
+        {{- end }}
+        {{- with $prom.authModes }}
+        authModes: {{ . | quote }}
+        {{- end }}
+      {{- with $prom.authenticationRef.name }}
+      authenticationRef:
+        name: {{ . }}
+        kind: {{ $prom.authenticationRef.kind | default "TriggerAuthentication" }}
+      {{- end }}
+{{- end -}}

@@ -976,7 +976,7 @@ export function artifactDigest(set: { briefJson: Record<string, unknown>; briefM
 }
 
 /** Model-provider and operator credential names: never in a negotiated launch's environment (the worker brings its own). */
-export const SOURCE_CREDENTIAL_ENV: readonly string[] = ['ANTHROPIC_*', 'CLAUDE_CODE_*', 'OPENAI_*', 'OPENROUTER_*', 'CODEX_*', 'OPENCODE_*', 'GEMINI_*', 'GOOGLE_API_KEY', 'AWS_*', 'AZURE_*', '*_API_KEY', '*_SECRET', 'ORCH_WORKER_TOKEN', 'ORCH_OPERATOR_TOKEN'];
+export const SOURCE_CREDENTIAL_ENV: readonly string[] = ['ANTHROPIC_*', 'CLAUDE_CODE_*', 'OPENAI_*', 'OPENROUTER_*', 'CODEX_*', 'OPENCODE_*', 'GEMINI_*', 'GOOGLE_API_KEY', 'AWS_*', 'AZURE_*', '*_API_KEY', '*_SECRET', 'ORCH_WORKER_TOKEN', 'ORCH_OPERATOR_TOKEN', 'ORCH_METRICS_TOKEN'];
 
 const escapeRe = (s: string): string => s.replace(/[.+?^$|()[\]\\{}]/g, (c) => `\\${c}`);
 const envNameMatches = (name: string, patterns: readonly string[]): boolean =>

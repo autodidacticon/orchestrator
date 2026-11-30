@@ -1,7 +1,23 @@
 The orchestrator daemon {{ include "orchestrator.fullname" . }} runs in namespace {{ .Release.Namespace }} on {{ .Values.origin.url }}.
-Workers: {{ .Values.worker.replicas }} replica(s); verifiers: {{ .Values.verifier.replicas }}. Scale with helm upgrade, not kubectl scale:
+{{- $as := .Values.autoscaling }}
+Workers: {{ if $as.worker.enabled }}KEDA, {{ $as.worker.minReplicas }} to {{ $as.worker.maxReplicas }} replica(s){{ else }}{{ .Values.worker.replicas }} replica(s){{ end }}; verifiers: {{ if $as.verifier.enabled }}KEDA, {{ $as.verifier.minReplicas }} to {{ $as.verifier.maxReplicas }}{{ else }}{{ .Values.verifier.replicas }}{{ end }}.
+{{- if not (and $as.worker.enabled $as.verifier.enabled) }} Scale a fixed pool with helm upgrade, not kubectl scale:
 
   helm upgrade {{ .Release.Name }} <chart> -n {{ .Release.Namespace }} --reuse-values --set worker.replicas=2
+{{- end }}
+{{- if or $as.worker.enabled $as.verifier.enabled }}
+
+Autoscaling (docs/autoscaling.md): KEDA queries {{ $as.prometheus.serverAddress }} for this installation's series
+({{ include "orchestrator.promSelector" . }}). Check it with:
+
+  kubectl -n {{ .Release.Namespace }} get scaledobject,hpa
+{{- if and .Values.networkPolicy.enabled (not .Values.metrics.scrapeFrom) }}
+
+WARNING: autoscaling with networkPolicy.enabled and no metrics.scrapeFrom: the daemon's ingress policy admits only the
+worker and verifier pods, so Prometheus cannot scrape GET /v1/metrics and KEDA gets no data. Add the Prometheus pods to
+metrics.scrapeFrom.
+{{- end }}
+{{- end }}
 
 Reach the API from your machine (docs/kubernetes.md "Operate the run"):
 

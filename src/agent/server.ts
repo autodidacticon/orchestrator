@@ -208,7 +208,8 @@ export class ApiServer {
         return;
       }
       // A probe is a liveness check that must not count as activity. See specs/operator-control "Idle exit" and specs/cluster-runtime "Probes".
-      const probe = req.method === 'GET' && ((url.pathname === '/v1/status' && url.searchParams.get('probe') === '1') || url.pathname === '/healthz' || url.pathname === '/readyz');
+      // A metrics scrape is not activity either: a periodic scrape must not keep an idle daemon alive. See specs/cluster-runtime "Demand metrics endpoint".
+      const probe = req.method === 'GET' && ((url.pathname === '/v1/status' && url.searchParams.get('probe') === '1') || url.pathname === '/healthz' || url.pathname === '/readyz' || url.pathname === '/v1/metrics');
       const attachment = req.headers['x-orch-attachment'];
       const attachmentId = typeof attachment === 'string' && attachment ? attachment : undefined;
       this.orch.requestBegan();
@@ -221,7 +222,8 @@ export class ApiServer {
         if (writes) await waitDurable(this.orch.store);
         // The operation stands; the caller learns its attachment is unknown and registers again. See specs/operator-control "Session attachments".
         const headers = attachmentId && !this.orch.isLiveAttachment(attachmentId) ? { 'x-orch-attachment': 'unknown' } : undefined;
-        send(res, out.status, out.body, headers);
+        if (out.raw) sendRaw(res, out.status, out.raw.contentType, out.raw.text);
+        else send(res, out.status, out.body, headers);
       } catch (err) {
         if (err instanceof StoreFatalError) send(res, 503, { error: err.message, code: 'storeFatal' });
         else if (err instanceof BodyTooLargeError) send(res, 413, { error: err.message });
@@ -305,6 +307,11 @@ const bearer = bearerOf;
 function send(res: http.ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}): void {
   const text = JSON.stringify(body ?? {});
   res.writeHead(status, { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text), ...headers });
+  res.end(text);
+}
+
+function sendRaw(res: http.ServerResponse, status: number, contentType: string, text: string): void {
+  res.writeHead(status, { 'content-type': contentType, 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store' });
   res.end(text);
 }
 

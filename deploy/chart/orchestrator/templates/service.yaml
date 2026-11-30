@@ -5,6 +5,10 @@ metadata:
   name: {{ include "orchestrator.fullname" . }}
   labels:
     {{- include "orchestrator.labels" . | nindent 4 }}
+    {{- if .Values.metrics.serviceMonitor.enabled }}
+    # What the ServiceMonitor selects: this release's daemon Service only.
+    {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 4 }}
+    {{- end }}
 spec:
   type: ClusterIP
   selector:

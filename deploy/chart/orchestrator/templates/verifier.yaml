@@ -9,7 +9,11 @@ metadata:
     {{- include "orchestrator.labels" . | nindent 4 }}
     {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-verifier") | nindent 4 }}
 spec:
+  {{- if .Values.autoscaling.verifier.enabled }}
+  # No replicas: the KEDA ScaledObject <fullname>-verifier owns the count (docs/autoscaling.md).
+  {{- else }}
   replicas: {{ .Values.verifier.replicas }}
+  {{- end }}
   selector:
     matchLabels:
       {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator-verifier") | nindent 6 }}

@@ -91,6 +91,14 @@ spec:
                   key: {{ .Values.auth.operatorKey }}
             {{- end }}
             {{- with include "orchestrator.workerTokenEnv" . | trim }}{{ . | nindent 12 }}{{ end }}
+            {{- if and .Values.auth.enabled .Values.auth.metricsKey }}
+            # The read-only scrape token of GET /v1/metrics (docs/autoscaling.md); it opens no other route.
+            - name: ORCH_METRICS_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "orchestrator.authSecret" . }}
+                  key: {{ .Values.auth.metricsKey }}
+            {{- end }}
             {{- if .Values.git.ssh.enabled }}
             # The daemon's git subprocesses take GIT_SSH_COMMAND through the git allowlist; agents and checks never get it.
             - name: GIT_SSH_COMMAND

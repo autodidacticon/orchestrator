@@ -1,0 +1,8 @@
+# Bounds from a values file, which Helm reads as float64 (test/deploy/autoscaling-chart.test.ts).
+autoscaling:
+  prometheus:
+    serverAddress: http://prometheus-operated.monitoring.svc:9090
+  worker:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 2

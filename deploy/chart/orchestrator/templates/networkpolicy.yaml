@@ -31,6 +31,14 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.service.port }}
+    {{- with .Values.metrics.scrapeFrom }}
+    # The metrics scrape (metrics.scrapeFrom): the API port only; GET /v1/metrics still needs its token.
+    - from:
+        {{- toYaml . | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.service.port }}
+    {{- end }}
 ---
 # The workers reach only the cluster DNS, the daemon's API, and public addresses on the ports of a git origin and the
 # model API (and extraWorkerEgress).

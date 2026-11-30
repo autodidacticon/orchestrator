@@ -8,17 +8,23 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type http from 'node:http';
 
-/** `open`: health probes; `agent`: the launch token is checked by the handler; `operator` and `worker`: a static token. */
-export type RouteClass = 'open' | 'agent' | 'operator' | 'worker';
+/**
+ * `open`: health probes; `agent`: the launch token is checked by the handler; `operator`, `worker` and `metrics`: a
+ * static token. `metrics` is the read-only scrape credential of `GET /v1/metrics` and opens no other route.
+ */
+export type RouteClass = 'open' | 'agent' | 'operator' | 'worker' | 'metrics';
 
 export const OPERATOR_TOKEN_VAR = 'ORCH_OPERATOR_TOKEN';
 export const WORKER_TOKEN_VAR = 'ORCH_WORKER_TOKEN';
+/** The optional read-only scrape token for `GET /v1/metrics`. See specs/cluster-runtime "Demand metrics endpoint". */
+export const METRICS_TOKEN_VAR = 'ORCH_METRICS_TOKEN';
 /** The credential variables: never passed to an agent or a check command. See specs/agent-protocol "Agent environment". */
-export const CREDENTIAL_VARS = [OPERATOR_TOKEN_VAR, WORKER_TOKEN_VAR] as const;
+export const CREDENTIAL_VARS = [OPERATOR_TOKEN_VAR, WORKER_TOKEN_VAR, METRICS_TOKEN_VAR] as const;
 
 export interface ApiTokens {
   operator?: string;
   worker?: string;
+  metrics?: string;
 }
 
 /** The tokens from an environment; a blank value counts as unset. */
@@ -26,12 +32,17 @@ export function tokensFromEnv(env: NodeJS.ProcessEnv = process.env): ApiTokens {
   const read = (k: string) => env[k]?.trim() || undefined;
   const operator = read(OPERATOR_TOKEN_VAR);
   const worker = read(WORKER_TOKEN_VAR);
-  return { ...(operator ? { operator } : {}), ...(worker ? { worker } : {}) };
+  const metrics = read(METRICS_TOKEN_VAR);
+  return { ...(operator ? { operator } : {}), ...(worker ? { worker } : {}), ...(metrics ? { metrics } : {}) };
 }
 
-/** True when either token is configured: every operator and worker route then needs its own token. */
+/**
+ * True when any token is configured: every operator, worker and metrics route then needs a token of a class it
+ * accepts. The metrics token alone turns auth on, like either of the other two, so setting a scrape credential never
+ * leaves the other routes open.
+ */
 export function authEnabled(t: ApiTokens): boolean {
-  return Boolean(t.operator || t.worker);
+  return Boolean(t.operator || t.worker || t.metrics);
 }
 
 const digest = (s: string): Buffer => createHash('sha256').update(s, 'utf8').digest();
@@ -74,7 +85,7 @@ export function authorized(req: http.IncomingMessage, classes: readonly RouteCla
   let ok = false;
   // Every listed class is compared, so the time taken does not tell which one matched.
   for (const c of classes) {
-    const expected = c === 'operator' ? tokens.operator : c === 'worker' ? tokens.worker : undefined;
+    const expected = c === 'operator' ? tokens.operator : c === 'worker' ? tokens.worker : c === 'metrics' ? tokens.metrics : undefined;
     if (secretEquals(presented, expected)) ok = true;
   }
   return ok;

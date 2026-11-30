@@ -36,6 +36,9 @@ auth:
   existingSecret: ""
   operatorKey: operator
   workerKey: worker
+  # The key of the read-only scrape token for GET /v1/metrics (ORCH_METRICS_TOKEN, docs/autoscaling.md). Empty: the
+  # daemon gets no metrics token, and only the operator token can scrape.
+  metricsKey: ""
 
 # The run's state. With cnpg.create the chart renders a CloudNativePG Cluster (the operator must be installed first)
 # and mounts its application Secret <cnpg name>-app, key uri. Without it, existingSecret names a Secret whose key holds
@@ -198,3 +201,76 @@ networkPolicy:
   extraWorkerEgress: []
   # More peers admitted to the daemon's API port (another client of the API), as NetworkPolicy peers.
   extraIngressFrom: []
+
+# Demand metrics (docs/autoscaling.md). The daemon always serves GET /v1/metrics on its API port, in the Prometheus text
+# format, behind the operator token or the read-only metrics token (auth.metricsKey); nothing here changes that.
+metrics:
+  # NetworkPolicy peers admitted to the daemon's API port for the scrape: the Prometheus server's pods, e.g.
+  # - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+  #   podSelector: { matchLabels: { app.kubernetes.io/name: prometheus } }
+  scrapeFrom: []
+  # A Prometheus Operator ServiceMonitor (monitoring.coreos.com/v1) for the daemon's Service; needs its CRD.
+  serviceMonitor:
+    enabled: false
+    # Labels the Prometheus resource's serviceMonitorSelector matches (e.g. release: kube-prometheus-stack).
+    labels: {}
+    interval: 15s
+    scrapeTimeout: 10s
+    # The Secret (in the release's namespace) and key holding the bearer token the scrape sends. Empty name: with
+    # auth.enabled, auth.existingSecret and auth.metricsKey (which must then be set); with auth off, no token.
+    bearerSecret:
+      name: ""
+      key: ""
+
+# KEDA autoscaling of the pools from the demand metrics, read back from Prometheus (docs/autoscaling.md). Off by
+# default: each pool keeps its fixed worker.replicas / verifier.replicas. A pool with autoscaling on renders a KEDA
+# ScaledObject (keda.sh/v1alpha1; KEDA must be installed) and its Deployment carries no replicas field, so a
+# helm upgrade never fights the HorizontalPodAutoscaler KEDA creates.
+autoscaling:
+  prometheus:
+    # Required when a pool autoscales: the Prometheus server KEDA queries, e.g.
+    # http://kube-prometheus-stack-prometheus.monitoring.svc:9090
+    serverAddress: ""
+    # PromQL label matchers that select this installation's series, inside {}. Empty: namespace="<release namespace>",
+    # service="<fullname>", the target labels a ServiceMonitor scrape attaches. Set it for another scrape setup.
+    selector: ""
+    # A KEDA TriggerAuthentication (or ClusterTriggerAuthentication) for a Prometheus that needs credentials, and the
+    # authModes it uses (bearer, basic, tls, custom). Empty: none.
+    authenticationRef:
+      name: ""
+      kind: TriggerAuthentication
+    authModes: ""
+    # The tenant namespace of a Thanos or Cortex query endpoint; empty: none.
+    namespace: ""
+    unsafeSsl: false
+  worker:
+    enabled: false
+    # Replica bounds: integers, 0 <= minReplicas <= maxReplicas, maxReplicas >= 1.
+    minReplicas: 0
+    maxReplicas: 4
+    # Demand per worker pod: a worker holds one launch at a time, so 1 gives one pod per claimable or held launch.
+    threshold: 1
+    # Demand above which KEDA activates the pool from zero.
+    activationThreshold: 0
+    # Runner kinds whose demand counts (claude-code, codex, opencode); empty: every kind. Set it to the kinds the
+    # pool's image runs (worker.runnerKinds) when another pool serves the other kinds.
+    runners: []
+    pollingInterval: 15
+    # Seconds after the last active trigger before scaling to zero.
+    cooldownPeriod: 300
+    # The HPA's scale-down stabilization window, in seconds: how long demand must stay lower before pods are removed.
+    scaleDownStabilizationSeconds: 300
+    # KEDA's fallback when the query fails (the daemon or Prometheus down): e.g. { failureThreshold: 3, replicas: 1 }.
+    # Empty: the HPA keeps the current replicas while the metric is unavailable.
+    fallback: {}
+  verifier:
+    enabled: false
+    minReplicas: 0
+    # The daemon offers one verify job at a time, so more than one verifier only idles.
+    maxReplicas: 1
+    threshold: 1
+    activationThreshold: 0
+    pollingInterval: 15
+    cooldownPeriod: 300
+    scaleDownStabilizationSeconds: 60
+    fallback: {}

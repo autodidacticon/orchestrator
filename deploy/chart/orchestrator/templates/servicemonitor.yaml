@@ -1,0 +1,46 @@
+{{- if .Values.metrics.serviceMonitor.enabled }}
+{{- $sm := .Values.metrics.serviceMonitor }}
+{{- $secret := $sm.bearerSecret.name }}
+{{- $key := $sm.bearerSecret.key }}
+{{- if and (not $secret) .Values.auth.enabled }}
+{{- if not .Values.auth.metricsKey }}
+{{- fail "metrics.serviceMonitor.enabled: with auth.enabled the scrape needs a token; set auth.metricsKey (the read-only metrics token, recommended) or metrics.serviceMonitor.bearerSecret" }}
+{{- end }}
+{{- $secret = include "orchestrator.authSecret" . }}
+{{- $key = .Values.auth.metricsKey }}
+{{- end }}
+{{- if and $secret (not $key) }}
+{{- fail "metrics.serviceMonitor.bearerSecret.key: name the key of the bearer token in metrics.serviceMonitor.bearerSecret.name" }}
+{{- end }}
+# The Prometheus Operator scrapes GET /v1/metrics on the daemon's Service port api (docs/autoscaling.md). The target
+# labels namespace and service it attaches are what autoscaling.prometheus.selector matches by default.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "orchestrator.fullname" . }}
+  labels:
+    {{- include "orchestrator.labels" . | nindent 4 }}
+    {{- with $sm.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  namespaceSelector:
+    matchNames:
+      - {{ .Release.Namespace }}
+  selector:
+    matchLabels:
+      {{- include "orchestrator.selector" (dict "root" . "component" "orchestrator") | nindent 6 }}
+  endpoints:
+    - port: api
+      path: /v1/metrics
+      scheme: http
+      interval: {{ $sm.interval }}
+      scrapeTimeout: {{ $sm.scrapeTimeout }}
+      {{- if $secret }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ $secret }}
+          key: {{ $key }}
+      {{- end }}
+{{- end }}

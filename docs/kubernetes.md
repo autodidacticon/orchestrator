@@ -165,6 +165,7 @@ The values a deployment sets most often:
 | `pdb.enabled`, `networkPolicy.enabled` | `true` | the disruption budget and the policies |
 | `networkPolicy.extraWorkerEgress`, `networkPolicy.extraIngressFrom` | `[]` | allowances added to the base rules |
 | `ingress.*` | off | the TLS Ingress for the operator API; refused without TLS or with auth off ([`cloud-deployment.md`](cloud-deployment.md)) |
+| `auth.metricsKey`, `metrics.*`, `autoscaling.*` | off | the read-only metrics token, the Prometheus scrape (ServiceMonitor, NetworkPolicy peers) and the KEDA ScaledObjects ([`autoscaling.md`](autoscaling.md)) |
 
 `values.yaml` documents every value. The daemon refuses to start on a bad combination: for example `runner.access: remote` with a `prepareCommand`, or `verifierMode: remote` without remote access. `test/host/chart.test.ts` runs each example's `orchestrator.yaml` through those same checks.
 
@@ -185,6 +186,8 @@ helm upgrade orchestrator deploy/chart/orchestrator -n "$NS" --reuse-values --se
 
 - **Workers.** Each pod runs one launch at a time, so the pool needs no more pods than the run's `capacity` (`config.capacity`). On SIGTERM a worker hands its launch back with its work kept (`deploy/README.md` "The workers"), so scaling down costs no attempt. A worker exits when the run is finished, and the Deployment restarts it. Scale to 0 when a run is done, so that no agent keeps spending.
 - **Verifiers.** The daemon offers one verify job at a time, so one replica is enough. Under `verifierMode: remote` at least one is needed, or no submission is ever checked. Under `local`, set 0.
+
+**Autoscaling (optional).** Instead of fixed counts, either pool can be scaled by KEDA from the daemon's demand metrics (`GET /v1/metrics`, read back from Prometheus), including down to zero. It is off by default. [`autoscaling.md`](autoscaling.md) covers the prerequisites, the scrape, the values and how to check it.
 
 ## Operate the run
 

@@ -189,6 +189,29 @@ async function offered(h: SliceHarness, f: Fixture): Promise<Launch> {
 }
 
 describe('slice: remote verification', () => {
+  it('GH-37: verifier demand stays positive from submit through the daemon\'s own offer and the claim, and ends with the result', async () => {
+    const f = fixture();
+    const h = await remoteSlice(f);
+    const demand = () => h.orch.demandMetrics();
+    await workerSubmits(h, f);
+    expect(demand()).toMatchObject({ verifyQueued: 1, verifierDemand: 1 });
+    // The daemon syncs origin and makes the offer itself; every tick in between still reads demand one (queued, then offered).
+    const seen: number[] = [];
+    await h.waitFor(() => {
+      seen.push(demand().verifierDemand);
+      return offeredFree(h);
+    }, 30_000);
+    expect(seen.every((d) => d === 1), JSON.stringify(seen)).toBe(true);
+    expect(demand()).toMatchObject({ verifyQueued: 0, verifyOffered: 1, verifyInFlight: 0, verifierDemand: 1 });
+    const claim = await verifyClaim(h);
+    expect(demand()).toMatchObject({ verifyOffered: 0, verifyInFlight: 1, verifierDemand: 1 });
+    const { sha } = rebaseAndPush(f, claim);
+    expect(await postResult(h, claim, { outcome: 'verified', rebasedSha: sha })).toMatchObject({ status: 200 });
+    expect(demand().verifierDemand).toBe(0);
+    await h.waitFor(() => h.orch.entry('T1').status.kind === 'done', 30_000);
+    expect(demand()).toMatchObject({ verifyQueued: 0, verifyOffered: 0, verifyInFlight: 0, verifierDemand: 0 });
+  }, 60_000);
+
   it('a verified result is checked against refs/verify/<jobId>, squashed and published; the ref is deleted', async () => {
     const f = fixture();
     const h = await remoteSlice(f);

@@ -24,6 +24,7 @@ import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } 
 import { codexSessionSchema } from '../runs/session.js';
 import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
+import { metricsResponse } from './metrics.js';
 
 export function digestOf(orch: Orchestrator): Record<string, unknown> {
   const tracker = { outboxPending: orch.store.countOutbox('pending'), trackerErrors: orch.trackerErrors() };
@@ -269,6 +270,9 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
           error: 'graph not loaded',
         },
   }), ['operator', 'worker']);
+  // Demand metrics in the Prometheus text format: the operator token or the read-only metrics token (ORCH_METRICS_TOKEN),
+  // never the worker token. Read-only, no event, and not activity for the idle exit. See specs/cluster-runtime "Demand metrics endpoint".
+  server.addRoute('GET', /^\/v1\/metrics$/, async () => metricsResponse(orch.demandMetrics()), ['operator', 'metrics']);
   // Spawn-runner availability: the cached diagnoses and the profiles they hold; refresh checks again now, after a runner
   // was installed. Bounded and non-executing; nothing is substituted. See docs/spawn-runner-availability.md.
   server.addRoute('GET', /^\/v1\/runners\/availability$/, async () => {
