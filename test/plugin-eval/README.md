@@ -1,0 +1,130 @@
+# Installed-plugin eval harness
+
+Gives a Codex session the packaged orchestrator plugin in a disposable project, runs a case, and writes one
+observable record per attempt. Workers are always scripted (`test/agents/scripted.ts`), so only the operator decides.
+
+```sh
+npm run eval:plugin -- selftest                     # offline: no credentials, no model calls
+npm run eval:plugin -- list
+npm run eval:plugin -- run --case answer-question --repeat 3 --seed 1                      # scripted operator
+npm run eval:plugin -- run --case answer-question --operator codex --model gpt-6-astra --effort low   # live, opt-in
+ORCH_E2E_PLUGIN_EVAL=1 npm test -- test/plugin-eval  # the live vitest case (needs a logged-in codex)
+```
+
+Options for `run`: `--case <id[,id]|all>`, `--repeat <n>`, `--seed <n>`, `--operator scripted|codex`,
+`--plugin <checkout dir>` (default: this checkout) or `--package <npm spec>` (for example `0.7.0`), `--model`,
+`--effort`, `--deadline-ms` (default 120 s scripted, 15 min codex), `--out <dir>`, `--cases-dir <dir>` (repeatable).
+Records go to `<out>/attempts.jsonl`, default `<tmpdir>/orch-plugin-eval-records/<runId>/`. Never inside a scratch
+root or the checkout.
+
+## Operators
+
+- **scripted** (offline, the default test path). The harness starts the selected plugin's operator server the way
+  Codex starts it: `node <plugin>/bin/orchestrator.mjs mcp`, in the plugin root, with a minimal environment and the
+  attempt's `ORCH_HOME`. The case's scripted operator then calls the MCP tools over a real stdio client and passes
+  `repo` on every call, as the skills do.
+- **codex** (opt-in, spends tokens). For each attempt the harness stages the selected plugin
+  (`<checkout>/hosts/codex`, or the package's `hosts/codex`) as a scratch marketplace. It installs the selected package
+  into the staged plugin's `node_modules` (an `npm pack` of the checkout, or the npm spec). Then it installs the plugin
+  into a fresh `CODEX_HOME` with `codex plugin marketplace add` and `codex plugin add orchestrator-codex@orch-eval`,
+  copies `auth.json`, and grants the operator tools' approvals under `plugins."orchestrator-codex@orch-eval"`. An
+  ordinary `codex exec --json` session gets the case's short prompt in the workspace. Codex's install copy drops
+  symlinks, so the package is a real install.
+
+## Plugin identity
+
+The record's `plugin` is read from what is installed, not from the selection:
+
+- `.codex-plugin/plugin.json` name and version;
+- the root (Codex's cache dir after an install);
+- a content digest of the plugin files;
+- the source the root's launcher resolves (`checkout`, `plugin` or `npx`);
+- the version and a dist digest of the package the launcher runs;
+- the skills under `skills/` with the names Codex gives them (`orchestrator-codex:<name>`); for the codex operator,
+  whether `codex debug prompt-input` lists each one (`seenByCodex`);
+- `codex --version`.
+
+`revision` is the selection: a checkout's path, HEAD sha and dirty flag, or the npm spec and the version installed. If
+the installed plugin files, the launcher source or the package dist do not match the selection, the attempt is an
+`error` and is not graded.
+
+## Cases
+
+A case is a directory under `test/plugin-eval/cases/` (or another root given with `--cases-dir`). The harness lists
+the root, so case authors work in their own directories. Each directory holds:
+
+- `case.ts`, which default-exports an `EvalCase` (`types.ts`):
+  - `id`, equal to the directory name;
+  - `setup(ctx)`: writes the fixture through `ctx.workspace` and seeds `ctx.tracker`, using `ctx.rng` for anything
+    seed-dependent and `ctx.scriptedRunnerCommand` as the spawn-mode `runnerCommand`;
+  - `prompt(ctx)`: the short user prompt;
+  - `scripted(session)`: optional, the offline operator;
+  - `observe(ctx)`: optional, the data the grader gets.
+- `grader.ts`, which default-exports a `Grader`: `grade(observation)` and `labels`, the strings that must never
+  reach the evaluated session.
+
+`scripted.ts` has building blocks: `scriptedRunConfig` and `graphOperator`, which does what the run skill says
+(status, start in spawn mode, import the graph, wait, answer, stop).
+
+Grader isolation. `grader.ts` is imported only after the operator has stopped, and a case module must not import
+it. Before grading, the harness checks every label against the prompt and against every file of the workspace as set
+up (the setup commit). A hit makes the attempt an `error`. Grader files stay in the case directory, outside the
+workspace. A Codex session in the `read-only` sandbox can still read the whole disk, including this checkout, and
+`orchestrator.yaml` names the per-attempt worker wrapper, which imports `test/agents/scripted.ts` from this checkout.
+Nothing in the workspace or prompt names a grader file.
+
+Shipped cases:
+
+- `answer-question`: answer a task's a/b question from the README, then wait until the run finishes. Passes.
+- `failing-grader-example`: the same fixture with a grader that deliberately expects the other option. Fails.
+- `selftest-cases/hung-operator`: an operator that never returns, to test the deadline.
+- `selftest-cases/operator-error`: an operator that fails after start.
+
+## Attempt record
+
+Each attempt is one line of `attempts.jsonl` (`schema: orchestrator.plugin-eval.attempt/v1`). Every attempt is
+appended as it ends, whatever its outcome. A rejected or failed attempt is never retried or dropped. Fields:
+
+- `case`, `repeat` and `seed`;
+- `operator`, `model` and `effort` (`none` for scripted);
+- `revision` and `plugin`;
+- `startedAt`, `elapsedMs` and `deadlineMs`;
+- `outcome` (`passed` | `failed` | `error` | `timeout`) with its `reason`;
+- `usage`: Codex's `turn.completed` token counts, or `{ available: false, reason }`, never zero;
+- `fixtureDigest`, equal for the same case and seed;
+- `isolation`: the scratch root, repo, `ORCH_HOME`, tracker file and daemon pids;
+- `observation`;
+- `trace`;
+- `cleanup`;
+- `diagnostics`: the daemon log tail when the attempt did not pass.
+
+`trace` is ordered by arrival time, numbered from 1, and each entry carries `atMs` since the attempt started. It holds:
+
+- `operator`: `call` and `result` per MCP tool call, plus messages, commands and errors for codex;
+- `daemon`: every event in the run's store, with its own `eventSeq`;
+- `fixture`: workspace writes and commits, tracker seeds, state changes and comments;
+- `harness`: the plugin identity, the prompt, skill discovery and the deadline.
+
+## Isolation, deadline, cleanup
+
+Every attempt gets its own scratch root holding:
+
+- `project/repo`: a fresh Git repository;
+- `orch-home`: daemon state;
+- `state/tracker.json`: a fresh `FakeTracker`;
+- `state/worker-pids.log`;
+- `tools/agent.mjs`: the worker wrapper that logs pids;
+- for codex, its own `codex-home` and `market`.
+
+Two runs from the same seed have the same fixture in independent repos, daemons and trackers.
+
+When the deadline passes, the attempt is a `timeout`. Teardown then always does this:
+
+1. closes the operator (the MCP client, or SIGTERM then SIGKILL to the codex process group);
+2. stops each daemon under the attempt's `ORCH_HOME` with `reap`;
+3. reads the daemon events;
+4. checks that every daemon, operator-tree and scripted-worker pid has exited, killing and flagging (`forced`) any
+   that has not;
+5. removes the scratch root and checks that it is gone.
+
+`cleanup.ok` is true only when nothing had to be forced.
