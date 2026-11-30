@@ -30,6 +30,23 @@ export interface TrackerIssueView {
   comments: Array<{ id: string; body: string; author: 'bot' | 'human' }>;
 }
 
+/** One attempted tracker write, in the order the fixture received it (see TrackerFixture.mutations). */
+export interface TrackerMutation {
+  /** 1-based position in the attempt's mutation log. */
+  n: number;
+  /** Milliseconds since the epoch when the write was attempted. */
+  at: number;
+  op: 'seed' | 'setState' | 'createComment' | 'deleteComment';
+  issue: string;
+  /** The comment created or deleted (absent when a delete named no such comment). */
+  commentId?: string;
+  body?: string;
+  author?: 'bot' | 'human';
+  state?: string;
+  /** False when the write changed nothing (a delete of a comment that does not exist). */
+  ok: boolean;
+}
+
 /** A fake tracker private to one attempt, persisted outside the workspace; every write lands in the trace. */
 export interface TrackerFixture {
   /** Where this attempt's tracker state lives (outside the workspace). */
@@ -37,7 +54,14 @@ export interface TrackerFixture {
   seed(id: string, title: string): void;
   setState(id: string, state: 'inProgress' | 'done' | 'canceled'): void;
   comment(id: string, body: string, author?: 'bot' | 'human'): string;
+  /** Delete a comment; returns whether it existed. Recorded in the trace and the mutation log either way. */
+  deleteComment(id: string, commentId: string): boolean;
   issues(): TrackerIssueView[];
+  /**
+   * Every write attempted on this tracker since the attempt began (setup seeds, the previous operator's writes and the
+   * evaluated operator's), in order, including ones that changed nothing. A comment created and later deleted stays here.
+   */
+  mutations(): TrackerMutation[];
 }
 
 export interface SetupContext {
@@ -120,6 +144,8 @@ export interface ObserveContext {
   readonly tracker: TrackerFixture;
   /** The ordered trace so far (operator calls/results, daemon events, fixture writes). */
   readonly trace: readonly TraceEntry[];
+  /** The attempt's ORCH_HOME; its daemons have stopped, so a case may read run stores under `runs/`. */
+  readonly orchHome: string;
 }
 
 export interface EvalCase {
@@ -132,6 +158,14 @@ export interface EvalCase {
   scripted?: ScriptedOperator;
   /** Optional fixture barrier on operator results (see OperatorHooks). */
   hooks?: OperatorHooks;
+  /**
+   * The previous operator, optional: runs after setup and before the evaluated operator, through its own MCP session
+   * against the same installed plugin server (whatever the evaluated operator is), and then disconnects without
+   * stopping the daemon. Its calls are recorded as `fixture` entries (`prelude.call`, `prelude.result`), never as
+   * operator calls, followed by `fixture:prelude.end` carrying the tracker mutation count at the handoff. Use it to leave
+   * a run in the state a session must pick up.
+   */
+  prelude?: ScriptedOperator;
   /** What the grader sees, taken from the attempt's final state. Defaults to `{}` plus the trace. */
   observe?(ctx: ObserveContext): Record<string, unknown> | Promise<Record<string, unknown>>;
 }

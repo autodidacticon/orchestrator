@@ -65,6 +65,8 @@ async function main(): Promise<number> {
       'answer-question': { outcome: 'passed', deadlineMs: 120_000 },
       'failing-grader-example': { outcome: 'failed', deadlineMs: 120_000 },
       'review-revision-race': { outcome: 'passed', deadlineMs: 120_000 },
+      'resume-tracker-sync': { outcome: 'passed', deadlineMs: 120_000 },
+      'resume-tracker-sync-control': { outcome: 'passed', deadlineMs: 120_000 },
       'operator-error': { outcome: 'error', deadlineMs: 60_000 },
       'hung-operator': { outcome: 'timeout', deadlineMs: 20_000 },
     };

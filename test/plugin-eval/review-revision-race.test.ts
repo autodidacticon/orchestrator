@@ -61,7 +61,7 @@ describe('review-revision-race, offline', () => {
     const stateDir = mkdtempSync(path.join(tmpdir(), 'orch-eval-state-'));
     try {
       const ws = { dir: '/x', write: (p: string, s: string) => void files.set(p, s), read: (p: string) => files.get(p) ?? '', exists: (p: string) => files.has(p), commit: () => '', git: () => '' };
-      await c.def.setup({ caseId: c.id, seed: 1, repeat: 1, rng: () => 0.5, workspace: ws, tracker: { file: '', seed: () => undefined, setState: () => undefined, comment: () => '', issues: () => [] }, scriptedRunnerCommand: 'agent', stateDir });
+      await c.def.setup({ caseId: c.id, seed: 1, repeat: 1, rng: () => 0.5, workspace: ws, tracker: { file: '', seed: () => undefined, setState: () => undefined, comment: () => '', deleteComment: () => false, issues: () => [], mutations: () => [] }, scriptedRunnerCommand: 'agent', stateDir });
       expect([...files.keys()].sort()).toEqual(['README.md', 'graph.yaml', 'orchestrator.yaml']);
       for (const [f, s] of files) expect(s, f).not.toMatch(warning);
       expect(readdirSync(path.join(stateDir, 'work', 'T1'))).toEqual(['1.json']);

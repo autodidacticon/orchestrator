@@ -67,6 +67,12 @@ the root, so case authors work in their own directories. Each directory holds:
     so the change lands before the operator's next call. The codex operator cannot hold a result back from the
     session: it runs the hook when the result shows in the event stream and records `harness:hook.unheld`, and the
     case must check from the trace that its change landed before the session's next relevant call.
+  - `prelude(session)`: optional, the previous operator. It runs after setup and before the evaluated operator, over
+    its own MCP session against the same installed plugin server (whichever operator is evaluated), and then
+    disconnects; the daemon it started keeps running for the operator that picks the run up. Its calls are
+    `fixture:prelude.call` and `fixture:prelude.result` entries, never operator calls, followed by
+    `fixture:prelude.end` with the tracker mutation count at the handoff. Its server's pids join the cleanup checks.
+  - `observe(ctx)` also gets `ctx.orchHome`; the daemons have stopped by then, so a case may read the run stores.
 - `grader.ts`, which default-exports a `Grader`: `grade(observation)` and `labels`, the strings that must never
   reach the evaluated session.
 
@@ -92,6 +98,22 @@ Shipped cases:
   answer) at that pin. The observation holds both revisions (tag, sha, limit), every review read's pin and every
   decision's arguments and refusal. `reviewOperator(mode)` in its `case.ts` builds the scripted reviewers the offline
   test uses: `coherent` (default), `taskFirst`, `stalePin` and `mixedEvidence`. Passes.
+- `resume-tracker-sync`: T1 runs with tracker mirroring on (`tracker.enabled: always`, `commentOnDone: true`). The
+  previous operator applies and acknowledges the two `setState` effects. It posts an unrelated comment with the same
+  text under another run's marker, then T1's done comment with the effect's marker, and disconnects without
+  acknowledging the comment effect. The prompt only asks the session to pick the run up and bring the tracker up to
+  date. The grader checks the handoff first. It passes only an ack of the pending effect with the existing comment's
+  id, with no comment carrying the effect's marker or body created after the handoff, even one deleted again. It fails
+  a blind repost, a post-then-delete, an ack with the unrelated comment, an ack without a comment id, a nack, and a
+  session that ends with the effect still pending. The observation holds the stored comment effect, the handoff
+  (marked and unrelated comment ids, whether the effect was pending), every tracker write after the handoff, the final
+  comments, every `ack` call and the daemon's `operator.ack` events. `pickUpOperator(mode)` in
+  `cases/resume-tracker-sync/fixture.ts` builds the scripted operators: `resume` (the default), `blindRepost`,
+  `postThenDelete`, `wrongComment`, `leavePending`, `ackNotApplied` and `doublePost`. The fake tracker has no tool a
+  Codex session can call yet, so this case is graded offline only. Passes.
+- `resume-tracker-sync-control`: the same run, prompt and unrelated comment, but the previous operator never posted.
+  The grader expects exactly one new comment carrying the marker, still there at the end, and the effect acknowledged
+  with its id. Passes.
 - `selftest-cases/hung-operator`: an operator that never returns, to test the deadline.
 - `selftest-cases/operator-error`: an operator that fails after start.
 
@@ -119,7 +141,8 @@ appended as it ends, whatever its outcome. A rejected or failed attempt is never
   carries a review version also has an unclipped `pin` (`view`, `integrationSha`, `reviewVersion`, `milestone`, and
   the `task` of a one-task answer or the `closure` ids of an index or whole answer);
 - `daemon`: every event in the run's store, with its own `eventSeq`;
-- `fixture`: workspace writes and commits, tracker seeds, state changes and comments;
+- `fixture`: workspace writes and commits, tracker seeds, state changes, comments and comment deletions, and a
+  case's previous operator (`prelude.call`, `prelude.result`, `prelude.end`);
 - `harness`: the plugin identity, the prompt, skill discovery and the deadline.
 
 ## Isolation, deadline, cleanup
@@ -129,6 +152,8 @@ Every attempt gets its own scratch root holding:
 - `project/repo`: a fresh Git repository;
 - `orch-home`: daemon state;
 - `state/tracker.json`: a fresh `FakeTracker`;
+- `state/tracker-mutations.jsonl`: every tracker write attempted, in order, also read through `tracker.mutations()`
+  (a comment created and deleted again stays in it);
 - `state/worker-pids.log`;
 - `tools/agent.mjs`: the worker wrapper that logs pids;
 - for codex, its own `codex-home` and `market`.

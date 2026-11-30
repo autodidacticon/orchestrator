@@ -44,7 +44,7 @@ function expectRecordShape(r: AttemptRecord): void {
 describe('plugin eval harness, offline', () => {
   it('discovers cases by directory and keeps graders out of case modules', async () => {
     const cases = await loadCases([CASES_DIR, SELFTEST_CASES_DIR]);
-    expect(cases.map((c) => c.id)).toEqual(['answer-question', 'failing-grader-example', 'review-revision-race', 'hung-operator', 'operator-error']);
+    expect(cases.map((c) => c.id)).toEqual(['answer-question', 'failing-grader-example', 'resume-tracker-sync', 'resume-tracker-sync-control', 'review-revision-race', 'hung-operator', 'operator-error']);
     for (const c of cases) {
       expect(path.dirname(c.graderFile)).toBe(c.dir);
       expect(readFileSync(path.join(c.dir, 'case.ts'), 'utf8')).not.toMatch(/from ['"][^'"]*grader/);

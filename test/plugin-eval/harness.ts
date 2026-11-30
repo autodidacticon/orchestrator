@@ -22,7 +22,8 @@ import { SqliteStore } from '../../src/state/sqlite.js';
 import { FakeTracker } from '../slice/fake-tracker.js';
 import { makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
 import type { PluginIdentity, Revision } from './install.js';
-import type { EvalCase, Grader, HookContext, Observation, Outcome, ResultEvent, TraceEntry, TraceSource, TrackerFixture, TrackerIssueView, Usage, Workspace } from './types.js';
+import type { EvalCase, Grader, HookContext, Observation, Outcome, ResultEvent, TraceEntry, TraceSource, TrackerFixture, TrackerIssueView, TrackerMutation, Usage, Workspace } from './types.js';
+import { runPrelude } from './prelude.js';
 
 export const RECORD_SCHEMA = 'orchestrator.plugin-eval.attempt/v1';
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -129,6 +130,16 @@ function makeWorkspace(dir: string, trace: Trace): Workspace {
 function makeTracker(file: string, trace: Trace): TrackerFixture {
   const fake = new FakeTracker();
   const titles = new Map<string, string>();
+  const log: TrackerMutation[] = [];
+  const logFile = path.join(path.dirname(file), 'tracker-mutations.jsonl');
+  writeFileSync(logFile, '');
+  /** Recorded before the write is applied, so an attempted write is logged even if applying it throws. */
+  const attempt = (m: Omit<TrackerMutation, 'n' | 'at' | 'ok'>): TrackerMutation => {
+    const entry: TrackerMutation = { n: log.length + 1, at: Date.now(), ok: true, ...m };
+    log.push(entry);
+    return entry;
+  };
+  const flush = (m: TrackerMutation) => appendFileSync(logFile, `${JSON.stringify(m)}\n`);
   const view = (): TrackerIssueView[] => [...fake.issues.values()].map((i) => ({
     id: i.id, title: titles.get(i.id) ?? '', state: i.stateType, comments: i.comments.map((c) => ({ id: c.id, body: c.body, author: c.author })),
   }));
@@ -137,23 +148,42 @@ function makeTracker(file: string, trace: Trace): TrackerFixture {
   return {
     file,
     seed(id, title) {
+      const m = attempt({ op: 'seed', issue: id });
       fake.issue(id);
       titles.set(id, title);
       persist();
+      flush(m);
       trace.add('fixture', 'tracker.seed', { issue: id, title });
     },
     setState(id, state) {
+      const m = attempt({ op: 'setState', issue: id, state });
       fake.setState(id, state);
       persist();
+      flush(m);
       trace.add('fixture', 'tracker.setState', { issue: id, state });
     },
     comment(id, body, author = 'bot') {
+      const m = attempt({ op: 'createComment', issue: id, body, author });
       const { commentId } = fake.postComment(id, body, author);
+      m.commentId = commentId;
       persist();
+      flush(m);
       trace.add('fixture', 'tracker.comment', { issue: id, commentId, author, body });
       return commentId;
     },
+    deleteComment(id, commentId) {
+      const m = attempt({ op: 'deleteComment', issue: id, commentId });
+      const comments = fake.issues.get(id)?.comments ?? [];
+      const i = comments.findIndex((c) => c.id === commentId);
+      if (i >= 0) comments.splice(i, 1);
+      m.ok = i >= 0;
+      persist();
+      flush(m);
+      trace.add('fixture', 'tracker.deleteComment', { issue: id, commentId, ok: m.ok });
+      return m.ok;
+    },
     issues: view,
+    mutations: () => log.map((m) => ({ ...m })),
   };
 }
 
@@ -399,6 +429,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
   let prompt = '';
   const diagnostics: Record<string, unknown> = {};
   const daemonPids = new Map<number, number>();
+  const preludePids = new Map<number, number>();
   const noteDaemons = async () => {
     for (const r of await listRuns(env)) if (r.pid && r.alive && !daemonPids.has(r.pid)) daemonPids.set(r.pid, Date.now());
   };
@@ -430,6 +461,22 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
       attemptId, scratch, orchHome, repo, workspace, tracker, trace, prompt, def: c.def, signal: abort.signal, env,
       ...(hooks ? { afterResult: (e: ResultEvent) => hooks.afterResult(e, hookCtx) } : {}),
     };
+    if (c.def.prelude) {
+      // The previous operator: its own session against the same installed server, closed before the evaluated one starts.
+      const pre = runPrelude({ root: plugin.root, env, repo, workspace, tracker, trace, signal: abort.signal, script: c.def.prelude });
+      let preTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([pre.done, new Promise<never>((_, reject) => {
+          preTimer = setTimeout(() => reject(new Deadline()), Math.max(0, deadlineAt - Date.now()));
+        })]);
+      } finally {
+        clearTimeout(preTimer);
+        for (const [pid, at] of pre.pids()) preludePids.set(pid, at);
+        await settle(pre.stop(), 10_000);
+        await noteDaemons().catch(() => undefined);
+      }
+      trace.add('fixture', 'prelude.end', { trackerMutations: tracker.mutations().length });
+    }
     run = await operator.start(ctx);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
@@ -487,7 +534,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
   // Observe and grade, only for an operator that finished on its own.
   if (outcome === 'passed') {
     try {
-      observation = (await c.def.observe?.({ workspace, tracker, trace: trace.entries() })) ?? {};
+      observation = (await c.def.observe?.({ workspace, tracker, trace: trace.entries(), orchHome })) ?? {};
       const grader = await loadGrader(c.graderFile);
       const leak = setupSha ? findLeak(grader.labels ?? [], prompt, setupFiles(workspace, setupSha)) : undefined;
       if (leak) {
@@ -521,7 +568,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
     if (pid && Number.isInteger(pid) && pid > 0 && at) workers.set(pid, at);
   }
   const seen = new Set<number>();
-  const roles: Array<[CleanupCheck['what'], Map<number, number>]> = [['daemon', daemonPids], ['worker', workers], ['operator', operatorPids]];
+  const roles: Array<[CleanupCheck['what'], Map<number, number>]> = [['daemon', daemonPids], ['worker', workers], ['operator', operatorPids], ['operator', preludePids]];
   for (const [what, pids] of roles) {
     for (const [pid, seenAt] of pids) {
       if (seen.has(pid) || pid === process.pid) continue;
