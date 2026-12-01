@@ -50,7 +50,10 @@ async function replay(c: EvalCase, policy: Parameters<typeof reviewer>[0]) {
         else throw new Error(`unexpected tool ${tool}`);
         return { json, text: JSON.stringify(json), isError: json.ok === false };
       };
-      await reviewer(policy)({ call, repo, workspace, tracker, signal: new AbortController().signal });
+      await reviewer(policy)({
+        call, repo, workspace, tracker, signal: new AbortController().signal,
+        message: (text) => trace.add('operator', 'message', { text }),
+      });
       for (const e of h.store.listEvents()) trace.add('daemon', e.kind, { eventSeq: e.seq, taskId: e.taskId, payload: e.payload });
       const observation = observeRevision(repo, trace.entries());
       const grader = c.id === a.id ? graderA : graderB;

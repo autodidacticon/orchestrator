@@ -205,6 +205,7 @@ export interface AttemptContext {
   /** The environment the evaluated session runs with: minimal, plus this attempt's ORCH_HOME. */
   env: NodeJS.ProcessEnv;
   /** The case's operator hook bound to this attempt, when it has one (see OperatorHooks). */
+  afterMessage?: (text: string) => void;
   afterResult?: (e: ResultEvent) => Promise<void>;
 }
 
@@ -459,7 +460,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
     };
     const ctx: AttemptContext = {
       attemptId, scratch, orchHome, repo, workspace, tracker, trace, prompt, def: c.def, signal: abort.signal, env,
-      ...(hooks ? { afterResult: (e: ResultEvent) => hooks.afterResult(e, hookCtx) } : {}),
+      ...(hooks ? { afterMessage: (text: string) => hooks.afterMessage?.(text, hookCtx), afterResult: (e: ResultEvent) => hooks.afterResult(e, hookCtx) } : {}),
     };
     if (c.def.prelude) {
       // The previous operator: its own session against the same installed server, closed before the evaluated one starts.

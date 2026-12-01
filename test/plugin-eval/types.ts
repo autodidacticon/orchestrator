@@ -112,6 +112,8 @@ export interface HookContext {
  * before the session's next relevant call.
  */
 export interface OperatorHooks {
+  /** A user-facing operator message, delivered in trace order. */
+  afterMessage?(text: string, ctx: HookContext): void;
   afterResult(e: ResultEvent, ctx: HookContext): Promise<void>;
 }
 
@@ -122,6 +124,7 @@ export interface PromptContext {
 
 /** One operator tool call as the scripted operator sees it; the result is the tool's parsed JSON text. */
 export interface OperatorSession {
+  message(text: string): void;
   /** The workspace path; pass it as `repo` on every call, as the plugin's skills do. */
   readonly repo: string;
   readonly signal: AbortSignal;

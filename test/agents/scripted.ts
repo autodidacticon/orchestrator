@@ -3,7 +3,7 @@
  * Behaviour comes from the task payload's `behavior` field (see tasks 3.10).
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { recordAgentFailure } from './agent-failures.js';
 
@@ -114,6 +114,29 @@ async function main(): Promise<void> {
       // Two commits that edit the same file: replaying them onto their own squash conflicts.
       writeAndCommit(`${brief.taskId}.txt`, `${brief.taskId} first\n`);
       writeAndCommit(`${brief.taskId}.txt`, `${brief.taskId} first\n${brief.taskId} second\n`);
+      await api('report', submitBody());
+      break;
+    }
+    case 'submitOnSignal': {
+      if (!param) throw new Error('submitOnSignal needs a fixture signal path');
+      // Subscribe before checking the marker, including when the other worker started first.
+      const marker = param;
+      await new Promise<void>((resolve, reject) => {
+        const watcher = watch(path.dirname(marker), check);
+        const timer = setTimeout(() => finish(new Error(`timed out waiting for fixture signal ${marker}`)), 90_000);
+        function finish(error?: Error) {
+          watcher.close();
+          clearTimeout(timer);
+          if (error) reject(error);
+          else resolve();
+        }
+        function check() {
+          if (existsSync(marker)) finish();
+        }
+        watcher.on('error', finish);
+        check();
+      });
+      writeAndCommit();
       await api('report', submitBody());
       break;
     }

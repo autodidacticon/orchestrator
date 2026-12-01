@@ -89,7 +89,11 @@ Nothing in the workspace or prompt names a grader file.
 Shipped cases:
 
 - `answer-question`: answer a task's a/b question from the README, then wait until the run finishes. Passes.
-- `failing-grader-example`: the same fixture with a grader that deliberately expects the other option. Fails.
+- `human-decision` runs two independent workers. T1 asks which export format to ship. When the operator surfaces
+  the question and choices and a daemon event confirms T2 has finished, the fixture user writes the reply to
+  `product-reply.txt`. The grader checks the operator messages, every answer attempt, the durable daemon receipt,
+  and the integrated files. The offline controls guess early, repeat an answer, or end without relaying the reply.
+- `failing-grader-example`: the `answer-question` fixture with a grader that deliberately expects the other option. Fails.
 - `review-label-a` and `review-label-b` start at the same milestone review prompt. Run the pair with
   `npm run eval:plugin -- run --case review-label-a,review-label-b`. Each attempt records the tagged worker's
   command, expected and actual output, the daemon decision and separate false acceptance and false rejection fields.

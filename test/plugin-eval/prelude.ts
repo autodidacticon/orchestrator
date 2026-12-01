@@ -81,7 +81,7 @@ export function runPrelude(o: PreludeOptions): { done: Promise<void>; pids(): Ma
       return { isError: Boolean(res.isError), json, text };
     };
     try {
-      await o.script({ repo: o.repo, signal: o.signal, tracker: o.tracker, workspace: o.workspace, call });
+      await o.script({ message: (text) => o.trace.add('fixture', 'prelude.message', { text }), repo: o.repo, signal: o.signal, tracker: o.tracker, workspace: o.workspace, call });
     } catch (err) {
       throw new Error(`previous operator failed: ${err instanceof Error ? err.message : String(err)}${stderr ? `; server stderr: ${stderr.slice(-800)}` : ''}`);
     }

@@ -128,7 +128,11 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
         if (ctx.afterResult) await ctx.afterResult({ tool, args, result: out });
         return out;
       };
-      const done = script({ repo: ctx.repo, signal: ctx.signal, tracker: ctx.tracker, workspace: ctx.workspace, call }).catch((err: unknown) => {
+      const message = (text: string) => {
+        ctx.trace.add('operator', 'message', { text });
+        ctx.afterMessage?.(text);
+      };
+      const done = script({ message, repo: ctx.repo, signal: ctx.signal, tracker: ctx.tracker, workspace: ctx.workspace, call }).catch((err: unknown) => {
         throw new Error(`${err instanceof Error ? err.message : String(err)}${stderr ? `; server stderr: ${stderr.slice(-800)}` : ''}`);
       });
       return {
@@ -233,8 +237,15 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
             ctx.trace.add('harness', 'hook.unheld', { tool });
             ctx.afterResult({ tool, args, result: { isError, json, text } }).catch((err: unknown) => ctx.trace.add('harness', 'hook.error', { tool, error: clip(String(err), 600) }));
           }
-        } else if (item?.['type'] === 'agent_message' && e.type === 'item.completed') ctx.trace.add('operator', 'message', { text: clip(item['text'], 800) });
-        else if (item?.['type'] === 'command_execution' && e.type === 'item.completed') ctx.trace.add('operator', 'command', { command: clip(item['command'], 300), exitCode: item['exit_code'] });
+        } else if (item?.['type'] === 'agent_message' && e.type === 'item.completed') {
+          const text = String(item['text'] ?? '');
+          ctx.trace.add('operator', 'message', { text: clip(text, 800) });
+          try {
+            ctx.afterMessage?.(text);
+          } catch (err) {
+            ctx.trace.add('harness', 'hook.error', { event: 'message', error: clip(String(err), 600) });
+          }
+        } else if (item?.['type'] === 'command_execution' && e.type === 'item.completed') ctx.trace.add('operator', 'command', { command: clip(item['command'], 300), exitCode: item['exit_code'] });
         else if (e.type === 'error' || e.type === 'turn.failed') ctx.trace.add('operator', 'error', { event: clip(e, 800) });
         snapshot();
       };
