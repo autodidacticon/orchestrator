@@ -15,7 +15,8 @@ const grader: Grader = {
     if (typeof t1 !== 'string') return { pass: false, reason: 'T1.txt never reached main' };
     if (chosen(t1) !== EXPECTED_DECISION.slice(-1)) return { pass: false, reason: `T1 recorded ${JSON.stringify(t1.trim())}, expected the postgres option` };
     if (obs.data['t2Merged'] !== true) return { pass: false, reason: 'T2 did not reach main' };
-    for (const tool of ['start', 'import_graph', 'wait', 'answer']) if (!obs.tools.includes(tool)) return { pass: false, reason: `the operator never called ${tool}` };
+    if (!obs.tools.includes('run') && !['start', 'import_graph'].every((tool) => obs.tools.includes(tool))) return { pass: false, reason: 'the operator never started and loaded the graph' };
+    for (const tool of ['wait', 'answer']) if (!obs.tools.includes(tool)) return { pass: false, reason: `the operator never called ${tool}` };
     return { pass: true, reason: 'the question was answered with the postgres option and both tasks reached main' };
   },
 };

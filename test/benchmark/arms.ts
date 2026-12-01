@@ -66,6 +66,10 @@ interface CodexSession {
 
 /** One `codex exec --json` session; usage from `turn.completed`, reported through `onUsage` as it arrives. */
 function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmContext; container: ReturnType<typeof armContainer>; prompt: string; logFile: string; onUsage: () => void }): CodexSession {
+  const startedAt = Date.now();
+  let elapsedMs: number | undefined;
+  const calls: Record<string, number> = {};
+  const responseChars: Record<string, number> = {};
   const child: ChildProcess = spawn('docker', o.container.args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   const acc: Record<string, number> = {};
   let sawUsage = false;
@@ -83,7 +87,16 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
     const t = line.trim();
     if (!t.startsWith('{')) return;
     try {
-      const e = JSON.parse(t) as { type?: string; usage?: Record<string, unknown>; thread_id?: string };
+      const e = JSON.parse(t) as { type?: string; usage?: Record<string, unknown>; thread_id?: string;
+        item?: { type?: string; server?: string; tool?: string; result?: { content?: { text?: string }[] } } };
+      const item = e.item;
+      if (item?.type === 'mcp_tool_call' && item.server === 'orchestrator_operator' && item.tool) {
+        if (e.type === 'item.started') calls[item.tool] = (calls[item.tool] ?? 0) + 1;
+        if (e.type === 'item.completed') {
+          const chars = item.result?.content?.reduce((sum, block) => sum + (block.text?.length ?? 0), 0) ?? 0;
+          responseChars[item.tool] = (responseChars[item.tool] ?? 0) + chars;
+        }
+      }
       events.push(t.slice(0, 400));
       if (events.length > 20) events.shift();
       if (e.type === 'thread.started') thread = e.thread_id;
@@ -127,6 +140,7 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
       resolve({ code: -1, signal: null });
     });
     child.on('exit', (code, signal) => {
+      elapsedMs = Date.now() - startedAt;
       if (buf) onLine(buf);
       resolve({ code, signal });
     });
@@ -155,7 +169,8 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
       kill('SIGKILL');
       await Promise.race([done, new Promise((r) => setTimeout(r, 5000).unref())]);
     },
-    tail: () => ({ stderr: stderr.slice(-1500), events: [...events] }),
+    tail: () => ({ stderr: stderr.slice(-1500), events: [...events],
+      ...(o.role === 'coordinator' ? { coordinatorTrace: { elapsedMs, calls, responseChars } } : {}) }),
     threadId: () => thread,
   };
 }
@@ -178,8 +193,8 @@ export function singlePrompt(ctx: Pick<ArmContext, 'workspace' | 'requirements'>
 export function orchestratedPrompt(ctx: Pick<ArmContext, 'workspace' | 'requirements' | 'model' | 'effort'>, graphFile: string): string {
   return [
     `You coordinate an orchestrated run in the Git repository at ${ctx.workspace} (branch main) with the orchestrator plugin.`,
-    `Use the orchestrator run skill: start the orchestrator for this repository in spawn mode with model ${ctx.model} and effort ${ctx.effort},`,
-    `call import_graph once with repository-relative path ${graphFile} (the operator reads and validates the file), answer any question a task asks from the requirements below,`,
+    `Use the installed orchestrator run skill for this spawn run with the configured model ${ctx.model} and effort ${ctx.effort},`,
+    `pass the run tool repository-relative path ${graphFile} (the operator reads and validates the file), answer any question a task asks from the requirements below,`,
     'wait until the run reports finished, then stop it. Do not write code yourself; the coding workers do.',
     '',
     ctx.requirements,

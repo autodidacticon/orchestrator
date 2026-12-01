@@ -36,7 +36,7 @@ function outboxReady(orch: Orchestrator, enabled: boolean, pending: number): boo
   return enabled && pending > 0 && listableEffects(orch, 0, 50).length > 0;
 }
 
-export function digestOf(orch: Orchestrator): Record<string, unknown> {
+export function digestOf(orch: Orchestrator, includeCompleted = false): Record<string, unknown> {
   const enabled = trackerEnabled(orch.config, orch.store);
   const outboxPending = orch.store.countOutbox('pending');
   const tracker = {
@@ -79,6 +79,7 @@ export function digestOf(orch: Orchestrator): Record<string, unknown> {
     awaitingReview: s.awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone'),
     verifying: s.verifying,
     finished: s.finished,
+    ...(includeCompleted && s.finished ? { completed: s.byStatus.done } : {}),
     stalled: s.stalled,
     stallRoots: s.stallRoots,
     running: s.byStatus.running,
@@ -495,7 +496,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     // The cut changes payloads only, on copies; which events are served and the cursor stay as above.
     const cuts = { statLines: orch.config.review.statLines, summaryChars: orch.config.review.summaryChars };
     const events = cutParam.cut ? read.events.map((e) => cutSubmittedEvent(e, cuts)) : read.events;
-    return { status: 200, body: { events, seq, digest: digestOf(orch) } };
+    return { status: 200, body: { events, seq, digest: digestOf(orch, query['completed'] === 'true') } };
   });
   // An index by default; `task` for one task's report, `full=true` for the whole bundle. See specs/operator-control "Review bundle".
   server.addRoute('GET', /^\/v1\/milestones\/([^/]+)\/review$/, async (_req, query, [id]) => {
@@ -504,7 +505,12 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     if (!parsed.ok) return { status: 400, body: parsed };
     return reviewAnswer(orch, id as string, parsed.params);
   });
+  let graphWritePending = false;
   server.addRoute('PUT', /^\/v1\/graph$/, async (_req, body) => {
+    if (body['onlyIfEmpty'] === true && orch.hasGraph()) {
+      return { status: 200, body: { accepted: true, resumed: true, rev: orch.graph().rev } };
+    }
+    if (graphWritePending) return { status: 409, body: { error: 'another graph import is in progress' } };
     let content: string;
     if (typeof body['content'] === 'string') content = body['content'];
     else if (Array.isArray(body['nodes'])) content = toYaml({ nodes: body['nodes'] });
@@ -520,7 +526,12 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
         orch.store.appendEvent({ kind: 'tracker.recorded', payload: { ...rec } }, orch.now());
       });
     }
-    return writeGraphAndReload(orch, content);
+    graphWritePending = true;
+    try {
+      return await writeGraphAndReload(orch, content);
+    } finally {
+      graphWritePending = false;
+    }
   });
   // Proposals: held until a human accepts or rejects them. See specs/operator-control "Proposals".
   server.addRoute('GET', /^\/v1\/proposals$/, async (_req, query) => {

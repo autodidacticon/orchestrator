@@ -17,7 +17,7 @@ import type { CodexSession } from '../state/store.js';
 import { ancestorPids } from '../runs/ancestry.js';
 import { daemonState, listRuns, remoteDaemonUrl, reviveDaemon, startDaemon, stopDaemon } from '../runs/lifecycle.js';
 import { CODEX_SANDBOXES, COMMIT_POLICIES, EFFORT_LEVELS_ALL, EFFORT_LEVELS_BY_KIND, isRunnerKind, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS, type RunnerKind } from '../runner/selection.js';
-import { foldRunnerArgs, type Overrides } from '../runs/resolve.js';
+import { foldRunnerArgs, type ConfigReport, type Overrides } from '../runs/resolve.js';
 import { readConfigJson, readRepoConfigRaw, repoOfWorktree, resolveRepoPath, runPaths } from '../runs/runDir.js';
 
 /**
@@ -31,7 +31,7 @@ export const WAIT_DEFAULT_MS = Math.min(60_000, WAIT_CAP_MS);
 const POLL_SLICE_MS = 20_000;
 
 export const TOOL_NAMES = [
-  'start', 'stop', 'status', 'runs', 'import_issues', 'import_graph', 'wait', 'review',
+  'run', 'start', 'stop', 'status', 'runs', 'import_issues', 'import_graph', 'wait', 'review',
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
   'outbox', 'ack', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal',
   'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
@@ -49,7 +49,7 @@ export function clampWait(ms: number | undefined): number {
 export type Until = 'question' | 'review' | 'finished' | 'stalled' | 'actionable' | 'any';
 
 const DECISION_LISTS = ['openQuestions', 'awaitingReview', 'blocked', 'stuck', 'needsConfig', 'profileHeld', 'runnerUnavailable', 'proposals', 'trackerErrors'];
-const ACTIONABLE_EVENT_KINDS = new Set(['agent.block', 'budget.exceeded', 'graph.rejected', 'config.warning', 'operator.shutdown']);
+const ACTIONABLE_EVENT_KINDS = new Set(['agent.block', 'budget.exceeded', 'graph.rejected', 'config.warning', 'operator.shutdown', 'operator.mode', 'operator.config', 'launch.failed']);
 
 export function digestSatisfies(digest: Record<string, unknown>, until: Until | undefined, newEvents: number): boolean {
   switch (until) {
@@ -160,7 +160,7 @@ type Reply = { status: number; body: Record<string, unknown> };
 export interface RepoClient {
   repo(): Promise<string>;
   call(method: 'GET' | 'POST' | 'PUT', route: string, body?: Record<string, unknown>, timeoutMs?: number, headers?: Record<string, string>): Promise<Reply>;
-  wait(opts: { afterSeq?: number; timeoutMs?: number; until?: Until }): Promise<Reply>;
+  wait(opts: { compact?: boolean; afterSeq?: number; timeoutMs?: number; until?: Until }): Promise<Reply>;
   register(): Promise<void>;
   attachSession(threadId: string): Promise<Reply>;
   renewNative(claim: Record<string, unknown>): Promise<void>;
@@ -169,8 +169,10 @@ export interface RepoClient {
 export async function importGraph(
   { path: file, ...args }: { path?: string; nodes?: Record<string, unknown>[]; content?: string },
   c: Pick<RepoClient, 'call' | 'repo'>,
+  onlyIfEmpty = false,
 ): Promise<Reply> {
-  if (file === undefined) return c.call('PUT', '/v1/graph', args);
+  const condition = onlyIfEmpty ? { onlyIfEmpty: true } : {};
+  if (file === undefined) return c.call('PUT', '/v1/graph', { ...args, ...condition });
   if (args.content !== undefined || args.nodes !== undefined || file === '.' || path.isAbsolute(file) || file.split(path.sep).includes('..')) {
     return { status: 400, body: { error: 'pass path alone, relative to the repository and without parent traversal' } };
   }
@@ -188,8 +190,18 @@ export async function importGraph(
     if (err instanceof Error && 'code' in err && err.code === 2) return { status: 413, body: { error: 'graph file exceeds request body limit' } };
     return { status: 400, body: { error: 'path must name a readable regular file inside the repository (final symlinks are refused)' } };
   }
-  return c.call('PUT', '/v1/graph', { content });
+  return c.call('PUT', '/v1/graph', { content, ...condition });
 }
+
+/** The setup reply includes the effective worker settings a coordinator must report. */
+function runConfig(config: ConfigReport['config']) {
+  const { checkCommand, integrationBranch, runnerKind, model, effort } = config;
+  return { checkCommand, integrationBranch, runnerKind, model, effort,
+    ...(runnerKind.value === 'codex' ? { sandbox: config.codex.sandbox, commit: config.codex.commit } : {}),
+    ...(runnerKind.value === 'claude-code' ? { allowedTools: config.allowedTools.value } : {}) };
+}
+
+const graphInput = { path: z.string().min(1).optional(), content: z.string().optional(), nodes: z.array(z.record(z.unknown())).optional() };
 
 export class OperatorClient {
   /** This session's attachment: registered with the daemon on first contact, carried on claims, ended on close. See specs/operator-mcp "Operator MCP server". */
@@ -367,7 +379,7 @@ export class OperatorClient {
   }
 
   /** Every slice polls the daemon of the repository the wait was bound to, whatever later calls pass. */
-  async wait(bound: string | undefined, opts: { afterSeq?: number; timeoutMs?: number; until?: Until }): Promise<{ status: number; body: Record<string, unknown> }> {
+  async wait(bound: string | undefined, opts: { compact?: boolean; afterSeq?: number; timeoutMs?: number; until?: Until }): Promise<{ status: number; body: Record<string, unknown> }> {
     const budget = clampWait(opts.timeoutMs);
     const deadline = Date.now() + budget;
     let after = opts.afterSeq;
@@ -389,10 +401,14 @@ export class OperatorClient {
       const remaining = deadline - Date.now();
       const slice = inspectCurrent ? 0 : Math.max(0, Math.min(POLL_SLICE_MS, remaining));
       inspectCurrent = false;
-      const r = await this.call(bound, 'GET', `/v1/events?after=${seq}&wait=${slice}&cutSubmitted=true${actionable ? '&wakeOnOutbox=true' : ''}`, undefined, slice + 15_000);
+      const r = await this.call(bound, 'GET', `/v1/events?after=${seq}&wait=${slice}&cutSubmitted=true${actionable ? '&wakeOnOutbox=true' : ''}${opts.compact ? '&completed=true' : ''}`, undefined, slice + 15_000);
       if (r.status !== 200) return r;
-      const events = (r.body['events'] as Array<{ kind: string }>) ?? [];
-      collected.push(...(actionable ? events.filter((e) => ACTIONABLE_EVENT_KINDS.has(e.kind)) : events));
+      const events = (r.body['events'] as Array<{ kind: string; payload?: Record<string, unknown> }>) ?? [];
+      const selected = actionable ? events.filter((e) => ACTIONABLE_EVENT_KINDS.has(e.kind)
+        || (e.kind === 'transition' && e.payload?.['to'] === 'failed')) : events;
+      for (const event of selected) {
+        collected.push(actionable && event.kind === 'operator.config' ? { ...event, payload: { patch: event.payload?.['patch'] } } : event);
+      }
       // The cursor only moves forward, from the durable sequence the status and the event feed report. See specs/state-backend "Durable cursor in the status".
       const next = Number(r.body['seq']);
       if (Number.isFinite(next) && next > seq) seq = next;
@@ -404,6 +420,14 @@ export class OperatorClient {
       if (actionable && shown === decisions && !collected.length && !digest['finished'] && !digest['outboxReady']) matched = false;
       if (matched || Date.now() >= deadline) {
         if (decisions !== undefined) this.lastActionable = { repo: bound, seq, decisions };
+        if (opts.compact && actionable) {
+          const keys = [...DECISION_LISTS, 'finished', 'stalled', 'pausedReason', 'outboxReady', 'trackerAnswersFromComments', 'stallRoots', 'completed', 'deferred', 'unmeteredLaunches', 'ownershipPending', 'outboxPending'];
+          const facts = Object.fromEntries(keys.filter((key) => {
+            const value = digest[key];
+            return Array.isArray(value) ? value.length > 0 : Boolean(value);
+          }).map((key) => [key, digest[key]]));
+          return { status: 200, body: { matched, seq, digest: facts, ...(collected.length ? { events: collected } : {}) } };
+        }
         return { status: 200, body: { matched, until: opts.until ?? 'any', events: collected, seq, digest } };
       }
       shown = decisions;
@@ -447,6 +471,39 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   const task = { task: z.string().describe('Task id as it appears in the graph, e.g. ENG-123') };
   const milestone = { milestone: z.string().describe('Milestone id') };
 
+  let previousSetup: { repo: string; pid: number; config: ConfigReport['config'] } | undefined;
+  tool('run', {
+    description: 'Start or resume an ordinary run, defaulting a new daemon to spawn. Import the supplied graph only if none is loaded. Returns compact setup, profiles and a cursor for actionable wait. Use status for full details.',
+    inputSchema: graphInput,
+  }, async (args, c) => guarded(async () => {
+    const repo = await c.repo();
+    const started = await startDaemon({ repo, env, defaultMode: 'spawn', defaultConfirmProfile: true });
+    let snapshot = await c.call('GET', '/v1/status');
+    if (snapshot.status !== 200) return snapshot;
+    const seq = snapshot.body['latestSeq'];
+    let graph = snapshot.body['graphRev'] ? 'resumed' : 'missing';
+    if (graph === 'missing' && Object.keys(args).length) {
+      const result = await importGraph(args, c, true);
+      if (result.status !== 200) return result;
+      snapshot = await c.call('GET', '/v1/status');
+      if (snapshot.status !== 200) return snapshot;
+      if (!result.body['accepted'] && snapshot.body['graphRev'] !== result.body['rev']) {
+        return { status: 409, body: { error: 'graph was not adopted', ...result.body } };
+      }
+      graph = result.body['resumed'] ? 'resumed' : 'imported';
+    }
+    const state = snapshot.body;
+    const config = state['config'] as ConfigReport['config'];
+    const previous = previousSetup?.repo === repo && previousSetup.pid === started.pid ? previousSetup.config : undefined;
+    const changed = previous && Object.fromEntries((Object.keys(config) as (keyof typeof config)[])
+      .filter((key) => JSON.stringify(config[key]) !== JSON.stringify(previous[key]))
+      .map((key) => [key, config[key]]));
+    previousSetup = { repo, pid: started.pid, config };
+    return { status: 200, body: { mode: started.mode, graph, seq, ...(!previous ? { config: runConfig(config) } : {}),
+      ...(changed && Object.keys(changed).length ? { configChanges: changed } : {}),
+      profiles: state['profiles'], needsConfig: state['needsConfig'], ...(state['graphRejected'] ? { graphRejected: state['graphRejected'] } : {}),
+      ...(started.mode !== 'spawn' ? { attachments: state['attachments'] } : {}) } };
+  }));
   tool(
     'start',
     {
@@ -569,13 +626,13 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   );
   tool('import_graph', {
     description: 'Import a supplied YAML or JSON graph. For a repository file pass path alone, relative to the bound repository root. The operator reads it once and sends it through normal graph validation. Alternatively supply content or nodes.',
-    inputSchema: { path: z.string().min(1).optional(), content: z.string().optional(), nodes: z.array(z.record(z.unknown())).optional() },
+    inputSchema: graphInput,
   }, async (args, c) => guarded(() => importGraph(args, c)));
   tool(
     'wait',
     {
       description: `Block until something happens. Returns events after afterSeq (default: now), the latest seq, and a digest (openQuestions, awaitingReview, finished, stalled, stuck, pausedReason, deferred: the count of ready tasks held back by scope overlap, needsConfig: configuration keys still unresolved, with checkCommand meaning submitted work is held until configure sets it, outboxPending, outboxReady: an enabled tracker has a listable effect, trackerEnabled, trackerAnswersFromComments, trackerErrors, profileHeld: per runner kind the tasks held by the profile hold, with the keys missing and the count of tasks, runnerUnavailable: requested spawn profiles whose runner is confirmed missing, with held and parked counts and proposed alternative selectors (none applied), workByKind: per runner kind { verdict, claimable, preparing, working } as in status). until: question | review | finished | stalled | actionable | any; actionable monitors spawn runs for operator decisions, pending tracker work or termination, omits routine events and advances seq over them. Read outbox only when outboxReady. Use any for detailed progress; any also returns on launch.stuck, launch.unstuck, and budget.exceeded. timeoutMs default ${WAIT_DEFAULT_MS}, cap ${WAIT_CAP_MS}. A milestone's submitted transition event comes cut like the review index (diffStat cut to review.statLines file lines, each closure summary cut to review.summaryChars with summaryLength, and an omitted list); the review tool holds the rest. Loop on this instead of polling status.`,
-      inputSchema: { afterSeq: z.number().int().nonnegative().optional(), timeoutMs: z.number().int().nonnegative().optional(), until: z.enum(['question', 'review', 'finished', 'stalled', 'actionable', 'any']).optional() },
+      inputSchema: { compact: z.boolean().optional().describe('For actionable waits, return only active decisions and the IDs completed at finish.'), afterSeq: z.number().int().nonnegative().optional(), timeoutMs: z.number().int().nonnegative().optional(), until: z.enum(['question', 'review', 'finished', 'stalled', 'actionable', 'any']).optional() },
     },
     async (a, c) => guarded(() => c.wait(a)),
   );

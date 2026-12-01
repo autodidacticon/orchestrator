@@ -36,8 +36,7 @@ on. While it is on, the daemon launches no task whose model or effort would come
 built-in default. Before a graph is loaded: when `confirmProfile` is true and
 `config.model.source` or `config.effort.source` is `default`, ask the user now which model
 and effort the workers run with, naming the value shown as one option; in `spawn` mode skip a
-key whose `applied` is false. With a graph, read `status.profiles`, and read it again after
-every import. Each entry says what a group of tasks that have not started will run with
+key whose `applied` is false. With a graph, use the profiles from `run` or `status.profiles` after an explicit import. Each entry says what a group of tasks that have not started will run with
 (`runner`, `model`, `effort`), where each value comes from (`modelSource`, `effortSource`:
 `task`, `argument`, `file`, or `default`), and how many tasks it covers (`tasks`); tell the
 user every entry in one line. An entry with `held: true` is not launched: ask the user for

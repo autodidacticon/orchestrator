@@ -1,0 +1,5 @@
+- [x] Compose the installed run tool and preserve full status.
+- [x] Implement compact actionable waits with configuration changes, failures and completion IDs.
+- [x] Exercise fresh import, resume, a hold and a configuration change through the plugin launcher.
+- [x] Route the live benchmark through the installed skill and record call counts, response characters and coordinator elapsed time.
+- [ ] Compare the integrated live pair with the retained M24 pair under matched inputs and budgets.

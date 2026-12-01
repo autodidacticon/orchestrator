@@ -62,6 +62,38 @@ describe('operator MCP server', () => {
     expect(digestSatisfies({ finished: true }, 'finished', 0)).toBe(true);
   });
 
+  it('starts and resumes through the compact workflow and returns control at a profile hold', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'orch-run-home-'));
+    const base = mkdtempSync(path.join(tmpdir(), 'orch-run-repo-'));
+    dirs.push(home, base);
+    const repo = realpathSync(makeRepo(base));
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), 'checkCommand: "true"\n');
+    writeFileSync(path.join(repo, 'input.yaml'), 'nodes: [{id: T1, deps: [], description: d, acceptanceCriteria: [a]}]\n');
+    env = { ...(process.env as Record<string, string>), ORCH_HOME: home, ORCH_REPO: repo };
+    client = new Client({ name: 'workflow-test', version: '0' });
+    const launcher = path.resolve(here, '../../hosts/codex/bin/orchestrator.mjs');
+    await client.connect(new StdioClientTransport({ command: 'node', args: [launcher, 'mcp'], env, stderr: 'pipe' }));
+    const first = await tool('run', { repo, path: 'input.yaml' });
+    expect(first, JSON.stringify(first)).toMatchObject({ status: 200, graph: 'imported', mode: 'spawn', config: { checkCommand: { value: 'true' } } });
+    expect(first['config']).not.toHaveProperty('profileEquivalence');
+    const again = await tool('run', { repo, path: 'missing-file' });
+    expect(again).toMatchObject({ status: 200, graph: 'resumed' });
+    expect(again).not.toHaveProperty('config');
+    const hold = await tool('wait', { repo, until: 'actionable', compact: true, afterSeq: first['seq'] });
+    expect(hold).toMatchObject({ matched: true, digest: { profileHeld: [expect.objectContaining({ tasks: 1 })] } });
+    expect(hold).not.toHaveProperty('config');
+    await tool('configure', { repo, capacity: 3 });
+    const change = await tool('wait', { repo, until: 'actionable', compact: true, afterSeq: hold['seq'] });
+    expect(change['events']).toContainEqual(expect.objectContaining({ kind: 'operator.config', payload: { patch: { capacity: 3 } } }));
+    expect(change).not.toHaveProperty('config');
+    const resumed = await tool('run', { repo });
+    expect(resumed['configChanges']).toEqual({ capacity: { value: 3, source: 'argument' } });
+    const status = await tool('status', { repo });
+    expect(status['config']).toHaveProperty('profileEquivalence');
+    const history = await tool('wait', { repo, until: 'any', afterSeq: 0, timeoutMs: 0 });
+    expect((history['events'] as { kind: string }[]).filter((e) => e.kind === 'graph.imported')).toHaveLength(1);
+  }, 60_000);
+
   it('drives a run end to end over stdio: start, import, wait for a question, answer, review, accept, stop', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'orch-mcp-home-'));
     const base = mkdtempSync(path.join(tmpdir(), 'orch-mcp-repo-'));
@@ -78,7 +110,7 @@ describe('operator MCP server', () => {
 
     const tools = await client.listTools();
     expect(tools.tools.map((t) => t.name).sort()).toEqual([...TOOL_NAMES].sort());
-    expect(tools.tools).toHaveLength(35);
+    expect(tools.tools).toHaveLength(36);
     // The wait description quotes the cap in force, which a Codex registration sizes tool_timeout_sec against. See specs/operator-mcp "Wait tool".
     expect(tools.tools.find((t) => t.name === 'wait')?.description).toContain(`cap ${WAIT_CAP_MS}`);
     const configure = tools.tools.find((t) => t.name === 'configure');
@@ -219,6 +251,9 @@ describe('operator MCP server', () => {
 
     const status = await tool('status');
     expect(status).toMatchObject({ finished: true, byStatus: { done: ['T1', 'T2', 'MVP'] } });
+    const terminal = await tool('wait', { until: 'actionable', compact: true, afterSeq: fin['seq'], timeoutMs: 0 });
+    expect(terminal).toMatchObject({ digest: { finished: true, completed: ['T1', 'T2', 'MVP'] } });
+    expect(terminal).not.toHaveProperty('config');
     expect(gitIn(repo, 'show', 'main:T1.txt')).toBe('answer: b');
     const trailers = gitIn(repo, 'log', '--first-parent', '--format=%(trailers:key=Orchestrator-Task,valueonly)', 'main').split('\n').filter(Boolean);
     expect(trailers.sort()).toEqual(['T1', 'T2']);

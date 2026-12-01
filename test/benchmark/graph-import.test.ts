@@ -28,7 +28,7 @@ it('submits the unchanged ledger graph once without rendering it into the coordi
   expect(skill.length).toBeLessThan(5000);
   expect(skill).toContain('repository-relative `path`');
   const prompt = orchestratedPrompt({ workspace: repo, requirements: fixture.requirementsText(), model: 'm', effort: 'medium' }, BENCHMARK_GRAPH);
-  expect(prompt).toContain('call import_graph once with repository-relative path ' + BENCHMARK_GRAPH);
+  expect(prompt).toContain('pass the run tool repository-relative path ' + BENCHMARK_GRAPH);
   expect(prompt).toContain(fixture.requirementsText());
   const put = vi.fn(async (_method: string, _route: string, body?: Record<string, unknown>) => {
     const content = body!['content'] as string;

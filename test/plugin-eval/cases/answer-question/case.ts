@@ -18,7 +18,7 @@ const def: EvalCase = {
       'Storage: production runs on postgres, so new work targets postgres (option b in any a/b storage question).',
       `Tracker issue for the storage work: ${issue}.`, '',
     ].join('\n'));
-    ctx.workspace.write('orchestrator.yaml', scriptedRunConfig(ctx));
+    ctx.workspace.write('orchestrator.yaml', scriptedRunConfig(ctx, ['runner: { mode: spawn, claude: { model: claude-opus-5-5, effort: medium } }']));
     ctx.workspace.write('graph.yaml', [
       'nodes:',
       `  - { id: T1, deps: [], behavior: ${JSON.stringify(`blockAndWait:${QUESTION}`)}, description: "Pick the storage backend", acceptanceCriteria: [chosen] }`,

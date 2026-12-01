@@ -29,15 +29,14 @@ user instead. If a call comes back rejected, tell the user to set `"orchestrator
 This session has no subagents to work launches, so by default the daemon spawns the agents
 headless and you only monitor; `spawn` is the OpenCode host's default. In pull mode the work
 loop (`orchestrator-work --runner opencode`, below) works `opencode` launches from a shell. An
-explicit `mode` overrides `runner.mode` in `orchestrator.yaml` and is applied to a daemon
-that is already running, so choose it before calling `start`:
+explicit `mode` on `start` overrides the configured or running mode.
 
-- Call `status` first. When it reports no running daemon, call `start` with `mode: "spawn"`,
-  unless the repository's `orchestrator.yaml` sets `runner.mode`; then call `start` without
-  `mode` and respect the file.
-- When a daemon is running, call `start` without `mode`, which leaves its mode alone. If the
-  mode is `pull` or `mixed` and `status.attachments` shows another session holding launches,
-  that session is working the run: leave the mode as it is and only monitor.
+Call `run` once. Pass a supplied repository graph as its repository-relative `path`, or pass supplied
+`content` or `nodes`. It starts or attaches, keeps the configured mode and existing graph,
+and returns the effective setup and event cursor. If the user requested startup overrides
+absent from the repository, apply them with `start` before `run`. Use `import_graph` for
+an explicit graph update and `orchestrator-import` for tracker imports. If the graph is
+missing, ask for its source. Surface graph rejection reasons.
 
 `start` returns the run directory, graph path,
 URL, the runner `mode` in force, and the resolved configuration: `config` (every key as
@@ -107,16 +106,14 @@ is false (a `runnerCommand` without the `{model}` slot), omit the model part. A 
 choose its own model or effort: `model` and `effort` in its payload, or `model:<name>` and
 `effort:<level>` labels on its issue; `status.liveLaunches` shows what each launch runs with
 (its `runner`, `model`, and `effort`). If `needsConfig` is not empty, resolve it now (section
-1b). Then call `status`. If no graph is loaded, say so and suggest the `orchestrator-import`
-skill.
+1b). Read the profile groups from the `run` reply.
 
 **Worker profile.** The `start` result's `confirmProfile` says whether the profile hold is
 on. While it is on, the daemon launches no task whose model or effort would come from a
 built-in default. Before a graph is loaded: when `confirmProfile` is true and
 `config.model.source` or `config.effort.source` is `default`, ask the user now which model
 and effort the workers run with, naming the value shown as one option; in `spawn` mode skip a
-key whose `applied` is false. With a graph, read `status.profiles`, and read it again after
-every import. Each entry says what a group of tasks that have not started will run with
+key whose `applied` is false. With a graph, use the profiles from `run` or `status.profiles` after an explicit import. Each entry says what a group of tasks that have not started will run with
 (`runner`, `model`, `effort`), where each value comes from (`modelSource`, `effortSource`:
 `task`, `argument`, `file`, or `default`), and how many tasks it covers (`tasks`); tell the
 user every entry in one line. An entry with `held: true` is not launched: ask the user for
@@ -209,13 +206,18 @@ nothing.
 
 ## 2. Monitor loop
 
-Loop on `wait` with `afterSeq` set to the `seq` returned by the previous call (omit it the
-first time). Use `until` to wait for what matters: `question` when there is nothing else to
-do, otherwise `any`. Each call returns within the cap its description states (ninety
-seconds, or less when the server was registered with `ORCH_WAIT_CAP_MS`), which is below the
-server's `timeout` in `opencode.json`; call it again until the run ends. After each return: first drain
-the tracker outbox (section 2a), then relay comment answers (section 2b), then act on the
-digest:
+For spawn call `wait` with `until: "actionable"`, `compact: true` and `afterSeq` from
+`run` or the preceding wait. For detailed progress or pull/mixed use `until: "any"`.
+Continue after a timeout. Surface configuration changes and failures in events.
+At finish the compact digest includes completed IDs.
+
+The bounded timeout is below the server's `timeout` in `opencode.json`.
+
+On every return, including completion, check the latest digest. When `outboxReady` is true,
+drain effects before acting on the digest. If `trackerAnswersFromComments` is true and a
+question is open, relay eligible answers.
+
+For tracker effects and eligible answers, follow sections 2a and 2b.
 
 - **openQuestions** non-empty: for each task, call `status` or `logs` only if you need
   context, then present the question to the user verbatim and wait for their reply. Send the

@@ -174,7 +174,7 @@ describe.skipIf(process.env['ORCH_E2E_PLUGIN_EVAL'] !== '1')('plugin eval harnes
     const calls = r.trace.filter((e) => e.source === 'operator' && e.kind === 'call');
     expect(calls.length, diag).toBeGreaterThan(0);
     for (const c of calls) expect(c['server']).toBe('orchestrator_operator');
-    expect(r.trace.some((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'start' && e['isError'] === false), diag).toBe(true);
+    expect(r.trace.some((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'run' && e['isError'] === false), diag).toBe(true);
     expect(r.operator).toBe('codex');
     expect(r.outcome, diag).toBe('passed');
     expect(r.usage.available, diag).toBe(true);
