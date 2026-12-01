@@ -1,4 +1,5 @@
-import { copyFileSync, mkdtempSync, readFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
+import { copyFileSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
@@ -38,8 +39,16 @@ it.each(orders)('publishes $first then $second against independent briefs (misma
       expect(brief).toContain(`## Declared scope\n\n- \`${file}\``);
       expect(brief).toContain(`Run the check command before submitting: \`node --test test/${module}.test.mjs\``);
       expect(brief).toContain('## Milestone integration criteria');
+      expect(brief).toContain(`Run \`node --test test/${module}.test.mjs\` in this checkout. When it passes and your criteria are met, submit your scoped change`);
+      expect(brief).toContain('without reading its implementation or running that suite');
+      expect(brief).toContain('If the component check fails, diagnose it');
+      expect(brief).toContain('The first line is exactly `LEDGER 1`');
       const variant = mismatch && id === 'B' ? 'mismatch' : 'reference';
       copyFileSync(path.join(fixture, 'held', variant, file), path.join(launch.worktree, file));
+      // Check each worker's own implementation before either component has published.
+      const { checkCommand } = JSON.parse(readFileSync(path.join(launch.worktree, '.orchestrator/brief.json'), 'utf8'));
+      expect(checkCommand).toBe(`node --test test/${module}.test.mjs`);
+      execSync(checkCommand, { cwd: launch.worktree, stdio: 'pipe' });
     }
     for (const id of order) {
       const launch = h.launchOf(id);
@@ -69,6 +78,40 @@ it.each(orders)('publishes $first then $second against independent briefs (misma
     } else {
       expect(result).toMatchObject({ ok: true, hiddenPassed: 12, hiddenFailed: 0 });
     }
+  } finally {
+    await h.cleanup();
+  }
+}, 60_000);
+
+it('refuses publication when the owned exporter fails its component check', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'ledger-red-'));
+  const repo = path.join(dir, 'repo');
+  const fx = await loadFixtureModule();
+  const materialized = fx.materialize({ dest: repo, arm: 'orchestrated' });
+  const h = await makeSlice({
+    dir, repo, graph: JSON.stringify(materialized.graph), realVerifier: true, listen: false,
+    config: {
+      checkCommand: 'npm test', taskCheckCommands: materialized.taskCheckCommands,
+      runner: { mode: 'pull', claude: { commit: 'daemon' } }, maxAttempts: 1,
+    },
+  });
+  try {
+    await h.orch.tick();
+    expect((await h.orch.claim({ workerId: 'exporter', taskId: 'A' })).status).toBe(200);
+    const launch = h.launchOf('A');
+    writeFileSync(path.join(launch.worktree, 'src/export.mjs'), 'export function exportLedger() { return "broken"; }\n');
+    const { acceptanceCriteria, checkCommand } = JSON.parse(readFileSync(path.join(launch.worktree, '.orchestrator/brief.json'), 'utf8'));
+    expect(checkCommand).toBe('node --test test/export.test.mjs');
+    expect(() => execSync(checkCommand, { cwd: launch.worktree, stdio: 'pipe' })).toThrow();
+    // Even a worker which submits the broken file cannot publish it.
+    const reply = await h.orch.agentCall(launch.launchId, launch.token, 'report', {
+      kind: 'submit', seq: 1, summary: 'Intentional exporter regression',
+      acceptance: acceptanceCriteria.map((criterion: string) => ({ criterion, evidence: 'negative control' })),
+    });
+    expect(reply.status).toBe(200);
+    await h.waitFor(() => h.orch.entry('A').status.kind === 'blocked');
+    expect(h.store.listJobs({ taskId: 'A' })).toMatchObject([{ status: 'failed', failureKind: 'checkFailed' }]);
+    expect(gitIn(repo, 'rev-parse', 'main')).toBe(materialized.commit);
   } finally {
     await h.cleanup();
   }

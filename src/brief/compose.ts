@@ -208,18 +208,26 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
   const interrupted = input.carry?.['interrupted'] as import('../state/status.js').InterruptedContext | undefined;
   const lines: string[] = [];
   lines.push(`# Task ${node.id}: ${title}`, '');
-  if (description) lines.push(description, '');
   const scope = scopeOf(node);
+  const integrationCriteria = node.payload['integrationCriteria'];
+  const hasIntegrationCriteria = Array.isArray(integrationCriteria) && integrationCriteria.length > 0;
   if (scope) {
     lines.push('## Declared scope', '', ...scope.map((glob) => `- \`${glob}\``), '',
       'Implement your assigned component. If it needs a shared-file change, explain that change in your report.', '');
   }
+  if (scope && hasIntegrationCriteria && input.checkCommand) {
+    lines.push('## Component verification', '',
+      'Start with your owned files, their tests, and the shared contract in the task description. Consult other files if a requirement or failure needs clarification.',
+      `Run \`${input.checkCommand}\` in this checkout. When it passes and your criteria are met, submit your scoped change with the check result.`,
+      'Leave the milestone checks, including any full suite, for integration on the assembled components. You can submit immediately with an unfinished sibling, without reading its implementation or running that suite.',
+      'If the component check fails, diagnose it and rerun it after fixing the cause. If the shared contract prevents a correct implementation, raise the conflict with the relevant requirement.', '');
+  }
+  if (description) lines.push(description, '');
   if (opts.binding) lines.push(...bindingLines(opts.binding));
   lines.push('## Acceptance criteria', '');
   if (criteria.length) criteria.forEach((c, i) => lines.push(`${i + 1}. ${c}`));
   else lines.push('- (none declared)');
-  const integrationCriteria = node.payload['integrationCriteria'];
-  if (Array.isArray(integrationCriteria) && integrationCriteria.length) {
+  if (hasIntegrationCriteria) {
     lines.push('', '## Milestone integration criteria', '',
       'These apply after the components are assembled. Submit your component when its own criteria and check pass, even if a sibling is still a stub.', '',
       ...integrationCriteria.map((criterion) => `- ${criterion}`));
