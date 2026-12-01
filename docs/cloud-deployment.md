@@ -1,8 +1,8 @@
 # Deploying the orchestrator on a public cloud cluster
 
-This page covers the cloud-specific part of a deployment made with the Helm chart in `deploy/chart/orchestrator`: the opt-in TLS Ingress for the operator API, the provider-neutral example `examples/cloud.yaml`, how to validate a cloud values file offline, the inputs only the operator can supply, and the live checks that are still open. `docs/kubernetes.md` is the runbook for everything else (images, Secrets, install, scaling, operating, upgrades). The specification is `openspec/changes/m7-cloud-chart` until it is archived into `openspec/specs/cluster-runtime/spec.md`.
+This page covers the cloud-specific part of a deployment made with the Helm chart in `deploy/chart/orchestrator`: the opt-in TLS Ingress for the operator API, the provider-neutral example `examples/cloud.yaml`, how to validate a cloud values file offline, the inputs only the operator can supply, and the live verification checklist. `docs/kubernetes.md` is the runbook for everything else (images, Secrets, install, scaling, operating, upgrades). The specification is `openspec/changes/m7-cloud-chart` until it is archived into `openspec/specs/cluster-runtime/spec.md`.
 
-**Status.** This page and the chart were checked offline only: `helm lint`, `helm template` and the chart tests. No cluster was provisioned, no image pushed, no manifest applied, and no provider called. It makes no live-cloud acceptance claim for M3, M5 or M6; those stay open on issue #41 until the checklist below has been run on a real cluster. KEDA and metrics are separate work (issue #37).
+The original offline chart validation made no live-cloud acceptance claim. The GKE acceptance run later exercised the chart, remote workers and independent verifier against a temporary GitHub integration branch. See the [GH-41 live evidence](cloud-deployment-gh41.md) for the versions, recovery drills and results. Issue #37 tracks KEDA and metrics.
 
 ## What the cloud values add
 
@@ -105,7 +105,7 @@ The operator MCP server takes the same two variables (`docs/kubernetes.md` "Oper
 
 ## Live verification checklist
 
-These are not done. Each needs a real cloud cluster and is the remaining work of issue #41. Record the cluster, the chart and image versions, and the output of each step as the evidence of that issue.
+Use this checklist for each new public cloud target. Record the cluster, chart and image versions alongside the output of each step.
 
 - [ ] Choose the provider, region and cluster; install CloudNativePG (or provision the managed Postgres), an ingress controller and a NetworkPolicy-enforcing network plugin.
 - [ ] Push the images to the registry and create every Secret named above; `helm lint` and `helm template` with the final values, then `kubectl apply --dry-run=server` against the cluster.
