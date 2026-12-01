@@ -141,16 +141,16 @@ export function runAccept(workspace: string, rev = 'main', fixture?: string, ima
 }
 
 /** Run one arm: materialize, execute under deadline and budget, then grade. Never throws. */
-export async function runArm(o: CompareOptions, driver: ArmDriver, repeat: number, root: string, hiddenCheck: ArmInputs['hiddenCheck']): Promise<ArmRecord> {
+export async function runArm(o: CompareOptions, driver: ArmDriver, repeat: number, root: string, hiddenCheck: ArmInputs['hiddenCheck'], variant?: 'single' | 'oneWorker' | 'twoWorkers'): Promise<ArmRecord> {
   const fx = await loadFixtureModule();
   const arm = driver.arm;
-  const base = path.join(root, `r${repeat}-${arm}`);
+  const base = path.join(root, `r${repeat}-${variant ?? arm}`);
   const workspace = path.join(base, 'repo');
   const scratch = path.join(base, 'scratch');
   mkdirSync(scratch, { recursive: true });
-  const logDir = path.join(o.outDir, `r${repeat}-${arm}`);
+  const logDir = path.join(o.outDir, `r${repeat}-${variant ?? arm}`);
   mkdirSync(logDir, { recursive: true });
-  const m = fx.materialize({ name: o.fixture, dest: workspace, arm });
+  const m = fx.materialize({ name: o.fixture, dest: workspace, arm, grouped: variant === 'oneWorker' });
   const inputs: ArmInputs = {
     fixture: m.fixture,
     startCommit: m.commit,
@@ -237,7 +237,7 @@ export async function runArm(o: CompareOptions, driver: ArmDriver, repeat: numbe
     interventions: run?.interventions ?? { count: null, items: ['the driver reported no intervention count'] },
     questions: run?.questions ?? 0,
     observed: run?.observed ?? [],
-    evidence: { ...(run?.evidence ?? {}), ...(thrown ? { error: thrown } : {}), abort: ac.signal.aborted ? String(ac.signal.reason) : null },
+    evidence: { ...(variant ? { variant, graph: m.graph ?? null, expectedWorkers: Object.keys(m.taskCheckCommands ?? {}).length } : {}), ...(run?.evidence ?? {}), ...(thrown ? { error: thrown } : {}), abort: ac.signal.aborted ? String(ac.signal.reason) : null },
   };
 }
 
@@ -280,7 +280,7 @@ export async function runComparison(o: CompareOptions): Promise<{ file: string; 
   return { file, pairs, summary };
 }
 
-function harnessErrorRecord(arm: Arm, o: CompareOptions, hiddenCheck: ArmInputs['hiddenCheck'], err: unknown): ArmRecord {
+export function harnessErrorRecord(arm: Arm, o: CompareOptions, hiddenCheck: ArmInputs['hiddenCheck'], err: unknown): ArmRecord {
   const usage = aggregateUsage([]);
   return {
     arm,

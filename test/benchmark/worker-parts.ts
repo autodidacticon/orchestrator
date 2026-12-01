@@ -35,7 +35,13 @@ export function workerParts(orchHome: string, Store: typeof SqliteStore): { part
         const verification = jobs.filter((j) => j.launchId === l.launchId).map((j) => ({
           status: j.status, publishedSha: j.publishedSha, changedFiles: j.changedFiles, conflictFiles: j.conflictFiles,
         }));
-        launches.push({ id, verification, status: l.status, runner: l.runner, model: l.model, effort: l.effort, endReason: l.endReason, tokens: l.tokens, costUsd: l.costUsd, usageSource: l.usageSource });
+        launches.push({
+          id, verification, reportKind: store.getReport(l.launchId)?.kind, taskId: l.taskId, launchNo: l.launchNo,
+          setupMs: l.spawnedAt !== undefined ? l.spawnedAt - l.createdAt : null,
+          agentMs: l.endedAt !== undefined && l.spawnedAt !== undefined ? l.endedAt - l.spawnedAt : null,
+          status: l.status, runner: l.runner, model: l.model, effort: l.effort, endReason: l.endReason,
+          tokens: l.tokens, costUsd: l.costUsd, usageSource: l.usageSource,
+        });
         const who = { role: 'worker' as const, id, ...(l.model ? { model: l.model } : {}), ...(l.effort ? { effort: l.effort } : {}) };
         if (l.tokens) {
           parts.push({ ...who, known: true, tokens: normalizeStoredTokens(l.tokens, l.usageSource), ...(l.costUsd !== undefined ? { costUsd: l.costUsd } : {}) });

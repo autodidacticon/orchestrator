@@ -138,3 +138,16 @@ The summary lists each excluded repeat with its reasons. When no valid pair rema
 ## Limits
 
 - Each live coordinator chooses its own `start` arguments. The pair's model and effort are checked against every launch row, and a mismatch invalidates the pair.
+
+## Worker granularity comparison
+
+Build the benchmark image as above, use a clean plugin checkout at the revision under study, then run the M24 model and effort with a declared repeat count:
+
+```sh
+npm run bench:compare -- run --live --worker-granularity --model gpt-6-astra --effort low \
+  --budget-tokens 3000000 --deadline-ms 1500000 --repeats 1 --plugin . --out /tmp/ledger-granularity
+```
+
+Each repeat runs the ordinary single agent as a reference and the same installed spawn-mode coordinator twice. One graph assigns both modules and their two component checks to AB. The other assigns A and B to separate workers. Both graphs feed the same ungated milestone. Each arm gets a fresh isolated repository, the same requirements, and the same public and hidden grader on committed main. On even repeats the two orchestrated arms exchange positions.
+
+Use a fresh output directory. `triplets.jsonl` contains the three raw arm records per repeat, including graph, expected worker count, and per-launch verification and accounting. Treat the raw records and logs as private. `granularity-summary.json` gives counts, time in milliseconds, acceptance, retries, and two-worker minus one-worker differences. Worker setup runs from launch creation to spawn, worker agent time from spawn to terminal state. Arm setup includes installation, and arm agent time includes waiting for workers. Parallel launch durations overlap. Cached input is included in input and counted once. Missing token counts are unknown. Only matched, passing orchestrated deliveries with terminal, metered launches and published submissions for each task contribute differences. The single reference is reported independently. One repeat gives an observed difference for this fixture and no estimate of run-to-run variability.

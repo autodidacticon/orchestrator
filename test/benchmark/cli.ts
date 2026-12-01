@@ -18,6 +18,7 @@ import { CHECKOUT_ROOT } from '../plugin-eval/harness.js';
 import type { PluginSelection } from '../plugin-eval/install.js';
 import { codexOrchestratedArm, codexSingleArm, type Price } from './arms.js';
 import { type Arm, summarize } from './compare.js';
+import { runGranularity } from './granularity.js';
 import { readPairs, runComparison, type ArmDriver } from './runner.js';
 
 const { values, positionals } = parseArgs({
@@ -25,6 +26,7 @@ const { values, positionals } = parseArgs({
   options: {
     live: { type: 'boolean', default: false },
     arms: { type: 'string', default: 'single,orchestrated' },
+    'worker-granularity': { type: 'boolean', default: false },
     model: { type: 'string' },
     effort: { type: 'string' },
     'budget-tokens': { type: 'string' },
@@ -83,7 +85,8 @@ async function main(): Promise<number> {
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
   const outDir = path.resolve(values.out ?? path.join(tmpdir(), 'orch-bench-compare-records', runId));
   const usd = num('budget-usd', values['budget-usd'], false);
-  const res = await runComparison({
+  const run = values['worker-granularity'] ? runGranularity : runComparison;
+  const res = await run({
     runId,
     model: values.model,
     effort: values.effort,
@@ -95,7 +98,7 @@ async function main(): Promise<number> {
     keep: values.keep,
     log: (l) => process.stderr.write(`${l}\n`),
   });
-  process.stdout.write(`${JSON.stringify(res.summary, null, 2)}\npairs: ${res.file}\n`);
+  process.stdout.write(`${JSON.stringify(res.summary, null, 2)}\nrecords: ${res.file}\n`);
   return 0;
 }
 

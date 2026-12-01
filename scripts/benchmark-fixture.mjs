@@ -90,7 +90,7 @@ export function sections(text) {
 }
 
 /** The orchestrated arm's task graph: each task description is verbatim sections of the shared requirements. */
-export function taskGraph(name = DEFAULT_FIXTURE) {
+export function taskGraph(name = DEFAULT_FIXTURE, grouped = false) {
   const { manifest } = loadManifest(name);
   const reqs = requirementsText(name);
   const secs = sections(reqs);
@@ -103,7 +103,7 @@ export function taskGraph(name = DEFAULT_FIXTURE) {
     `The section "${manifest.integration.section}" of ${manifest.requirements} holds on the assembled result.`,
     `The full public check (${manifest.publicCheck}) and held acceptance checks pass on the assembled result.`,
   ];
-  const nodes = manifest.tasks.map((t) => ({
+  const components = manifest.tasks.map((t) => ({
     id: t.id,
     title: t.title,
     description: t.sections.map(pick).join('\n'),
@@ -115,6 +115,15 @@ export function taskGraph(name = DEFAULT_FIXTURE) {
     scope: t.scope,
     integrationCriteria,
   }));
+  const nodes = grouped ? [{
+    id: 'AB',
+    title: components.map((task) => task.title).join(' and '),
+    description: [...new Set(manifest.tasks.flatMap((task) => task.sections))].map(pick).join('\n'),
+    acceptanceCriteria: components.flatMap((task) => task.acceptanceCriteria),
+    deps: [],
+    scope: components.flatMap((task) => task.scope),
+    integrationCriteria,
+  }] : components;
   // Ungated: no human review inside the run; the held acceptance command is the judge.
   nodes.push({
     id: manifest.integration.id,
@@ -123,7 +132,7 @@ export function taskGraph(name = DEFAULT_FIXTURE) {
     title: manifest.integration.title,
     description: pick(manifest.integration.section),
     acceptanceCriteria: integrationCriteria,
-    deps: manifest.tasks.map((t) => t.id),
+    deps: nodes.map((t) => t.id),
   });
   return { nodes };
 }
@@ -219,7 +228,7 @@ export function applyVariant(name, variant, tree) {
  * so the repository holds no other object. The arm only labels the output: both arms get the same tree and the same
  * requirements; the orchestrated arm also gets the task graph built from verbatim sections of those requirements.
  */
-export function materialize({ name = DEFAULT_FIXTURE, dest, arm }) {
+export function materialize({ name = DEFAULT_FIXTURE, dest, arm, grouped = false }) {
   if (!dest) throw new UsageError('materialize needs --dest <dir>');
   if (!ARMS.includes(arm)) throw new UsageError(`materialize needs --arm ${ARMS.join('|')}`);
   const real = checkDest(dest);
@@ -265,7 +274,7 @@ export function materialize({ name = DEFAULT_FIXTURE, dest, arm }) {
     requirementsPath: manifest.requirements,
     requirementsSha256: sha256(reqs),
     requirements: reqs,
-    ...(arm === 'orchestrated' ? { graph: taskGraph(name), taskCheckCommands: Object.fromEntries(manifest.tasks.map((t) => [t.id, t.checkCommand])) } : {}),
+    ...(arm === 'orchestrated' ? { graph: taskGraph(name, grouped), taskCheckCommands: grouped ? { AB: manifest.tasks.map((t) => t.checkCommand).join(' && ') } : Object.fromEntries(manifest.tasks.map((t) => [t.id, t.checkCommand])) } : {}),
   };
 }
 

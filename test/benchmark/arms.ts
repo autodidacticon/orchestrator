@@ -69,6 +69,8 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
   const child: ChildProcess = spawn('docker', o.container.args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   const acc: Record<string, number> = {};
   let sawUsage = false;
+  let missingUsage = false;
+  let missingCacheCount = false;
   // A turn started and not completed, or a failed turn: its usage is never reported, so the final usage is unknown.
   let openTurn = false;
   let failedTurns = 0;
@@ -90,8 +92,17 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
         openTurn = false;
         failedTurns++;
       }
-      if (e.type === 'turn.completed' && e.usage) {
+      if (e.type === 'turn.completed') {
         openTurn = false;
+        const count = (key: string) => {
+          const value = e.usage?.[key];
+          return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+        };
+        if (!e.usage || !count('input_tokens') || !count('output_tokens')) {
+          missingUsage = true;
+          return;
+        }
+        missingCacheCount ||= !count('cached_input_tokens') || Number(e.usage.cached_input_tokens) > Number(e.usage.input_tokens);
         sawUsage = true;
         for (const [k, v] of Object.entries(e.usage)) if (typeof v === 'number') acc[k] = (acc[k] ?? 0) + v;
         o.onUsage();
@@ -130,10 +141,11 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
   return {
     done,
     usage: (final = false) => {
+      if (final && missingUsage) return { role: o.role, id: o.label, known: false, reason: 'a completed turn lacks valid input or output usage' };
       if (final && openTurn) return { role: o.role, id: o.label, known: false, reason: `codex exec was stopped during a turn, whose usage is never reported (${sawUsage ? 'earlier turns reported some' : 'no turn completed'})` };
       if (final && failedTurns) return { role: o.role, id: o.label, known: false, reason: `${failedTurns} turn(s) failed; codex exec reports no usage for a failed turn` };
       return sawUsage
-        ? { role: o.role, id: o.label, model: o.ctx.model, effort: o.ctx.effort, known: true, tokens: { input: acc['input_tokens'] ?? 0, output: acc['output_tokens'] ?? 0, cachedInput: acc['cached_input_tokens'], reasoningOutput: acc['reasoning_output_tokens'] } }
+        ? { role: o.role, id: o.label, model: o.ctx.model, effort: o.ctx.effort, known: true, tokens: { input: acc['input_tokens'] ?? 0, output: acc['output_tokens'] ?? 0, cachedInput: missingCacheCount ? undefined : acc['cached_input_tokens'], reasoningOutput: acc['reasoning_output_tokens'] } }
         : { role: o.role, id: o.label, known: false, reason: 'codex exec reported no turn.completed usage (stopped before a turn completed, or failed)' };
     },
     async stop() {
