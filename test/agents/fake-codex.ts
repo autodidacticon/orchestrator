@@ -8,7 +8,7 @@
  * fixture named by the task payload's `codexFixture` (default git-events.jsonl).
  * See specs/worker-runners "Codex runner command composition" and "Codex usage parsing".
  */
-import { mkdirSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordAgentFailure } from './agent-failures.js';
@@ -88,17 +88,23 @@ async function main(): Promise<void> {
   for (const l of fixture.slice(0, head)) out(l);
   process.stderr.write('Reading prompt from stdin...\n');
 
-  process.argv = [process.argv[0]!, path.join(here, 'scripted.ts'), briefPath];
-  const { finished } = (await import('./scripted.js')) as { finished: Promise<void> };
-  await finished;
+  // The daemon may remove a verified worktree as soon as the scripted worker submits.
+  const outputFd = p.outFile ? openSync(p.outFile, 'w') : undefined;
+  try {
+    process.argv = [process.argv[0]!, path.join(here, 'scripted.ts'), briefPath];
+    const { finished } = (await import('./scripted.js')) as { finished: Promise<void> };
+    await finished;
 
-  for (const l of fixture.slice(head)) out(l);
-  if (p.outFile) {
-    const last = fixture
-      .map((l) => JSON.parse(l) as { type?: string; item?: { type?: string; text?: string } })
-      .filter((e) => e.type === 'item.completed' && e.item?.type === 'agent_message')
-      .pop();
-    writeFileSync(p.outFile, `${last?.item?.text ?? ''}\n`);
+    for (const l of fixture.slice(head)) out(l);
+    if (outputFd !== undefined) {
+      const last = fixture
+        .map((l) => JSON.parse(l) as { type?: string; item?: { type?: string; text?: string } })
+        .filter((e) => e.type === 'item.completed' && e.item?.type === 'agent_message')
+        .pop();
+      writeFileSync(outputFd, `${last?.item?.text ?? ''}\n`);
+    }
+  } finally {
+    if (outputFd !== undefined) closeSync(outputFd);
   }
 }
 
