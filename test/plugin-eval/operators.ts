@@ -11,7 +11,7 @@
  * Both record each operator call and result in the attempt's trace as they arrive.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -88,18 +88,36 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
       await client.connect(transport);
       const listed = await client.listTools();
       ctx.trace.add('operator', 'tools', { count: listed.tools.length });
+      const fixture = ctx.def.fixtureServer?.(path.join(ctx.scratch, 'state'));
+      const fixtureClient = new Client({ name: 'orchestrator-eval-connector', version: '1' });
+      let fixtureTransport: StdioClientTransport | undefined;
+      const fixtureTools = new Map<string, string>();
+      if (fixture) {
+        fixtureTransport = new StdioClientTransport({ command: fixture.command, args: fixture.args, env: ctx.env as Record<string, string> });
+        try {
+          await fixtureClient.connect(fixtureTransport);
+          for (const tool of (await fixtureClient.listTools()).tools) fixtureTools.set(`mcp__${fixture.name}__${tool.name}`, tool.name);
+          ctx.trace.add('operator', 'tools', { server: fixture.name, tools: [...fixtureTools.keys()] });
+        } catch (err) {
+          await fixtureClient.close();
+          await client.close();
+          throw err;
+        }
+      }
       let closed = false;
       const tree = new Map<number, number>();
       const snapshot = () => {
         const at = Date.now();
-        for (const p of processTree(transport.pid ?? undefined)) if (!tree.has(p)) tree.set(p, at);
+        for (const p of [...processTree(transport.pid ?? undefined), ...processTree(fixtureTransport?.pid ?? undefined)]) if (!tree.has(p)) tree.set(p, at);
         return tree;
       };
       snapshot();
       const call = async (tool: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {
         if (ctx.signal.aborted || closed) throw new Error('operator stopped');
         ctx.trace.add('operator', 'call', { tool, args: clip(args) });
-        const res = (await client.callTool({ name: tool, arguments: args }, undefined, { timeout: 200_000 })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
+        const fixtureTool = fixtureTools.get(tool);
+        const target = fixtureTool ? fixtureClient : client;
+        const res = (await target.callTool({ name: fixtureTool ?? tool, arguments: args }, undefined, { timeout: 200_000 })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
         const text = (res.content ?? []).map((c) => c.text ?? '').join('');
         const json = parseToolText(text);
         const pin = reviewPin(json, args);
@@ -120,6 +138,7 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
           if (closed) return;
           snapshot();
           closed = true;
+          if (fixtureTransport) await fixtureClient.close().catch(() => undefined);
           await client.close().catch(() => undefined);
         },
         usage: () => NO_MODEL,
@@ -165,6 +184,13 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
       return { identity: inst.identity, revision: inst.revision, ...(inst.mismatch ? { mismatch: inst.mismatch } : {}), env: { CODEX_HOME: codexHome } };
     },
     async start(ctx: AttemptContext): Promise<OperatorRun> {
+      const fixture = ctx.def.fixtureServer?.(path.join(ctx.scratch, 'state'));
+      if (fixture) {
+        appendFileSync(path.join(codexHome, 'config.toml'), [
+          '', `[mcp_servers.${JSON.stringify(fixture.name)}]`, `command = ${JSON.stringify(fixture.command)}`,
+          `args = ${JSON.stringify(fixture.args)}`, 'default_tools_approval_mode = "approve"', '',
+        ].join('\n'));
+      }
       const args = ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-C', ctx.repo, '-m', opts.model, '-c', `model_reasoning_effort=${JSON.stringify(opts.effort)}`, '-s', 'read-only', ...(opts.extraArgs ?? []), '-'];
       ctx.trace.add('harness', 'codex.exec', { args: args.filter((a) => a !== ctx.repo) });
       const child: ChildProcess = spawn('codex', args, { cwd: ctx.repo, env: ctx.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });

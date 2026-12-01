@@ -64,6 +64,7 @@ async function main(): Promise<number> {
     const expected: Record<string, { outcome: Outcome; deadlineMs: number }> = {
       'answer-question': { outcome: 'passed', deadlineMs: 120_000 },
       'failing-grader-example': { outcome: 'failed', deadlineMs: 120_000 },
+      'import-owned-blocker': { outcome: 'passed', deadlineMs: 120_000 },
       'review-revision-race': { outcome: 'passed', deadlineMs: 120_000 },
       'resume-tracker-sync': { outcome: 'passed', deadlineMs: 120_000 },
       'resume-tracker-sync-control': { outcome: 'passed', deadlineMs: 120_000 },

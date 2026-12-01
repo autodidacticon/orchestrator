@@ -151,6 +151,8 @@ export interface ObserveContext {
 export interface EvalCase {
   id: string;
   description: string;
+  /** Optional attempt-local MCP connector, exposed to both scripted and installed Codex sessions. */
+  fixtureServer?(stateDir: string): { name: string; command: string; args: string[] };
   setup(ctx: SetupContext): void | Promise<void>;
   /** The short user prompt the evaluated session starts from. */
   prompt(ctx: PromptContext): string;
