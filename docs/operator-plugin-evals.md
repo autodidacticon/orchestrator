@@ -68,6 +68,42 @@ npm test -- test/evaluation/plugin/report/scorecard.test.ts
 
 ## Orchestration value on the ledger task
 
+### Live single-agent, one-worker and two-worker comparison on milestone 25 v1
+
+**Grouping export and import in one worker saved 208,050 tokens (45.8%) and added 10.743 seconds of agent time compared with two parallel workers.** The single agent finished fastest and used the fewest tokens. All three arms passed the full public suite and all 12 hidden checks on their final `main`, with zero questions, retries or human interventions. [Matched records, graphs, launch usage and trace counts](../test/evaluation/plugin/report/evidence/live-m25-v1-triplet.jsonl)
+
+| Arm | Total tokens | Relative to single | Budget used | Agent time | Setup time | Setup + agent time |
+|---|---:|---:|---:|---:|---:|---:|
+| Single Codex agent | 117,257 | 1.00× | 3.91% | 68.050 s | 0.106 s | 68.156 s |
+| Coordinator + one worker owning both files | 245,948 | 2.10× | 8.20% | 79.655 s | 105.711 s | 185.366 s |
+| Coordinator + two workers, one per file | 453,998 | 3.87× | 15.13% | 68.912 s | 98.687 s | 167.599 s |
+
+This was one live repeat on `milestone/GH-M25/v1` (`a5b494ac08725a2b16a9a3f7d565ca4281a6dac6`). All arms used `gpt-6-astra` at low effort, a 3,000,000-token aggregate cap and a 25-minute deadline. Each had its own isolated copy of the M24 starting tree with identical requirements and grader. Both orchestrated arms used the same installed plugin in spawn mode and went through worker submission, verification and publication. The grouped worker ran both component checks. The split workers each ran their own. Agent time includes settlement and excludes grading. This sample establishes the trade-off for this fixture in this run. [Benchmark method and reproduction command](benchmark-compare.md#worker-granularity-comparison)
+
+| Session | Cached input | Other input | Output | Total tokens |
+|---|---:|---:|---:|---:|
+| Single agent | 103,424 | 11,396 | 2,437 | 117,257 |
+| One-worker coordinator | 132,352 | 14,493 | 541 | 147,386 |
+| Grouped export + import worker | 83,968 | 12,391 | 2,203 | 98,562 |
+| Two-worker coordinator | 158,336 | 14,682 | 500 | 173,518 |
+| Export worker | 126,592 | 12,015 | 1,397 | 140,004 |
+| Import worker | 126,976 | 11,872 | 1,628 | 140,476 |
+
+The split workers used **181,918** more tokens together than the grouped worker. Their coordinator used **26,132** more tokens than the one-worker coordinator. The single grouped worker used fewer tokens than the solo agent, but its coordinator brought the arm total to 2.10× solo. All token totals include cached input once.
+
+| Two-worker measurement | M24 v1 | M25 v1 |
+|---|---:|---:|
+| Coordinator tokens | 215,143 | 173,518 |
+| Operator calls / reply characters | 7 / 14,786 | 2 / 760 |
+| Worker tokens, export + import | 282,358 | 280,480 |
+| Worker `npm test` calls, export / import | 1 / 1 | 0 / 0 |
+| Shell reads naming the sibling module, export / import | 1 / 1 | 0 / 0 |
+| Shell + MCP reply characters, export / import | 6,233 / 6,227 | 5,161 / 4,920 |
+
+The two-worker coordinator made one `run` and one `wait` call in 67.911 seconds. The one-worker coordinator made one `run` and two `wait` calls in 78.467 seconds, receiving 838 reply characters. Against M24, two-worker coordinator usage fell **19.3%**. The redundant worker suite runs and sibling reads disappeared, while combined worker usage fell only **0.7%**. Overall two-worker usage fell from 497,501 to 453,998 tokens (8.7%), and the single-agent baseline changed from 112,466 to 117,257. The traces measure calls and characters, with token counts available per session. [M24 accounting](../test/evaluation/plugin/report/evidence/live-m24-v1-pair.jsonl) · [M25 accounting](../test/evaluation/plugin/report/evidence/live-m25-v1-triplet.jsonl)
+
+**Shutdown accounting passed on the ordinary live path.** The daemon recorded one usage event and one ended event for each of the three worker launches. The harness produced a valid comparison without `--keep` or log-based accounting repair. Read-only observers captured worker tool counts separately. Replaying the recorded arm data also validated each orchestrated arm against the single-agent reference.
+
 ### Live matched pair on milestone 24 v1
 
 **Both arms passed the public suite and all 12 hidden checks.** On `milestone/GH-M24/v1` (`f5e2b5882effaff9bbe4ce233f80515f27080e1b`), orchestrated delivery used **4.42×** the single agent’s tokens, down from **7.46×** on milestone 23 v2. Its elapsed time after setup was **8.0 seconds longer** than the single agent’s, compared with **82.4 seconds longer** in the earlier pair. Each revision has one live pair. [Milestone 24 measurements and terminal usage evidence](../test/evaluation/plugin/report/evidence/live-m24-v1-pair.jsonl) · [Milestone 23 measurements](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl)
@@ -202,5 +238,5 @@ Both runs used Codex CLI 0.171.0 and the command above. Two earlier sandbox atte
 |---|---|---|
 | 1 | Control tests exercise opposite review decisions, stale pins, unauthorized tracker edits, early and repeated answers, duplicate posts, missing acknowledgments, deadline and error handling. | [Offline results](../test/evaluation/plugin/report/evidence/offline-controls.txt), [wrong decisions](../test/evaluation/plugin/report/evidence/review-controls.jsonl), [repository checks](../test/evaluation/plugin/report/evidence/checks.txt) |
 | 2 | All seven cases have two slots per arm. Renderer tests exercise dropped, duplicated, timed-out and failed rows plus both review error types. | [Plan](../test/evaluation/plugin/report/evidence/plan.json), [28 measurements](../test/evaluation/plugin/report/evidence/measurements.jsonl), [reconciliation assertions](../test/evaluation/plugin/report/scorecard.test.ts) |
-| 3 | The ledger fixture grades both arms at main with matching hidden checks and accounts for coordinator and worker usage. | [Milestone 24 v1 shutdown audit](../test/evaluation/plugin/report/evidence/live-m24-v1-pair.jsonl), [milestone 23 v2 matched pair](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl), [scripted pair](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl), [earlier live runs](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md) |
+| 3 | The ledger fixture grades each arm at main against the same hidden checks and accounts for coordinator and worker usage. | [Milestone 25 v1 one- and two-worker comparison](../test/evaluation/plugin/report/evidence/live-m25-v1-triplet.jsonl), [milestone 24 v1 shutdown audit](../test/evaluation/plugin/report/evidence/live-m24-v1-pair.jsonl), [milestone 23 v2 matched pair](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl), [scripted pair](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl), [earlier live runs](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md) |
 | 4 | The default runs exercise fixture trackers and scripted operators. Rendering only reads recorded files. The benchmark CLI test asserts live execution requires an opt-in. | [Renderer](../scripts/summarize-operator-evals.mjs), [comparison driver](../test/evaluation/plugin/report/compare.ts), [benchmark tests](../test/benchmark/compare.test.ts) |
