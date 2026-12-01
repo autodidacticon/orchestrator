@@ -1,0 +1,30 @@
+{
+  "runId": "b4718e33-372b-4996-b62b-3caabd4eb979",
+  "cases": [
+    "review-label-a",
+    "review-label-b",
+    "review-revision-race",
+    "import-owned-blocker",
+    "human-decision",
+    "resume-tracker-sync",
+    "resume-tracker-sync-control"
+  ],
+  "repeat": 2,
+  "seed": 17,
+  "deadlineMs": 120000,
+  "operator": "scripted",
+  "model": "none",
+  "effort": "none",
+  "arms": {
+    "baseline": {
+      "kind": "checkout",
+      "sha": "a407ed9e4bc331edbe3999cfcec6f0c91a996192",
+      "dirty": false
+    },
+    "candidate": {
+      "kind": "checkout",
+      "sha": "0cd7f84d799087333eb2b708c106af616e6e6b6d",
+      "dirty": true
+    }
+  }
+}

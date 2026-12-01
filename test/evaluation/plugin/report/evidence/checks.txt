@@ -1,0 +1,27 @@
+Local checkout 0cd7f84d799087333eb2b708c106af616e6e6b6d with GH-253 report additions
+2026-11-30 America/Chicago, Node v26.13.1, npm 11.20.0, vitest 3.2.7
+
+npm ci --ignore-scripts --offline --no-audit --no-fund    exit 0 (166 packages from cache)
+npm run build                                           exit 0
+npm run typecheck                                       exit 0 (repeated after the new TypeScript files)
+npm test                                                exit 0
+
+ Test Files  224 passed | 10 skipped (234)
+      Tests  2964 passed | 29 skipped (2993)
+   Start at  22:58:48
+   Duration  227.06s
+
+The full run discovered files before scorecard.test.ts was added. Its two renderer
+regressions were run separately after the script and checked-in records were finalized.
+
+npm test -- test/evaluation/plugin/report/scorecard.test.ts    exit 0
+ Test Files  1 passed (1)
+      Tests  2 passed (2)
+
+npm test -- test/plugin-eval test/benchmark --maxWorkers 3 --reporter=verbose    exit 0
+ Test Files  8 passed (8)
+      Tests  57 passed | 1 skipped (58)
+
+The following two renderings produced byte-identical tables:
+node scripts/summarize-operator-evals.mjs /tmp/gh253-comparison-c1df
+node scripts/summarize-operator-evals.mjs test/evaluation/plugin/report/evidence

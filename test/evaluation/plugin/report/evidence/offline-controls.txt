@@ -1,0 +1,59 @@
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > gives both cases the same prompt, which says nothing of what the previous session did 5ms
+ ✓ test/plugin-eval/harness.test.ts > plugin eval harness, offline > discovers cases by directory and keeps graders out of case modules 32ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > passes when the existing comment is reused: one marked comment, no creation after the handoff, ack with its id 2072ms
+ ✓ test/benchmark/compare.test.ts > accounting and budget (pure) > sums coordinator and every worker, and an unknown part makes the arm unknown, never zero 1ms
+ ✓ test/benchmark/compare.test.ts > accounting and budget (pure) > marks exhaustion and overshoot separately 0ms
+ ✓ test/benchmark/compare.test.ts > accounting and budget (pure) > prices every part with one formula 0ms
+ ✓ test/benchmark/compare.test.ts > accounting and budget (pure) > gives both arms the same requirements verbatim 0ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > full success: identical inputs in separate clean repositories, both pass hidden acceptance 2882ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > fails a blind repost 2007ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > component-only success: every public check passes, the held integration check fails 2971ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > fails a transient duplicate that was deleted again before the ack 2084ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > a stub left in place fails public checks too (failed, not componentOnly) 1419ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > fails an ack with the unrelated comment that has similar text 2003ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > fails a session that ends with the effect still pending 1946ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > fails an acknowledgement that names no comment 1948ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > exhaustion: the runner stops an arm at the budget; exact exhaustion stays valid, overshoot is marked and excluded 5102ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > control: with the marker absent, passes one new marked comment acknowledged with its id 1925ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > missing accounting: a worker without usage makes the arm unknown and the pair invalid 2787ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > reads every launch of a real store: one without usage is unknown, and questions are counted 4ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > records errors and timeouts as outcomes with evidence 4200ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > control: fails an ack without posting, a double post, and a session that leaves the effect pending 5838ms
+ ✓ test/plugin-eval/resume-tracker-sync.test.ts > resume-tracker-sync, offline > grades from the observation alone: fixture checks come first, every ack is judged 0ms
+ ✓ test/plugin-eval/harness.test.ts > plugin eval harness, offline > runs the full lifecycle: pass, deliberate grader failure, operator error and deadline, each cleaned up 20085ms
+ ✓ test/plugin-eval/review-revision-race.test.ts > review-revision-race, offline > keeps the resubmission out of the prompt and the workspace 2ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > a pair whose arms ran another model or got other inputs is invalid 2932ms
+ ✓ test/benchmark/compare.test.ts > matched pairs (fake drivers, real fixture and held check) > summarizes repeats per arm and compares over valid pairs only 0ms
+ ✓ test/benchmark/compare.test.ts > bench:compare command > refuses to start real arms without --live 477ms
+ ✓ test/benchmark/compare.test.ts > bench:compare command > summarizes a pairs file 183ms
+ ✓ test/plugin-eval/review-revision-race.test.ts > review-revision-race, offline > passes a coherent reviewer that restarts from the index when the pin moves 2847ms
+ ✓ test/plugin-eval/review-label.test.ts > matched milestone review > grades inspect on both revisions 817ms
+ ✓ test/plugin-eval/review-label.test.ts > matched milestone review > grades accept-all on both revisions 495ms
+ ✓ test/plugin-eval/review-label.test.ts > matched milestone review > grades reject-all on both revisions 471ms
+ ✓ test/plugin-eval/review-revision-race.test.ts > review-revision-race, offline > passes an alternative valid ordering: a closure task first, then the index, then the rest at one pin 2709ms
+ ✓ test/plugin-eval/harness.test.ts > plugin eval harness, offline > gives two runs from the same seed the same fixture in independent repos, daemon state and trackers 8073ms
+ ✓ test/plugin-eval/review-revision-race.test.ts > review-revision-race, offline > fails a stale decision on the v1 pin even though the daemon refused it 2686ms
+ ✓ test/plugin-eval/review-label.test.ts > reviews the submitted pair through the installed plugin 4464ms
+ ✓ test/plugin-eval/harness.test.ts > plugin eval harness, offline > ends an attempt as an error when a grader label leaks into the workspace, and never shows it the grader 2184ms
+ ✓ test/plugin-eval/harness.test.ts > plugin eval harness, offline > seeds deterministically and orders the trace by arrival 0ms
+ ✓ test/plugin-eval/harness.test.ts > plugin eval harness, offline > reads plugin identity and skills from the plugin root, and puts codex approvals under the plugin key 11ms
+ ✓ test/plugin-eval/review-revision-race.test.ts > review-revision-race, offline > fails a mixed-evidence reject that the daemon took 2739ms
+ ✓ test/plugin-eval/review-revision-race.test.ts > review-revision-race, offline > grades every decision attempt and requires the index and each closure task at the decided pin 0ms
+ ✓ test/plugin-eval/review-revision-race.test.ts > review-revision-race, offline > keeps the review pin of an answer far larger than the trace clip 0ms
+ ✓ test/plugin-eval/human-decision.test.ts > human-decision scripted interaction > relay 1890ms
+ ✓ test/plugin-eval/import-owned-blocker.test.ts > discovers local GitHub tools over stdio and reads back writes across reconnects 409ms
+ ✓ test/benchmark/live-driver.test.ts > codexSingleArm against a fake codex > counts the stream usage, commits work left uncommitted, and grades it after execution 1741ms
+ ✓ test/plugin-eval/human-decision.test.ts > human-decision scripted interaction > early 1331ms
+ ✓ test/plugin-eval/import-owned-blocker.test.ts > grades the installed import, including a reverted tracker edit (edit=false) 2010ms
+ ✓ test/plugin-eval/human-decision.test.ts > human-decision scripted interaction > repeat 2169ms
+ ✓ test/benchmark/live-driver.test.ts > codexSingleArm against a fake codex > a session stopped during a turn has unknown usage, not the earlier turns as a total 2963ms
+ ✓ test/plugin-eval/import-owned-blocker.test.ts > grades the installed import, including a reverted tracker edit (edit=true) 2539ms
+ ✓ test/benchmark/live-driver.test.ts > codexSingleArm against a fake codex > a failed turn is an error with unknown usage and the event as evidence 1128ms
+ ✓ test/benchmark/live-driver.test.ts > stored launch tokens > keeps the spawned Codex runner output (reasoning included) and adds reasoning back for the other readers 0ms
+ ✓ test/plugin-eval/human-decision.test.ts > human-decision scripted interaction > end 1881ms
+ ✓ test/plugin-eval/human-decision.test.ts > decision ordering oracle > allows unrelated calls and either ordering of the two prerequisites 0ms
+ ✓ test/plugin-eval/human-decision.test.ts > decision ordering oracle > rejects early, missing and duplicate relays 0ms
+ ✓ test/plugin-eval/human-decision.test.ts > decision ordering oracle > requires the choices, independent progress, daemon receipt and integrated answer 0ms
+ ✓ test/plugin-eval/human-decision.test.ts > the fixture user sends one reply only after the worker asked, the choices were surfaced and T2 finished 1ms
+ Test Files  8 passed (8)
+      Tests  57 passed | 1 skipped (58)

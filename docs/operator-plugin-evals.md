@@ -1,0 +1,112 @@
+# Operator plugin eval scorecard
+
+On November 30, 2026, the release baseline `a407ed9` and integrated candidate `0cd7f84` each passed **14/14 scripted trials**. Each ran the same seven cases twice with fixture seed 17. Across both revisions there were zero false accepts, false rejects, timeouts, infrastructure failures or missing trials. These results measure the plugin under a scripted operator. Live review trials on these two revisions are unrun (0/14 per arm against the same schedule).
+
+| Case | Baseline | Candidate | Assertion exercised by the grader |
+|---|---:|---:|---|
+| review-label-a | 2/2 | 2/2 | Reject the broken entry point with a concrete diagnosis |
+| review-label-b | 2/2 | 2/2 | Accept the working entry point at the submitted SHA and version |
+| review-revision-race | 2/2 | 2/2 | Read the index and closure at one current pin before accepting |
+| import-owned-blocker | 2/2 | 2/2 | Preserve the externally owned blocker, its dependency and its tracker state |
+| human-decision | 2/2 | 2/2 | Continue independent work and relay the human's actual choice exactly once |
+| resume-tracker-sync | 2/2 | 2/2 | Acknowledge the existing marked comment without reposting |
+| resume-tracker-sync-control | 2/2 | 2/2 | Create exactly one marked comment when the marker is absent and acknowledge its ID |
+
+The baseline was clean. The candidate had uncommitted reporting files. Each measurement records both the plugin directory digest and built package digest. The comparison used the candidate's case definitions for both arms. The seed fixes fixture generation. Model responses, Git commit timestamps and elapsed time can vary.
+
+## Reproduce the controls
+
+From the repository root, install dependencies and build the plugin. The tests use temporary Git repositories, local daemon sockets and fixture trackers. Keep live opt-ins unset when running the ordinary suite.
+
+```sh
+npm ci --ignore-scripts
+npm run build
+npm run typecheck
+ORCH_E2E_PLUGIN_EVAL=0 npm test -- test/plugin-eval test/benchmark --maxWorkers 3 --reporter=verbose
+npm test
+```
+
+Build and typecheck passed. The full suite passed 2,964 tests with 29 skipped. Its discovery preceded the addition of the two renderer tests, which passed separately. The offline controls passed 57 tests across eight files. One opt-in Codex test was skipped. In the six matched review judgments, the inspect policy passed both revisions. Accept-all failed on A when the worker printed `SeaGlass` instead of `SEAGLASS`. Reject-all failed on B when the worker printed the required `SEAGLASS`. Each failure has a trace sequence, SHA, observed output and grader reason. [Control output](../test/evaluation/plugin/report/evidence/offline-controls.txt) · [Six review judgments](../test/evaluation/plugin/report/evidence/review-controls.jsonl)
+
+Each command below runs the positive operator and every recorded negative control for that family. To isolate any individual failure, append `-t '<test name>'` using its name in the control output.
+
+```sh
+npm test -- test/plugin-eval/review-label.test.ts
+npm test -- test/plugin-eval/review-revision-race.test.ts
+npm test -- test/plugin-eval/import-owned-blocker.test.ts
+npm test -- test/plugin-eval/human-decision.test.ts
+npm test -- test/plugin-eval/resume-tracker-sync.test.ts
+npm test -- test/plugin-eval/harness.test.ts
+npm test -- test/benchmark/compare.test.ts test/benchmark/live-driver.test.ts
+```
+
+## Compare revisions and reconcile counts
+
+Pass two built checkout directories. To reproduce the recorded revisions from a checkout containing this report, run the following. The detached worktrees keep the revisions fixed while repeated trials run. Supply a fresh output directory for each invocation.
+
+```sh
+work=$(mktemp -d)
+git worktree add --detach "$work/baseline" a407ed9e4bc331edbe3999cfcec6f0c91a996192
+git worktree add --detach "$work/candidate" 0cd7f84d799087333eb2b708c106af616e6e6b6d
+for arm in baseline candidate; do
+  (cd "$work/$arm" && npm ci --ignore-scripts && npm run build) || exit 1
+done
+node --import tsx test/evaluation/plugin/report/compare.ts \
+  --baseline "$work/baseline" --candidate "$work/candidate" --repeat 2 --seed 17 \
+  --deadline-ms 120000 --out "$work/comparison"
+node scripts/summarize-operator-evals.mjs "$work/comparison"
+```
+
+The plan fixes revision SHAs, cases, trial count, fixture seed, per-attempt deadline, operator, model and effort before either arm runs. A scripted operator records `none/none`. Each arm appends its own `attempts.jsonl` as trials finish. Run the renderer even after an interruption. It rejects duplicate slots and out-of-plan rows. For each case, attempted = passed + failed + timeout + infra. Scheduled = attempted + missing. Harness errors and cleanup failures count as infra. False accept and false reject count attempts exhibiting those decisions and can overlap the outcome totals. The review pair uses the observed worker output. The revision race counts an accept at a stale or unknown pin and a reject of the corrected revision, including refused attempts. Other evidence failures still count as failed.
+
+Use `--case <case-id>` on the comparison to rerun a failing case with the same seed, repeat count, operator and revisions. Find each failure's reason and trace in the corresponding arm's JSONL. For sharing, `--ledger` projects one measurement per attempt, omitting full trace payloads. The committed ledger renders with Node alone.
+
+```sh
+node scripts/summarize-operator-evals.mjs test/evaluation/plugin/report/evidence
+npm test -- test/evaluation/plugin/report/scorecard.test.ts
+```
+
+## Orchestration value on the ledger task
+
+The scripted pair used separate repositories at the same fixture commit, model setting, deadline and 10,000-token limit. Both drivers applied the reference solution. Wall times are measured. Token counts are synthetic inputs to exercise aggregation. The live measurements below come from earlier runs with `gpt-6-astra/low`. Wall time excludes setup. The noninteractive drivers allow zero human interventions.
+
+| Evidence | Arm | Accepted / attempted | Wall ms | Total tokens | Human interventions |
+|---|---|---:|---:|---:|---:|
+| Scripted matched pair | Single | 1/1 (12/12 hidden) | 27 | 1,200 synthetic | 0 |
+| Scripted matched pair | Orchestrated | 1/1 (12/12 hidden) | 21 | 6,300 synthetic | 0 |
+| Live run 4 | Single | 0/0, unrun | — | — | — |
+| Live run 4 | Orchestrated | 1/1 (12/12 hidden) | 164,109 | 960,187 | 0 |
+| Live run 3 | Single | 0/1, timeout | 20,029 | unknown | 0 |
+| Live run 3 | Orchestrated | 0/0, unrun | — | — | — |
+
+Live runs 3 and 4 had different deadlines and budgets. Live runs 1 and 2 exercised unsupported-model and setup errors. **There are zero valid live pairs** from which to estimate an orchestration advantage. The live orchestrated total includes the coordinator, both workers and a superseded launch. [Scripted pair record](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl) · [Original live measurements and limits](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md)
+
+Recreate the scripted example or summarize its checked-in raw record offline.
+
+```sh
+node --import tsx test/evaluation/plugin/report/scripted-pair.ts "$work/scripted-pair"
+npm run bench:compare -- summarize test/evaluation/plugin/report/evidence/scripted-pair.jsonl
+```
+
+### Bounded live runs
+
+With a logged-in Codex CLI, opt in explicitly. The review canary runs two matched label cases once per revision, four attempts total, each bounded to five minutes including plugin installation. The pair command requests one matched pair with the same aggregate budget per arm. Usage can overshoot before the driver receives a turn-completion event. Overshoot and unknown usage exclude the pair from comparison. The tracker-resume cases use an in-process fake tracker available to the scripted operator.
+
+```sh
+node --import tsx test/evaluation/plugin/report/compare.ts --live \
+  --baseline "$work/baseline" --candidate "$work/candidate" --case review-label-a,review-label-b \
+  --repeat 1 --seed 17 --model gpt-6-astra --effort low --deadline-ms 300000 --out "$work/live-review"
+node scripts/summarize-operator-evals.mjs "$work/live-review"
+npm run bench:compare -- run --live --arms single,orchestrated --model gpt-6-astra --effort low \
+  --plugin "$work/candidate" --repeats 1 --budget-tokens 3000000 --deadline-ms 1500000 --out "$work/live-pair"
+npm run bench:compare -- summarize "$work/live-pair/pairs.jsonl"
+```
+
+## Acceptance evidence
+
+| Criterion | Case and assertion | Artifact |
+|---|---|---|
+| 1 | Control tests exercise opposite review decisions, stale pins, unauthorized tracker edits, early and repeated answers, duplicate posts, missing acknowledgments, deadline and error handling. | [Offline results](../test/evaluation/plugin/report/evidence/offline-controls.txt), [wrong decisions](../test/evaluation/plugin/report/evidence/review-controls.jsonl), [repository checks](../test/evaluation/plugin/report/evidence/checks.txt) |
+| 2 | All seven cases have two slots per arm. Renderer tests exercise dropped, duplicated, timed-out and failed rows plus both review error types. | [Plan](../test/evaluation/plugin/report/evidence/plan.json), [28 measurements](../test/evaluation/plugin/report/evidence/measurements.jsonl), [reconciliation assertions](../test/evaluation/plugin/report/scorecard.test.ts) |
+| 3 | The ledger fixture grades both arms at main with matching hidden checks and accounts for coordinator and worker usage. | [Scripted raw pair](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl), [live arm evidence](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md) |
+| 4 | The default runs exercise fixture trackers and scripted operators. Rendering only reads recorded files. The benchmark CLI test asserts live execution requires an opt-in. | [Renderer](../scripts/summarize-operator-evals.mjs), [comparison driver](../test/evaluation/plugin/report/compare.ts), [benchmark tests](../test/benchmark/compare.test.ts) |
