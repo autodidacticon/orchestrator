@@ -320,6 +320,13 @@ workspace permission control). Each child tests a disposable file there before e
 denial releases with keep and names the exact path. Use daemon commits for protected Git
 metadata. The workflow never enables full access to work around a denial.
 
+Under pull-mode provider equivalence the coordinator can preview with its authorized Codex
+execution profile and make a negotiated native claim. It waits for the binding, reports
+the translation warning and spawns the visible child at the effective model and effort.
+For a restricted chat, the daemon can allocate new local worktrees in a private absolute
+directory under a writable root. Set `ORCH_WORKTREES_DIR` for the daemon process before
+starting it and use a separate directory per run. Existing launches retain their recorded paths.
+
 The coordinator's MCP server renews native leases during long commands and human waits;
 renewal does not count as progress and does not defeat silence/time limits. Closing that
 server or ending its identified chat releases its claims with keep. A child's end cannot

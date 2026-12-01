@@ -99,6 +99,7 @@ legacy exact worker.
 | Worker | Where the profile goes |
 | --- | --- |
 | Codex/OpenCode work loop | `orchestrator-work --runner <kind> --execution-profile FILE` or `ORCH_EXECUTION_PROFILE=FILE` |
+| Native Codex subagents | Pass the authorized Codex execution profile to `claims_preview` and `claim`, with `native: true` on the claim. Spawn and bind a visible child using the effective profile. |
 | Claude Code workflow | `args.executionProfile`, with `args.claimKey` (16 to 240 characters, one per workflow run) |
 | Remote worker loop | `ORCH_WORKER_EXECUTION_PROFILE` (JSON) or `ORCH_WORKER_EXECUTION_PROFILE_FILE` |
 

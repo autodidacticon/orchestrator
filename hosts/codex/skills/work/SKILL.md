@@ -52,7 +52,7 @@ while its previous launch is active.
 
 For each free slot:
 
-1. Call `claim { workerId, runner: "codex", access: "local", native: true, brief: false }`.
+1. For an exact claim, call `claim { workerId, runner: "codex", access: "local", native: true, brief: false }`.
    The coordinator owns the claim; the child must never call `claim` or change runner mode.
    A 404 means consult `workByKind.codex.verdict`, not that the whole run is finished.
 2. Validate the returned runner, worktree, briefPath, model, effort and lease. If the host
@@ -76,14 +76,25 @@ For each free slot:
    it stops, then release with `keep: true`. Keep a pending cleanup entry if interruption
    fails and do not launch replacement work into that worktree.
 
-Native claims carry no execution profile, so they stay exact even when the run's
-`runner.profileEquivalence.mode` is `pull-equivalent`: the coordinator takes only `codex`
-launches as prepared and never a translated one. Tasks that ask for another runner are left to
-their own workers. When the user wants this machine's Codex to take them too, offer the shell
-work loop with `--execution-profile FILE` (Codex README, "Provider profile equivalence"); its
-profile is operator configuration listing the models this Codex install runs, never this chat's
-model. Spawn and mixed runs never translate, and a `profile-policy:exact` task is never
-translated in any mode.
+### Negotiated native claims
+
+When the user requests provider equivalence, use the run skill's policy setup before admission.
+Use the authorized Codex execution profile, never this chat's model. Confirm the native spawn tool
+supports the inventory's models and efforts. A native claim without a profile stays exact.
+Spawn and mixed runs never translate, and `profile-policy:exact` preserves the issue's request.
+
+1. After `attach_session`, call `claims_preview` with workerId, local access, runner codex and
+   the executionProfile. Use this worker's verdict and eligible tasks, including tasks whose
+   requested runner is Claude Code. Follow its recovery record first when a reply was lost.
+2. For `claimWith: negotiated` or a pending/held negotiated binding, use one private random
+   claimKey per worker (16–240 characters). Retain it for retries. Call `claim` with
+   `native: true`, the same executionProfile, workerId, access and runner, and the claimKey,
+   graphRev and policyDigest. Keep the key in the coordinator. On 202, wait retryAfterMs and
+   repeat the identical claim on the same attachment. On stale revisions preview again. For an
+   exact candidate use the exact native claim. A refusal or pending receipt cannot start a child.
+3. On 200 verify the native coordinator, effective runner, model and effort. Surface the binding's
+   translation warning once before spawning. Use the effective model and effort in the fresh
+   visible child, then bind, renew, submit and collect usage as above.
 
 ### Child prompt
 
@@ -162,7 +173,8 @@ before deciding whether to interrupt/release.
   the reason; `idle` means no current Codex work (other kinds may still progress); `stalled`
   reports the roots; `finished` settles remaining children/usage then reports completion.
   A missing verdict means incompatible daemon: stop claiming and explain the upgrade.
-  Never claim Claude Code or OpenCode launches; mixed mode may spawn those independently.
+  With an execution profile, use this worker's preview verdict for the next claim. A translated
+  launch must bind to Codex before you spawn its child.
 
 Stay with the interactive run until it finishes or needs the user's decision. Do not
 promise unattended operation after the chat or app closes. Ending this coordinator's

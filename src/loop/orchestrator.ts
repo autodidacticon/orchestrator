@@ -2412,7 +2412,10 @@ export class Orchestrator implements OrchestratorCore {
     if (opts.negotiation) {
       const parsed = parseNegotiation(opts.negotiation);
       if (!parsed.ok) return parsed.refusal;
-      if (parsed.value) return this.negotiatedClaim({ ...opts, workerId }, parsed.value, kinds as RunnerKind[] | undefined, access as 'local' | 'remote', credentialHashOf(opts.credential));
+      if (parsed.value) {
+        const nativeCoordinator = opts.native ? attachment!.session!.id : undefined;
+        return this.negotiatedClaim({ ...opts, workerId, nativeCoordinator }, parsed.value, kinds as RunnerKind[] | undefined, access as 'local' | 'remote', credentialHashOf(opts.credential));
+      }
     }
     const runs =(l: Launch) => kinds === undefined || kinds.includes(runnerOf(l));
     // A worker holds a launch only while its task still runs or waits on it; a submitted launch stays live until reconcile ends it.
@@ -2515,13 +2518,12 @@ export class Orchestrator implements OrchestratorCore {
    * brief for its answer, and it writes nothing.
    */
   private async negotiatedClaim(
-    opts: { workerId: string; taskId?: Id; attachment?: string; native?: boolean },
+    opts: { workerId: string; taskId?: Id; attachment?: string; nativeCoordinator?: string },
     req: NegotiationRequest,
     kinds: RunnerKind[] | undefined,
     access: 'local' | 'remote',
     credentialHash: string | undefined,
   ): Promise<ApiResponse> {
-    if (opts.native) return refusal(400, 'invalidNegotiation', 'a native Codex claim cannot negotiate an execution profile', { field: 'native' });
     const filter = checkRunnerFilter(req, kinds);
     if (filter) return filter;
     const workerId = opts.workerId;
@@ -2530,7 +2532,7 @@ export class Orchestrator implements OrchestratorCore {
     const held = this.heldBy(workerId);
     const heldRecord = held ? negotiatedRecord(held) : undefined;
     if (held && heldRecord) {
-      const notOwned = ownershipRefusal(heldRecord, req, credentialHash, held);
+      const notOwned = ownershipRefusal(heldRecord, req, credentialHash, held, opts);
       if (notOwned) return notOwned;
       if (opts.taskId && opts.taskId !== held.taskId) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
       const resolution = launchProfileResolution(held);
@@ -2550,7 +2552,7 @@ export class Orchestrator implements OrchestratorCore {
     const mine = held ? undefined : this.reservedBy(workerId, now);
     if (mine) {
       const b = activeBinding(mine, now)!;
-      const notOwned = ownershipRefusal(b, req, credentialHash, mine);
+      const notOwned = ownershipRefusal(b, req, credentialHash, mine, opts);
       if (notOwned) return notOwned;
       if (opts.taskId && opts.taskId !== mine.taskId) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} has a pending binding for ${mine.taskId}`, { launchId: mine.launchId, taskId: mine.taskId });
       return { status: 202, body: this.pendingClaimResponse(mine, b, true) };
@@ -2575,6 +2577,7 @@ export class Orchestrator implements OrchestratorCore {
         bindingId: `pb-${randomUUID()}`,
         workerId,
         ...(opts.attachment ? { attachment: opts.attachment } : {}),
+        nativeCoordinator: opts.nativeCoordinator,
         access,
         request: req,
         ...(credentialHash ? { credentialHash } : {}),
@@ -3233,7 +3236,11 @@ export class Orchestrator implements OrchestratorCore {
         binding: bound,
         profileResolution,
         ...(local ? {} : { briefJson, briefMarkdown }),
-        worker: { id: b.workerId, claimedAt: now, ...(b.attachment ? { attachment: b.attachment } : {}) },
+        worker: {
+          id: b.workerId, claimedAt: now,
+          ...(b.attachment ? { attachment: b.attachment } : {}),
+          ...(b.nativeCoordinator ? { native: { coordinator: b.nativeCoordinator } } : {}),
+        },
         progressAt: now,
         lastSignal: 'claimed',
       });
@@ -3431,6 +3438,9 @@ export class Orchestrator implements OrchestratorCore {
    * authorized for now against the recorded one, and a remote launch's push/seal contract. Undefined when it does.
    */
   private constraintProblem(launch: Launch, b: PendingBinding): ReturnType<typeof executionConstraintRefusal> {
+    if (b.nativeCoordinator && !this.store.listAttachments().some(a => a.id === b.attachment && !a.ended && a.session?.id === b.nativeCoordinator)) {
+      return { reason: 'coordinatorEnded', detail: 'the native coordinator attachment ended before handover' };
+    }
     return executionConstraintRefusal({ launchAccess: accessOf(launch), workerAccess: b.access, target: b.target, authorizedCommitPolicy: this.commitPolicyFor(b.target.runner), ...this.opencodeCommandFact() });
   }
 

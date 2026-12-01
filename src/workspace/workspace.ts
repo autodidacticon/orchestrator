@@ -89,6 +89,8 @@ export interface BriefRunner {
 export type TagPushResult = { pushed: true } | { pushed: false; error: string; conflict?: { remoteSha: string; where?: 'clone' | 'origin' } };
 
 export interface Workspace {
+  /** Root used to allocate and discover local launch worktrees. */
+  readonly worktreesRoot?: string;
   /** With `awaitFetch` (startup recovery), a fetch it starts is awaited in full, bounded only by git.remoteTimeoutMs; the tick waits at most a short bound. */
   integrationHead(opts?: { awaitFetch?: boolean }): Promise<string>;
   /** Create the worktree for a launch at baseSha and write the brief. */

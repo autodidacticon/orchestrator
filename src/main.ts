@@ -347,7 +347,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       retryWindowMs: config.retryWindowMs,
     }),
   });
-  const workspace = new GitWorkspace(config.repoPath, config.integrationBranch, path.join(config.dataDir, 'worktrees'));
+  const worktreesRoot = process.env['ORCH_WORKTREES_DIR'];
+  if (worktreesRoot !== undefined && !path.isAbsolute(worktreesRoot)) throw new Error('ORCH_WORKTREES_DIR must be an absolute directory for this run');
+  const workspace = new GitWorkspace(config.repoPath, config.integrationBranch, worktreesRoot ?? path.join(config.dataDir, 'worktrees'));
   const verifierOptions = {
     repo: config.repoPath,
     integrationBranch: config.integrationBranch,

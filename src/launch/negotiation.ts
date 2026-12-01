@@ -217,6 +217,8 @@ export interface PendingBinding {
   bindingId: string;
   workerId: string;
   attachment?: string;
+  /** Session identity pinned to a native Codex reservation. */
+  nativeCoordinator?: string;
   access: 'local' | 'remote';
   keyHash: string;
   /**
@@ -369,7 +371,7 @@ export function retargetRefusal(launch: {
  *   must commit its own work. A target whose runner commits as the daemon cannot satisfy that push/seal contract (the
  *   same rule admission applies with the same reason), and is never turned into a local daemon commit.
  */
-export type ConstraintReason = 'accessMismatch' | 'commitPolicyChanged' | 'remoteNeedsAgentCommit' | 'effortReintroduced';
+export type ConstraintReason = 'accessMismatch' | 'commitPolicyChanged' | 'remoteNeedsAgentCommit' | 'effortReintroduced' | 'coordinatorEnded';
 
 export const commitKeyOf = (kind: RunnerKind): string => `runner.${kind === 'claude-code' ? 'claude' : kind}.commit`;
 
@@ -458,6 +460,8 @@ export interface BindingFacts {
   bindingId: string;
   workerId: string;
   attachment?: string;
+  /** Session identity pinned to a native Codex reservation. */
+  nativeCoordinator?: string;
   access: 'local' | 'remote';
   request: NegotiationRequest;
   /** The hash of the presented bearer credential (`credentialHashOf`), when one was presented. */
@@ -526,6 +530,7 @@ export function pendingBindingFor(r: ResolutionResult, f: BindingFacts): Pending
     bindingId: f.bindingId,
     workerId: f.workerId,
     ...(f.attachment ? { attachment: f.attachment } : {}),
+    ...(f.nativeCoordinator ? { nativeCoordinator: f.nativeCoordinator } : {}),
     access: f.access,
     keyHash: f.request.keyHash,
     ...(f.credentialHash ? { credentialHash: f.credentialHash } : {}),
@@ -637,10 +642,13 @@ export function ownershipRefusal(
   req: NegotiationRequest,
   credentialHash: string | undefined,
   launch: { launchId: string; taskId: string },
+  caller?: { attachment?: string; nativeCoordinator?: string },
 ): NegotiationRefusal | undefined {
   const credentialOk = sameCredential(b, credentialHash);
   const keyOk = sameKey(b, req);
-  if (!credentialOk || !keyOk) {
+  const sameCoordinator = b.nativeCoordinator === caller?.nativeCoordinator
+    && (!b.nativeCoordinator || b.attachment === caller?.attachment);
+  if (!credentialOk || !keyOk || !sameCoordinator) {
     return refusal(409, 'claimNotOwned', `worker ${b.workerId} has a negotiated binding for ${launch.taskId}; a repeated claim must present the credential and claimKey of the first`, {
       launchId: launch.launchId,
     });

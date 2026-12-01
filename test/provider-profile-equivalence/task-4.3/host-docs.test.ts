@@ -96,9 +96,9 @@ describe('host READMEs cover provider equivalence', () => {
 });
 
 describe('work and review skills', () => {
-  it('the Codex native work skill says native claims stay exact and points to the profiled shell loop', () => {
+  it('the Codex native work skill describes negotiated and exact claims', () => {
     const t = flat('hosts/codex/skills/work/SKILL.md');
-    for (const p of ['native claims carry no execution profile, so they stay exact', '--execution-profile file', 'never this chat\'s model', 'spawn and mixed runs never translate', 'profile-policy:exact']) expect(t, p).toContain(p);
+    for (const p of ['claims_preview', 'claimkey', 'native: true', 'retryafterms', 'translation warning', 'never this chat\'s model', 'spawn and mixed runs never translate', 'profile-policy:exact']) expect(t, p).toContain(p);
   });
 
   it('the Claude Code work skill documents executionProfile and claimKey in the workflow args', () => {

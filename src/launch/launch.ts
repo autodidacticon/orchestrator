@@ -18,8 +18,8 @@ export function branchName(taskId: Id, launchNo: number): string {
   return `task/${taskId}/l${launchNo}`;
 }
 
-export function worktreePath(dataDir: string, launchId: string): string {
-  return path.join(dataDir, 'worktrees', launchId);
+export function worktreePath(dataDir: string, launchId: string, root = path.join(dataDir, 'worktrees')): string {
+  return path.join(root, launchId);
 }
 
 export interface StartLaunchOptions {
@@ -65,7 +65,7 @@ export async function prepareLaunch(core: OrchestratorCore, taskId: Id, opts: St
       status: 'preparing',
       token,
       branch: branchName(taskId, launchNo),
-      worktree: access === 'remote' ? '' : worktreePath(config.dataDir, launchId),
+      worktree: access === 'remote' ? '' : worktreePath(config.dataDir, launchId, workspace.worktreesRoot),
       baseSha,
       graphRev: lease.graphRev,
       createdAt: now,

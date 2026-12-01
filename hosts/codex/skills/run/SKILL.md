@@ -48,8 +48,9 @@ no layer supplied), and `modeNote`. It is safe to repeat.
 
 When the mode in force is `pull` (or `mixed`), launches are parked until claimed or the
 mixed claim window ends. Use the `orchestrator-work` skill in this chat when native tools,
-thread-scoped attachment support and worktree permissions are available. It claims only
-Codex launches, names visible children and keeps one fresh child per launch. Honor another
+thread-scoped attachment support and worktree permissions are available. Its exact path claims
+Codex launches; under pull equivalence the work skill can also negotiate launches for Codex.
+It keeps one fresh visible child per launch. Honor another
 session's held claims; add workers only within the requested count and available capacity.
 Show `modeNote` if present. If native prerequisites are missing, explain which one failed
 and offer `start` with `mode: "spawn"` or the existing shell worker:
@@ -62,7 +63,7 @@ a spawned launch gets, then posts the usage. It stops when the run is finished o
 when nothing is claimable and nothing is being prepared for codex
 (`status.preparingByKind.codex` is 0) while a question or review waits. Do not start it from
 this session as a background command: nobody has verified that such a process outlives the
-turn. `claude-code` launches still need `spawn` or a Claude Code session. While the loop
+turn. A Claude Code launch that requires an exact match needs a Claude Code worker. While the loop
 runs, monitor as usual; its workers show in `status.workers` as `<tag>-<n>`. After you answer
 a question, the user restarts the loop if it stopped.
 
@@ -186,7 +187,7 @@ nothing.
   `status.substitutionWarnings` (task, requested and effective profile): a translation is the
   policy working, not a failure.
 - **Execution profiles and model inventory.** Only a worker given an execution profile
-  negotiates: the work loop with `--execution-profile FILE` (or `ORCH_EXECUTION_PROFILE`), for
+  negotiates: a native Codex coordinator using the negotiated procedure in the work skill, the work loop with `--execution-profile FILE` (or `ORCH_EXECUTION_PROFILE`), for
   example `orchestrator-work --runner <kind> --execution-profile <file>`. Its inventory lists
   the models and effort levels that worker is configured and authorized to run; OpenCode
   entries also name the serving route and its endpoint policy. The inventory narrows what a

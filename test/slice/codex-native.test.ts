@@ -10,6 +10,46 @@ async function post(route: string, body: Record<string, unknown>, attachment = '
   return { status: r.status, body: await r.json() as Record<string, unknown> };
 }
 describe('native Codex ownership', () => {
+  it('negotiates a translated child for its originating attachment and releases on session end', async () => {
+    const graph = 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }\n  - { id: B, deps: [], acceptanceCriteria: [b] }';
+    h = await makeSlice({ graph, config: { capacity: 2, leaseTtlMs: 60000, runner: {
+      mode: 'pull', profileEquivalence: { mode: 'pull-equivalent', allowedTargets: [{ runner: 'codex', provider: 'openai' }] } as never,
+    } } });
+    await h.orch.tick();
+    const executionProfile = { protocol: 1, runner: 'codex', inventory: [{ runner: 'codex', author: 'openai', model: 'gpt-6.2-astra', effortControl: { kind: 'levels', levels: ['medium'] } }] };
+    const preview = await post('/v1/claims/preview', { workerId: 'w', runner: 'codex', executionProfile });
+    expect(preview.body).toMatchObject({ claimWith: 'negotiated' });
+    const args = { workerId: 'w', taskId: 'A', runner: 'codex', native: true, executionProfile, claimKey: 'native-test-key-12345678', graphRev: preview.body.graphRev, policyDigest: preview.body.policyDigest };
+    const claim = (attachment: string, extra = {}) => post('/v1/claims', { ...args, attachment, ...extra }, attachment);
+    expect((await claim('owner')).status).toBe(409);
+    for (const [id, thread] of [['owner', parent], ['other', other]]) {
+      await post('/v1/attachments', { id, pids: [process.pid], session: { host: 'codex', id: thread } });
+    }
+    const pending = await claim('owner');
+    expect(pending.status).toBe(202);
+    expect(pending.body.token).toBeUndefined();
+    expect((await claim('other')).status).toBe(409);
+    expect((await claim('owner', { native: false })).status).toBe(409);
+    await h.orch.tick();
+    const bound = await claim('owner');
+    expect(bound).toMatchObject({ status: 200, body: {
+      native: { coordinator: parent }, runner: 'codex', model: 'gpt-6.2-astra', effort: 'medium',
+      binding: { outcome: 'translated', ruleId: 'coding-v1.complex.codex', warning: { id: expect.any(String) } },
+    } });
+    expect((await claim('other')).status).toBe(409);
+    expect((await claim('owner', { native: false })).status).toBe(409);
+    expect((await post(`/v1/launches/${bound.body.launchId}/child`, { workerId: 'w', childId: child })).status).toBe(200);
+    expect(h.orch.status().workers).toEqual([expect.objectContaining({ taskId: 'A', native: { coordinator: parent, child } })]);
+    expect((await claim('owner', { workerId: 'w2', taskId: 'B' })).status).toBe(202);
+    await post('/v1/attachments/ended', { session: { host: 'codex', id: parent } });
+    await h.orch.tick();
+    expect(h.orch.entry('A').attempts).toBe(0);
+    expect(h.store.getLaunch(String(bound.body.launchId))?.endReason).toBe('released');
+    const b = h.store.listLaunches({ taskId: 'B' }).at(-1)!;
+    expect(b.status).toBe('claimable');
+    expect(b.pendingBinding).toBeUndefined();
+    expect(b.worker).toBeUndefined();
+  });
   it('gates native claims, binds one fresh child per launch, persists across restart and scopes cleanup to the coordinator', async () => {
     h = await makeSlice({ kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }\n  - { id: B, deps: [], acceptanceCriteria: [a] }', config: { leaseTtlMs: 60000, runner: { mode: 'pull' } } });
     await h.orch.tick();
