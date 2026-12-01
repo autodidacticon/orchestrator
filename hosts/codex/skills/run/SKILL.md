@@ -186,9 +186,10 @@ nothing.
   declare; the task's labels are not changed. Show the user each new entry of
   `status.substitutionWarnings` (task, requested and effective profile): a translation is the
   policy working, not a failure.
-- **Execution profiles and model inventory.** Only a worker given an execution profile
-  negotiates: a native Codex coordinator using the negotiated procedure in the work skill, the work loop with `--execution-profile FILE` (or `ORCH_EXECUTION_PROFILE`), for
-  example `orchestrator-work --runner <kind> --execution-profile <file>`. Its inventory lists
+- **Execution profiles and model inventory.** Give the native Codex coordinator the authorized
+  execution profile and follow the negotiated claim procedure in the work skill. For a shell
+  worker, use `--execution-profile FILE` (or `ORCH_EXECUTION_PROFILE`), for example
+  `orchestrator-work --runner <kind> --execution-profile <file>`. Its inventory lists
   the models and effort levels that worker is configured and authorized to run; OpenCode
   entries also name the serving route and its endpoint policy. The inventory narrows what a
   worker takes and never widens `allowedTargets`. Ask the user for the profile; never build it

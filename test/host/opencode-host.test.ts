@@ -54,6 +54,7 @@ const EDITION_BLOCKS: Record<string, Record<string, string>> = {
     '`runner:<kind>` (`claude-code`, `codex`, or `opencode`)': '65ad61fb7c4633d1',
   },
   run: {
+    'negotiates: the work loop with `--execution-profile FILE`': '68f930de3735dbfa',
     "- Call `status` first. When it reports no running daemon, call `start` with `mod": "d63adf4c99096afd",
     "The daemon does the work. You are its operator: you keep it running, relay quest": "ee143ad3cf2ebcb3",
     'OpenCode runs the operator tools without asking unless the `permission` block': '8be101265e0b3cbb',
@@ -83,9 +84,9 @@ const CODEX_EDITION_HASHES: Record<string, string[]> = {
   ],
   "run": [
     "0783537d09ca32a4",
-    "273e92a086acd972",
-    "44bee05e1dee4e45",
+    "11b62a1fea8b3c0a",
     "4f8e5347702fccb1",
+    "51e8c8a072851ee2",
     "544806045bd228cc",
     "57e267c3a0c01024",
     "6153bf9ca14f3600",
@@ -93,6 +94,7 @@ const CODEX_EDITION_HASHES: Record<string, string[]> = {
     "64d7748696f87f21",
     "6e45d63a5dcf3179",
     "716ad7ab0a0b74a5",
+    "98686e6e2bdff100",
     "bc729d2a99361204",
     "bff118bb975ab62d",
     "ebdd988fd8c4227b"

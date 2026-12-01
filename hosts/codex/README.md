@@ -289,8 +289,8 @@ repository.
   **missing-runner alternatives** (for example a `codex` profile for a missing `claude`). None is
   applied. Install the runner and refresh (`status { refreshRunners: true }`), relabel and
   re-import, or switch to pull with `pull-equivalent` and run this loop with a profile.
-- The native `orchestrator-work` skill claims exactly; for translated work use this loop with a
-  profile.
+- For visible workers, use `orchestrator-work` with the same authorized execution profile.
+  The coordinator negotiates each pull claim and binds it to a fresh native Codex subagent.
 
 ## Native pull workers
 

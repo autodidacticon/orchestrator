@@ -100,7 +100,12 @@ The Codex SessionEnd hook SHALL forward stdin `session_id` as `session: { host: 
 - **THEN** the request names only the child's identity and leaves the parent and sibling live
 
 ### Requirement: Codex native coordinator
-The work skill SHALL coordinate visible native children in the current session, one fresh child per launch, using resolved model and effort and no inherited conversation. It SHALL claim only codex work and cap concurrency by requested workers, daemon capacity and available child slots. It SHALL display task, launch, worker and child mappings and use per-kind work verdicts through dependencies, questions, configuration holds and gated reviews.
+The work skill SHALL start one fresh visible child per launch in this chat, using the effective Codex model and effort with no inherited conversation. It SHALL bound concurrency by the requested count, daemon capacity and free child slots and display task, launch, worker and child IDs. It SHALL follow the per-kind verdict for exact claims and the worker's preview verdict for negotiated claims.
+
+#### Scenario: An equivalent Codex profile is eligible in pull mode
+- **WHEN** the attached coordinator previews a task with an authorized Codex execution profile and the run permits that translation
+- **THEN** it requests a negotiated native claim, repeats pending requests with the same private key and attachment, and waits for the daemon to grant the binding
+- **AND** it reports the translation warning before spawning and binding a visible child with the granted model and effort
 
 #### Scenario: Concurrent tasks and a dependent
 - **WHEN** two tasks can run concurrently and a third depends on their verified results
