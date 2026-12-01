@@ -68,6 +68,27 @@ npm test -- test/evaluation/plugin/report/scorecard.test.ts
 
 ## Orchestration value on the ledger task
 
+### Live matched pair on milestone 23 v2
+
+**Both arms delivered an accepted result.** On this ledger task, the single Codex agent took 82.4 seconds less after setup and used 875,408 fewer tokens. The harness counted one valid pair, with complete usage for both arms. A single pair does not establish how often this difference recurs.
+
+| Arm | Public checks | Hidden checks | Agent wall time | Setup + agent time | Total tokens | Share of budget |
+|---|---|---:|---:|---:|---:|---:|
+| Single Codex agent | Passed | 12/12 | 87.849 s | 88.006 s | 135,616 | 4.52% |
+| Orchestrated Codex | Passed | 12/12 | 170.248 s | 259.590 s | 1,011,024 | 33.70% |
+
+The harness and installed plugin came from the clean `milestone/GH-M23/v2` checkout at `556b5186fa24a6596405a90304683d37749fd4ca`. The arms used separate copies of the same ledger fixture, identical requirements and hidden grader, `gpt-6-astra` at low effort, a **3,000,000-token aggregate budget per arm**, and a **25-minute deadline per arm**. Each result was graded on its final `main`. Both runs finished with zero human interventions.
+
+Orchestration used **7.46× as many tokens** and took **1.94× as long after setup**. The coordinator used 538,318 tokens. The exporter worker used 149,344. The importer used 201,392 on its first launch and 121,970 after a merge conflict. Setup, including plugin installation for the orchestrated arm, took 0.157 seconds for the single agent and 89.342 seconds for orchestration. The table excludes grading time. [Matched pair, graded commits and per-launch usage](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl)
+
+Recompute the live comparison offline from the recorded pair. The shareable record retains the measurements and uses relative workspace names. Full session transcripts are omitted.
+
+```sh
+npm run bench:compare -- summarize test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl
+```
+
+### Earlier controls and live runs
+
 The scripted pair used separate repositories at the same fixture commit, model setting, deadline and 10,000-token limit. Both drivers applied the reference solution. Wall times are measured. Token counts are synthetic inputs to exercise aggregation. The live measurements below come from earlier runs with `gpt-6-astra/low`. Wall time excludes setup. The noninteractive drivers allow zero human interventions.
 
 | Evidence | Arm | Accepted / attempted | Wall ms | Total tokens | Human interventions |
@@ -79,7 +100,7 @@ The scripted pair used separate repositories at the same fixture commit, model s
 | Live run 3 | Single | 0/1, timeout | 20,029 | unknown | 0 |
 | Live run 3 | Orchestrated | 0/0, unrun | — | — | — |
 
-Live runs 3 and 4 had different deadlines and budgets. Live runs 1 and 2 exercised unsupported-model and setup errors. **There are zero valid live pairs** from which to estimate an orchestration advantage. The live orchestrated total includes the coordinator, both workers and a superseded launch. [Scripted pair record](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl) · [Original live measurements and limits](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md)
+Live runs 3 and 4 had different deadlines and budgets. Live runs 1 and 2 exercised unsupported-model and setup errors. Those four runs produced no valid live pairs. The live orchestrated total includes the coordinator, both workers and a superseded launch. [Scripted pair record](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl) · [Original live measurements and limits](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md)
 
 Recreate the scripted example or summarize its checked-in raw record offline.
 
@@ -97,9 +118,18 @@ node --import tsx test/evaluation/plugin/report/compare.ts --live \
   --baseline "$work/baseline" --candidate "$work/candidate" --case review-label-a,review-label-b \
   --repeat 1 --seed 17 --model gpt-6-astra --effort low --deadline-ms 300000 --out "$work/live-review"
 node scripts/summarize-operator-evals.mjs "$work/live-review"
+```
+
+To reproduce the delivery benchmark, run the harness and build the plugin from the reviewed tag. Docker runs each arm in a separate container. The evaluator grades the final `main` from each arm after its container stops.
+
+```sh
+work=$(mktemp -d)
+git worktree add --detach "$work/reviewed" refs/tags/milestone/GH-M23/v2
+cd "$work/reviewed"
+npm ci --ignore-scripts && npm run build
 docker build -t orchestrator-benchmark:local test/benchmark/container
 npm run bench:compare -- run --live --arms single,orchestrated --model gpt-6-astra --effort low \
-  --plugin "$work/candidate" --repeats 1 --budget-tokens 3000000 --deadline-ms 1500000 --out "$work/live-pair"
+  --plugin . --repeats 1 --budget-tokens 3000000 --deadline-ms 1500000 --out "$work/live-pair"
 npm run bench:compare -- summarize "$work/live-pair/pairs.jsonl"
 ```
 
@@ -134,5 +164,5 @@ Both runs used Codex CLI 0.171.0 and the command above. Two earlier sandbox atte
 |---|---|---|
 | 1 | Control tests exercise opposite review decisions, stale pins, unauthorized tracker edits, early and repeated answers, duplicate posts, missing acknowledgments, deadline and error handling. | [Offline results](../test/evaluation/plugin/report/evidence/offline-controls.txt), [wrong decisions](../test/evaluation/plugin/report/evidence/review-controls.jsonl), [repository checks](../test/evaluation/plugin/report/evidence/checks.txt) |
 | 2 | All seven cases have two slots per arm. Renderer tests exercise dropped, duplicated, timed-out and failed rows plus both review error types. | [Plan](../test/evaluation/plugin/report/evidence/plan.json), [28 measurements](../test/evaluation/plugin/report/evidence/measurements.jsonl), [reconciliation assertions](../test/evaluation/plugin/report/scorecard.test.ts) |
-| 3 | The ledger fixture grades both arms at main with matching hidden checks and accounts for coordinator and worker usage. | [Scripted raw pair](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl), [live arm evidence](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md) |
+| 3 | The ledger fixture grades both arms at main with matching hidden checks and accounts for coordinator and worker usage. | [Milestone 23 v2 live matched pair](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl), [scripted pair](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl), [earlier live runs](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md) |
 | 4 | The default runs exercise fixture trackers and scripted operators. Rendering only reads recorded files. The benchmark CLI test asserts live execution requires an opt-in. | [Renderer](../scripts/summarize-operator-evals.mjs), [comparison driver](../test/evaluation/plugin/report/compare.ts), [benchmark tests](../test/benchmark/compare.test.ts) |
