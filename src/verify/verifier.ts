@@ -34,7 +34,7 @@ export interface GitVerifierOptions {
   /** The run's data directory, the root of the isolated child environment; defaults to the parent of `tempRoot`. */
   dataDir?: string;
   /** The check command, or a getter read once when a job starts checking and held for the job. See specs/integration-pipeline "Check and verified tree". */
-  checkCommand: string | undefined | (() => string | undefined);
+  checkCommand: string | undefined | ((taskId: string) => string | undefined);
   checkTimeoutMs: number;
   /** Run in the temporary worktree immediately before the check command, read once when the backend is built. See specs/integration-pipeline "Prepare command before the check". */
   prepareCommand?: string;
@@ -69,7 +69,7 @@ export class GitVerifierBackend implements VerifierBackend {
 
   async run(job: VerifierJob, ctx: VerifierContext): Promise<VerifierOutcome> {
     const { repo } = this.opts;
-    const checkCommand = typeof this.opts.checkCommand === 'function' ? this.opts.checkCommand() : this.opts.checkCommand;
+    const checkCommand = typeof this.opts.checkCommand === 'function' ? this.opts.checkCommand(job.taskId) : this.opts.checkCommand;
     let expectedHead: string;
     if (this.origin) {
       const start = await this.startFromOrigin(job);

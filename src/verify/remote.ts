@@ -50,7 +50,7 @@ export class RemoteVerifierBackend extends GitVerifierBackend {
       // A resumed job: the stored head and check command hold; no sync and no new offer.
       expectedHead = job.expectedHead;
     } else {
-      const checkCommand = typeof this.opts.checkCommand === 'function' ? this.opts.checkCommand() : this.opts.checkCommand;
+      const checkCommand = typeof this.opts.checkCommand === 'function' ? this.opts.checkCommand(job.taskId) : this.opts.checkCommand;
       const start = await this.startFromOrigin(job);
       if (start.kind !== 'head') return start.outcome;
       expectedHead = start.head;

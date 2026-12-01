@@ -124,6 +124,8 @@ describe('check command and tool rules', () => {
     expect(markdown).toContain('documented test suite before submitting');
     expect(markdown).not.toContain('Run the check command before submitting');
     expect(markdown).not.toContain('Bash rules are in force');
+    expect(markdown).not.toContain('## Declared scope');
+    expect(markdown).not.toContain('## Milestone integration criteria');
     expect(json.checkCommand).toBeUndefined();
     expect(json.allowedTools).toBeUndefined();
   });

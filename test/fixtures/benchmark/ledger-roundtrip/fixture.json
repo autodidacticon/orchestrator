@@ -21,13 +21,15 @@
     {
       "id": "A",
       "title": "Ledger exporter",
-      "sections": ["Overview", "Task A: Exporter", "Integration: backup and restore"],
+      "sections": ["Overview", "Task A: Exporter"],
+      "checkCommand": "node --test test/export.test.mjs",
       "scope": ["src/export.mjs"]
     },
     {
       "id": "B",
       "title": "Ledger importer",
-      "sections": ["Overview", "Task B: Importer", "Integration: backup and restore"],
+      "sections": ["Overview", "Task B: Importer"],
+      "checkCommand": "node --test test/import.test.mjs",
       "scope": ["src/import.mjs"]
     }
   ],

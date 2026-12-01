@@ -6,6 +6,7 @@ import type { BriefInput, BriefLimits, BriefRunner } from '../workspace/workspac
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { checkCommandPatterns } from '../runner/opencode.js';
+import { scopeOf } from '../loop/schedule.js';
 import type { BriefBinding } from '../launch/negotiation.js';
 
 export interface ComposeOptions {
@@ -208,10 +209,21 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
   const lines: string[] = [];
   lines.push(`# Task ${node.id}: ${title}`, '');
   if (description) lines.push(description, '');
+  const scope = scopeOf(node);
+  if (scope) {
+    lines.push('## Declared scope', '', ...scope.map((glob) => `- \`${glob}\``), '',
+      'Implement your assigned component. If it needs a shared-file change, explain that change in your report.', '');
+  }
   if (opts.binding) lines.push(...bindingLines(opts.binding));
   lines.push('## Acceptance criteria', '');
   if (criteria.length) criteria.forEach((c, i) => lines.push(`${i + 1}. ${c}`));
   else lines.push('- (none declared)');
+  const integrationCriteria = node.payload['integrationCriteria'];
+  if (Array.isArray(integrationCriteria) && integrationCriteria.length) {
+    lines.push('', '## Milestone integration criteria', '',
+      'These apply after the components are assembled. Submit your component when its own criteria and check pass, even if a sibling is still a stub.', '',
+      ...integrationCriteria.map((criterion) => `- ${criterion}`));
+  }
   lines.push('', '## Definition of done', '');
   lines.push(
     ...(daemonCommits

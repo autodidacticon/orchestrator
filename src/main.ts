@@ -11,7 +11,7 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { ApiServer, isLoopbackBind } from './agent/server.js';
 import { SlotValidator } from './brief/template.js';
-import { type Config, loadConfig, redactedStore, remoteAccessError, remoteVerifierError, storeConfigError, storeSchemaOf, storeUrlSource, urlSecrets } from './config.js';
+import { checkCommandForTask, type Config, loadConfig, redactedStore, remoteAccessError, remoteVerifierError, storeConfigError, storeSchemaOf, storeUrlSource, urlSecrets } from './config.js';
 import { FileGraphSource, StoreGraphSource } from './graph/source.js';
 import type { Logger } from './loop/core.js';
 import { Orchestrator } from './loop/orchestrator.js';
@@ -354,7 +354,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     repo: config.repoPath,
     integrationBranch: config.integrationBranch,
     tempRoot: path.join(config.dataDir, 'verify'),
-    checkCommand: () => orch.effective().config.checkCommand,
+    checkCommand: (taskId: string) => checkCommandForTask(orch.effective().config, taskId),
     checkTimeoutMs: config.checkTimeoutMs,
     prepareCommand: config.prepareCommand,
     prepareTimeoutMs: config.prepareTimeoutMs,

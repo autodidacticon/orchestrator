@@ -106,7 +106,7 @@ export function chainPolicy(config: Pick<Config, 'scheduling'>): Policy {
 }
 
 /** A node's declared scope; absent, malformed, or empty means unconstrained. */
-export function scopeOf(node: GraphNode | undefined): string[] | undefined {
+export function scopeOf(node: Pick<GraphNode, 'payload'> | undefined): string[] | undefined {
   const raw = node?.payload['scope'];
   if (!Array.isArray(raw)) return undefined;
   const globs = raw.filter((g): g is string => typeof g === 'string' && g.trim() !== '').map((g) => g.trim());

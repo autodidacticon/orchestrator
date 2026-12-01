@@ -50,6 +50,7 @@ export interface ArmContext {
   requirements: string;
   /** The orchestrated arm's task graph (verbatim sections of the requirements). */
   graph?: unknown;
+  taskCheckCommands?: Record<string, string>;
   model: string;
   effort: string;
   budget: Budget;
@@ -170,7 +171,7 @@ export async function runArm(o: CompareOptions, driver: ArmDriver, repeat: numbe
   const timer = setTimeout(() => ac.abort('timeout'), o.deadlineMs);
   timer.unref?.();
   const ctx: ArmContext = {
-    arm, repeat, workspace: m.dest, scratch: realpathSync(scratch), logDir, requirements: m.requirements, ...(m.graph ? { graph: m.graph } : {}),
+    arm, repeat, workspace: m.dest, scratch: realpathSync(scratch), logDir, requirements: m.requirements, ...(m.graph ? { graph: m.graph, taskCheckCommands: m.taskCheckCommands } : {}),
     model: o.model, effort: o.effort, budget: o.budget, deadlineAt, signal: ac.signal,
     reportUsage(p) {
       parts = p;

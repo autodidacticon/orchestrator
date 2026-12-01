@@ -161,7 +161,9 @@ describe('benchmark fixture: starting tree and tasks (criterion 1)', () => {
       // Each description is a concatenation of whole sections of REQUIREMENTS.md, nothing added.
       const parts = t.description.split(/^(?=## )/m);
       for (const p of parts) expect(reqs.includes(p.replace(/\n$/, ''))).toBe(true);
-      expect(t.description).toContain('## Integration: backup and restore');
+      expect(t.description).not.toContain('## Integration: backup and restore');
+      expect(t.acceptanceCriteria).toContain(`${o.taskCheckCommands[t.id]} passes.`);
+      expect(t.integrationCriteria.join(' ')).toContain('held acceptance');
     }
     const milestone = o.graph.nodes.find((n: Any) => n.kind === 'milestone');
     expect(milestone).toMatchObject({ id: 'IT', gated: false, deps: ['A', 'B'] });

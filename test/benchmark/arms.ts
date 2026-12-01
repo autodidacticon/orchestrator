@@ -236,6 +236,7 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
       mkdirSync(orchHome, { recursive: true });
       // The run configuration stays untracked (and excluded), so the starting commit and tree equal the single arm's.
       writeFileSync(path.join(ctx.workspace, 'orchestrator.yaml'), [
+        `taskCheckCommands: ${JSON.stringify(ctx.taskCheckCommands ?? {})}`,
         'runner:', '  mode: spawn', '  kind: codex', '  codex:', `    model: ${JSON.stringify(ctx.model)}`, `    effort: ${JSON.stringify(ctx.effort)}`, '',
       ].join('\n'));
       // The fixture repository is made without templates, so .git/info may not exist yet.
@@ -280,7 +281,7 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
         questions: workers.questions,
         evidence: {
           exit, threadId: s.threadId(), log: logFile, plugin: { id: inst.identity.pluginId, root: inst.identity.root, revision: inst.revision },
-          launches: workers.launches, eventCounts: workers.events, containerRemoved: true, head: safe(() => git(ctx.workspace, 'rev-parse', 'main')), ...s.tail(),
+          taskCheckCommands: ctx.taskCheckCommands, launches: workers.launches, eventCounts: workers.events, containerRemoved: true, head: safe(() => git(ctx.workspace, 'rev-parse', 'main')), ...s.tail(),
         },
         ...(exit.code !== 0 && !ctx.signal.aborted ? { error: `coordinator codex exec exited ${exit.code ?? exit.signal}` } : {}),
         ...(exit.code === 0 && workers.launches.length === 0 ? { error: 'the coordinator exited without the run launching any worker' } : {}),

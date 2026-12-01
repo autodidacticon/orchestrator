@@ -6,7 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { ApiServer } from '../../src/agent/server.js';
-import { type Config, type ConfigInput, defaultConfig } from '../../src/config.js';
+import { checkCommandForTask, type Config, type ConfigInput, defaultConfig } from '../../src/config.js';
 import { FileGraphSource, StaticGraphSource } from '../../src/graph/source.js';
 import { Orchestrator } from '../../src/loop/orchestrator.js';
 import { registerOperatorRoutes } from '../../src/operator/routes.js';
@@ -93,7 +93,7 @@ export function harnessStore(file: string, journal?: { sink?: JournalSink; optio
   return new JournaledStore(image, sink, journal?.options);
 }
 
-export async function makeSlice(opts: { graph: string; config?: ConfigInput; verifier?: VerifierBackend; realVerifier?: boolean; fileGraph?: boolean; dir?: string; repo?: string; unobserved?: boolean; kind?: 'codex'; journal?: { sink?: JournalSink; options?: JournalOptions }; clock?: () => number; tokens?: ApiTokens }): Promise<SliceHarness> {
+export async function makeSlice(opts: { graph: string; config?: ConfigInput; verifier?: VerifierBackend; realVerifier?: boolean; listen?: boolean; fileGraph?: boolean; dir?: string; repo?: string; unobserved?: boolean; kind?: 'codex'; journal?: { sink?: JournalSink; options?: JournalOptions }; clock?: () => number; tokens?: ApiTokens }): Promise<SliceHarness> {
   const dir = opts.dir ?? mkdtempSync(path.join(tmpdir(), 'orch-slice-'));
   const repo = opts.repo ?? makeRepo(dir);
   const dataDir = path.join(dir, 'run');
@@ -145,18 +145,18 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
           integrationBranch: config.integrationBranch,
           tempRoot: path.join(dataDir, 'verify'),
           // Read from the effective configuration when a job starts checking, so a runtime override applies to the next job.
-          checkCommand: () => orch.effective().config.checkCommand,
+          checkCommand: (taskId: string) => checkCommandForTask(orch.effective().config, taskId),
           checkTimeoutMs: config.checkTimeoutMs,
           baselineSha: gitIn(repo, 'rev-parse', config.integrationBranch),
         })
       : new PassthroughVerifier());
 
-  const port = config.apiPort || (await freePort());
+  const port = opts.listen === false ? undefined : config.apiPort || (await freePort());
   const boot = async () => {
     orch = new Orchestrator({ store, config, graphSource: source, runner, workspace, verifier, ...(opts.clock ? { clock: opts.clock } : {}) });
     server = new ApiServer(orch, { tokens: opts.tokens });
     registerOperatorRoutes(server, orch);
-    await server.listen(port);
+    if (port !== undefined) await server.listen(port);
     await orch.loadGraph();
   };
   await boot();

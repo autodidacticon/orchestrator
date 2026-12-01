@@ -29,9 +29,13 @@ export function workerParts(orchHome: string, Store: typeof SqliteStore): { part
     if (!existsSync(file)) continue;
     const store = new Store(file);
     try {
+      const jobs = store.listJobs();
       for (const l of store.listLaunches()) {
         const id = `${l.taskId}/${l.launchId}`;
-        launches.push({ id, status: l.status, runner: l.runner, model: l.model, effort: l.effort, endReason: l.endReason, tokens: l.tokens, costUsd: l.costUsd, usageSource: l.usageSource });
+        const verification = jobs.filter((j) => j.launchId === l.launchId).map((j) => ({
+          status: j.status, publishedSha: j.publishedSha, changedFiles: j.changedFiles, conflictFiles: j.conflictFiles,
+        }));
+        launches.push({ id, verification, status: l.status, runner: l.runner, model: l.model, effort: l.effort, endReason: l.endReason, tokens: l.tokens, costUsd: l.costUsd, usageSource: l.usageSource });
         const who = { role: 'worker' as const, id, ...(l.model ? { model: l.model } : {}), ...(l.effort ? { effort: l.effort } : {}) };
         if (l.tokens) {
           parts.push({ ...who, known: true, tokens: normalizeStoredTokens(l.tokens, l.usageSource), ...(l.costUsd !== undefined ? { costUsd: l.costUsd } : {}) });

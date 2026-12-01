@@ -11,7 +11,7 @@ import { remoteBrief } from '../launch/launch.js';
 import { scrubCarry } from '../brief/lost.js';
 import { checkSubmission, optionalFullSha, remoteSealedSha } from '../agent/seal.js';
 import { crashPoint } from '../crash.js';
-import { commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, type RunnerAccess, storeDurabilityWarning } from '../config.js';
+import { checkCommandForTask, commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, type RunnerAccess, storeDurabilityWarning } from '../config.js';
 import { type Gap, GapClock, noteIntervalMs } from '../health/gaps.js';
 import { classifyReload, type ReloadReason } from '../graph/diff.js';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
@@ -1303,7 +1303,7 @@ export class Orchestrator implements OrchestratorCore {
       // lives, so its brief carries no lease line: one composed in `spawn` mode, or recomposed when a parked launch is
       // spawned (status `launching`). See specs/agent-protocol "No lease line for a spawned launch".
       ...(this.effectiveMode() === 'spawn' || launch.status === 'launching' ? {} : { leaseTtlMs: this.config.leaseTtlMs }),
-      checkCommand: eff.config.checkCommand,
+      checkCommand: checkCommandForTask(eff.config, node.id),
       // The worktree of a launch prepared under `prepareCommand` had it run before the agent starts. See specs/agent-protocol "Prepare command in the brief".
       ...(this.config.prepareCommand ? { prepareCommand: this.config.prepareCommand } : {}),
       integrationBranch: this.config.integrationBranch,
@@ -3982,7 +3982,7 @@ export class Orchestrator implements OrchestratorCore {
     // Each unapplied job is in exactly one of queued, offered or in flight, so their sum counts no job twice. A queued
     // job held because no check command is configured (one with commits ahead of its base) is never offered: it is
     // counted in orch_verify_queued but is no verifier demand. See specs/integration-pipeline "Check and verified tree".
-    const checkCommand = this.effective().config.checkCommand;
+    const checkConfig = this.effective().config;
     let verifyQueued = 0;
     let verifyQueuedHeld = 0;
     let verifyOffered = 0;
@@ -3990,7 +3990,7 @@ export class Orchestrator implements OrchestratorCore {
     for (const j of this.store.listJobs({ status: 'queued' })) {
       if (j.applied) continue;
       verifyQueued += 1;
-      if (checkCommand === undefined && j.sealedSha !== j.baseSha) verifyQueuedHeld += 1;
+      if (checkCommandForTask(checkConfig, j.taskId) === undefined && j.sealedSha !== j.baseSha) verifyQueuedHeld += 1;
     }
     for (const j of this.store.listJobs({ status: 'checking', applied: false })) {
       if (j.offer === undefined || j.result !== undefined) continue;
@@ -4075,11 +4075,11 @@ export class Orchestrator implements OrchestratorCore {
         return;
       }
     }
-    const checkCommand = this.effective().config.checkCommand;
+    const checkConfig = this.effective().config;
     const job = this.store.listJobs({ status: 'queued' }).find((j) => {
       if (this.deferredJobs.has(j.jobId)) return false;
       if (!pushRetryDue(this.store, j.jobId, this.now())) return false;
-      if (checkCommand !== undefined || j.sealedSha === j.baseSha) return true;
+      if (checkCommandForTask(checkConfig, j.taskId) !== undefined || j.sealedSha === j.baseSha) return true;
       if (!this.heldJobsLogged.has(j.jobId)) {
         this.heldJobsLogged.add(j.jobId);
         this.log.warn('verification held: no check command is configured for this repository; set it with configure or orchestrator-ctl config', { jobId: j.jobId, taskId: j.taskId });

@@ -57,12 +57,12 @@ Every command prints one JSON object on stdout. The exit codes are:
 
    - `commit`, `tree` and `branch`;
    - `requirements` (the text of `REQUIREMENTS.md`) and `requirementsSha256`;
-   - for the orchestrated arm only, `graph`.
+   - for the orchestrated arm only, `graph` and `taskCheckCommands`.
 
 3. **Give each arm its input.**
 
    - **Single arm:** give the agent the workspace and `requirements` as its prompt.
-   - **Orchestrated arm:** give the orchestrator the same workspace and the same `requirements`, and write `graph` to the run's `graphPath` (or send it with `PUT /v1/graph`). `graph` is JSON, which is also valid YAML, and the test loads it with the daemon's own graph parser. It has tasks `A` and `B` with no dependency between them, and an ungated milestone `IT` that depends on both. No human review happens inside the run: the arm is finished when the run reports `finished`, and the held acceptance command is the judge. Each task description is whole, verbatim sections of `REQUIREMENTS.md` (Overview, its own task, Integration), so the decomposition adds no information. The orchestrator detects `npm test` as the check command from `package.json`; the test checks this with the daemon's own detector.
+   - **Orchestrated arm:** give the orchestrator the same workspace and the same `requirements`, and write `graph` to the run's `graphPath` (or send it with `PUT /v1/graph`). `graph` is JSON, which is also valid YAML, and the test loads it with the daemon's own graph parser. It has tasks `A` and `B` with no dependency between them, and an ungated milestone `IT` that depends on both. No human review happens inside the run: the arm is finished when the run reports `finished`, and the held acceptance command is the judge. Each task description is whole, verbatim sections of `REQUIREMENTS.md` (Overview and its own task). IT carries the integration requirement. Set the returned `taskCheckCommands` map in `orchestrator.yaml` so each brief and verifier use the public test file for that task. The shared grader runs the entire public suite and all held checks on the assembled commit.
 
 4. **Judge each arm after its agents have exited.**
 

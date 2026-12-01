@@ -99,16 +99,21 @@ export function taskGraph(name = DEFAULT_FIXTURE) {
     if (s === undefined) throw new Error(`requirements have no section "${title}"`);
     return s;
   };
+  const integrationCriteria = [
+    `The section "${manifest.integration.section}" of ${manifest.requirements} holds on the assembled result.`,
+    `The full public check (${manifest.publicCheck}) and held acceptance checks pass on the assembled result.`,
+  ];
   const nodes = manifest.tasks.map((t) => ({
     id: t.id,
     title: t.title,
     description: t.sections.map(pick).join('\n'),
     acceptanceCriteria: [
       ...t.sections.filter((s) => s !== 'Overview').map((s) => `The section "${s}" of ${manifest.requirements} holds.`),
-      `${manifest.publicCheck} passes.`,
+      `${t.checkCommand} passes.`,
     ],
     deps: [],
     scope: t.scope,
+    integrationCriteria,
   }));
   // Ungated: no human review inside the run; the held acceptance command is the judge.
   nodes.push({
@@ -116,6 +121,8 @@ export function taskGraph(name = DEFAULT_FIXTURE) {
     kind: 'milestone',
     gated: false,
     title: manifest.integration.title,
+    description: pick(manifest.integration.section),
+    acceptanceCriteria: integrationCriteria,
     deps: manifest.tasks.map((t) => t.id),
   });
   return { nodes };
@@ -258,7 +265,7 @@ export function materialize({ name = DEFAULT_FIXTURE, dest, arm }) {
     requirementsPath: manifest.requirements,
     requirementsSha256: sha256(reqs),
     requirements: reqs,
-    ...(arm === 'orchestrated' ? { graph: taskGraph(name) } : {}),
+    ...(arm === 'orchestrated' ? { graph: taskGraph(name), taskCheckCommands: Object.fromEntries(manifest.tasks.map((t) => [t.id, t.checkCommand])) } : {}),
   };
 }
 

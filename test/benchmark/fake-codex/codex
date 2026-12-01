@@ -52,6 +52,9 @@ if (role === 'worker') {
   const launcher = globSync('plugins/cache/*/orchestrator-codex/*/bin/orchestrator.mjs', { cwd: process.env.CODEX_HOME })[0];
   if (!launcher) throw new Error('installed plugin launcher is missing');
   const ctl = (...command) => JSON.parse(execFileSync('node', [path.join(process.env.CODEX_HOME, launcher), 'ctl', ...command], { encoding: 'utf8' }));
+  // This isolation-only probe publishes comments with the fixture stubs still in place.
+  const configFile = path.join(work, 'orchestrator.yaml');
+  writeFileSync(configFile, readFileSync(configFile, 'utf8').replace(/^taskCheckCommands: .*\n/m, ''));
   const daemon = ctl('start', '--repo', work, '--set', 'checkCommand=true');
   const graph = readFileSync(path.join(path.dirname(process.env.ORCH_HOME), 'graph.json'), 'utf8');
   const imported = await fetch(daemon.url + '/v1/graph', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: graph }) });

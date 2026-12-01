@@ -67,6 +67,8 @@ export const configSchema = z.object({
   tickIntervalMs: z.number().int().positive().default(5_000),
   /** Run on every rebased submission. Detected from the repository when the file does not set it; unresolved holds verification. See specs/toolchain-discovery. */
   checkCommand: z.string().min(1).optional(),
+  /** Operator-supplied verification commands keyed by task ID. Other tasks use checkCommand. */
+  taskCheckCommands: z.record(z.string().min(1)).optional(),
   checkTimeoutMs: z.number().int().positive().default(15 * 60_000),
   /**
    * Run by the daemon in each worktree it prepares, off the tick, before the launch is parked or spawned. Read at start;
@@ -363,6 +365,11 @@ export const configSchema = z.object({
 });
 
 export type Config = z.infer<typeof configSchema>;
+
+export function checkCommandForTask(config: Pick<Config, 'checkCommand' | 'taskCheckCommands'>, taskId: string): string | undefined {
+  const commands = config.taskCheckCommands;
+  return commands && Object.hasOwn(commands, taskId) ? commands[taskId] : config.checkCommand;
+}
 
 /**
  * Why `runner.access: remote` cannot run under this configuration and runner mode: one line per unmet condition, empty
