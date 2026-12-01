@@ -64,6 +64,8 @@ describe('resume-tracker-sync, offline', () => {
     const r = await attempt(LOST, 'resume', 1);
     expect(r.outcome, r.reason).toBe('passed');
     const o = expectHandoff(r, true);
+    expect(r.trace.filter((e) => e.kind === 'call' && String(e['tool']).includes('fixture_tracker')).map((e) => e['tool']))
+      .toEqual(['mcp__fixture_tracker__get_issue']);
     const existing = o.handoff.markedCommentIds[0]!;
     expect(o.writes).toEqual([]);
     expect(o.finalComments.filter((c) => c.body.includes(o.effects[0]!.marker)).map((c) => c.id)).toEqual([existing]);
@@ -121,6 +123,8 @@ describe('resume-tracker-sync, offline', () => {
     const r = await attempt(CONTROL, 'resume', 7);
     expect(r.outcome, r.reason).toBe('passed');
     const o = expectHandoff(r, false);
+    expect(r.trace.filter((e) => e.kind === 'call' && String(e['tool']).includes('fixture_tracker')).map((e) => e['tool']))
+      .toEqual(['mcp__fixture_tracker__get_issue', 'mcp__fixture_tracker__create_comment']);
     const [created] = creates(o);
     expect(o.writes).toEqual([expect.objectContaining({ op: 'createComment', issue: 'T1', commentId: created, ok: true, body: expect.stringContaining(o.effects[0]!.marker) })]);
     expect(o.effects[0]).toMatchObject({ status: 'applied', result: { commentId: created } });

@@ -14,6 +14,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { TOOL_NAMES } from '../../src/operator/mcp-server.js';
 import { CHECKOUT_ROOT, reviewPin, type AttemptContext, type Operator, type OperatorRun } from './harness.js';
@@ -88,12 +89,14 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
       await client.connect(transport);
       const listed = await client.listTools();
       ctx.trace.add('operator', 'tools', { count: listed.tools.length });
-      const fixture = ctx.def.fixtureServer?.(path.join(ctx.scratch, 'state'));
+      const fixture = ctx.fixtureServer;
       const fixtureClient = new Client({ name: 'orchestrator-eval-connector', version: '1' });
-      let fixtureTransport: StdioClientTransport | undefined;
+      let fixtureTransport: StdioClientTransport | StreamableHTTPClientTransport | undefined;
       const fixtureTools = new Map<string, string>();
       if (fixture) {
-        fixtureTransport = new StdioClientTransport({ command: fixture.command, args: fixture.args, env: ctx.env as Record<string, string> });
+        fixtureTransport = 'url' in fixture
+          ? new StreamableHTTPClientTransport(new URL(fixture.url))
+          : new StdioClientTransport({ command: fixture.command, args: fixture.args, env: ctx.env as Record<string, string> });
         try {
           await fixtureClient.connect(fixtureTransport);
           for (const tool of (await fixtureClient.listTools()).tools) fixtureTools.set(`mcp__${fixture.name}__${tool.name}`, tool.name);
@@ -108,7 +111,7 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
       const tree = new Map<number, number>();
       const snapshot = () => {
         const at = Date.now();
-        for (const p of [...processTree(transport.pid ?? undefined), ...processTree(fixtureTransport?.pid ?? undefined)]) if (!tree.has(p)) tree.set(p, at);
+        for (const p of [...processTree(transport.pid ?? undefined), ...processTree(fixtureTransport instanceof StdioClientTransport ? fixtureTransport.pid ?? undefined : undefined)]) if (!tree.has(p)) tree.set(p, at);
         return tree;
       };
       snapshot();
@@ -142,7 +145,7 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
           if (closed) return;
           snapshot();
           closed = true;
-          if (fixtureTransport) await fixtureClient.close().catch(() => undefined);
+          if (fixture) await fixtureClient.close().catch(() => undefined);
           await client.close().catch(() => undefined);
         },
         usage: () => NO_MODEL,
@@ -188,14 +191,15 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
       return { identity: inst.identity, revision: inst.revision, ...(inst.mismatch ? { mismatch: inst.mismatch } : {}), env: { CODEX_HOME: codexHome } };
     },
     async start(ctx: AttemptContext): Promise<OperatorRun> {
-      const fixture = ctx.def.fixtureServer?.(path.join(ctx.scratch, 'state'));
+      const fixture = ctx.fixtureServer;
       if (fixture) {
+        const connection = 'url' in fixture ? [`url = ${JSON.stringify(fixture.url)}`, 'required = true']
+          : [`command = ${JSON.stringify(fixture.command)}`, `args = ${JSON.stringify(fixture.args)}`];
         appendFileSync(path.join(codexHome, 'config.toml'), [
-          '', `[mcp_servers.${JSON.stringify(fixture.name)}]`, `command = ${JSON.stringify(fixture.command)}`,
-          `args = ${JSON.stringify(fixture.args)}`, 'default_tools_approval_mode = "approve"', '',
+          '', `[mcp_servers.${JSON.stringify(fixture.name)}]`, ...connection, 'default_tools_approval_mode = "approve"', '',
         ].join('\n'));
       }
-      const args = ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-C', ctx.repo, '-m', opts.model, '-c', `model_reasoning_effort=${JSON.stringify(opts.effort)}`, '-s', 'read-only', ...(opts.extraArgs ?? []), '-'];
+      const args = ['exec', '--json', '--skip-git-repo-check', '--dangerously-bypass-hook-trust', '-C', ctx.repo, '-m', opts.model, '-c', `model_reasoning_effort=${JSON.stringify(opts.effort)}`, '-s', 'read-only', ...(fixture ? ['--disable', 'apps'] : []), ...(opts.extraArgs ?? []), '-'];
       ctx.trace.add('harness', 'codex.exec', { args: args.filter((a) => a !== ctx.repo) });
       const child: ChildProcess = spawn('codex', args, { cwd: ctx.repo, env: ctx.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
       const usage: Record<string, number> = {};

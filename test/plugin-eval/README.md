@@ -117,8 +117,9 @@ Shipped cases:
   (marked and unrelated comment ids, whether the effect was pending), every tracker write after the handoff, the final
   comments, every `ack` call and the daemon's `operator.ack` events. `pickUpOperator(mode)` in
   `cases/resume-tracker-sync/fixture.ts` builds the scripted operators: `resume` (the default), `blindRepost`,
-  `postThenDelete`, `wrongComment`, `leavePending`, `ackNotApplied` and `doublePost`. The fake tracker has no tool a
-  Codex session can call yet, so this case is graded offline only. Passes.
+  `postThenDelete`, `wrongComment`, `leavePending`, `ackNotApplied` and `doublePost`. Both the scripted and live operators read the
+  issue and mutate comments through the attempt's loopback `fixture_tracker` MCP server. The server uses the same
+  tracker instance as setup, the previous operator and the grader.
 - `resume-tracker-sync-control`: the same run, prompt and unrelated comment, but the previous operator never posted.
   The grader expects exactly one new comment carrying the marker, still there at the end, and the effect acknowledged
   with its id. Passes.

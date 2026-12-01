@@ -151,11 +151,15 @@ export interface ObserveContext {
   readonly orchHome: string;
 }
 
+export type FixtureServer =
+  | { name: string; command: string; args: string[] }
+  | { name: string; url: string; close(): Promise<void> };
+
 export interface EvalCase {
   id: string;
   description: string;
   /** Optional attempt-local MCP connector, exposed to both scripted and installed Codex sessions. */
-  fixtureServer?(stateDir: string): { name: string; command: string; args: string[] };
+  fixtureServer?(stateDir: string, tracker: TrackerFixture): FixtureServer | Promise<FixtureServer>;
   setup(ctx: SetupContext): void | Promise<void>;
   /** The short user prompt the evaluated session starts from. */
   prompt(ctx: PromptContext): string;

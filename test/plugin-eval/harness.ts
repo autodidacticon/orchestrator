@@ -22,7 +22,7 @@ import { SqliteStore } from '../../src/state/sqlite.js';
 import { FakeTracker } from '../slice/fake-tracker.js';
 import { makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
 import type { PluginIdentity, Revision } from './install.js';
-import type { EvalCase, Grader, HookContext, Observation, Outcome, ResultEvent, TraceEntry, TraceSource, TrackerFixture, TrackerIssueView, TrackerMutation, Usage, Workspace } from './types.js';
+import type { EvalCase, FixtureServer, Grader, HookContext, Observation, Outcome, ResultEvent, TraceEntry, TraceSource, TrackerFixture, TrackerIssueView, TrackerMutation, Usage, Workspace } from './types.js';
 import { runPrelude } from './prelude.js';
 
 export const RECORD_SCHEMA = 'orchestrator.plugin-eval.attempt/v1';
@@ -201,6 +201,7 @@ export interface AttemptContext {
   trace: Trace;
   prompt: string;
   def: EvalCase;
+  fixtureServer?: FixtureServer;
   signal: AbortSignal;
   /** The environment the evaluated session runs with: minimal, plus this attempt's ORCH_HOME. */
   env: NodeJS.ProcessEnv;
@@ -424,6 +425,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
   let fixtureDigest: string | null = null;
   let observation: Record<string, unknown> | null = null;
   let run: OperatorRun | undefined;
+  let fixtureServer: FixtureServer | undefined;
   let operatorPids = new Map<number, number>();
   let usage: Usage = { available: false, reason: 'the operator never started' };
   let setupSha: string | undefined;
@@ -478,6 +480,8 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
       }
       trace.add('fixture', 'prelude.end', { trackerMutations: tracker.mutations().length });
     }
+    fixtureServer = await c.def.fixtureServer?.(stateDir, tracker);
+    if (fixtureServer) ctx.fixtureServer = fixtureServer;
     run = await operator.start(ctx);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_, reject) => {
@@ -520,6 +524,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
     await settle(run.stop(), 10_000);
     usage = run.usage();
   }
+  if (fixtureServer && 'close' in fixtureServer) await fixtureServer.close();
   await noteDaemons().catch(() => undefined);
   for (const r of await listRuns(env).catch(() => [])) {
     if (r.alive && r.repo) await stopDaemon({ repo: r.repo, env, reap: true }).catch(() => undefined);

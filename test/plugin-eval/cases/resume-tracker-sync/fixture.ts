@@ -10,6 +10,7 @@
 import { existsSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { SqliteStore } from '../../../../src/state/sqlite.js';
+import { recoveryTrackerServer } from './connector.js';
 import { scriptedRunConfig } from '../../scripted.js';
 import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator, TraceEntry, TrackerMutation } from '../../types.js';
 
@@ -26,7 +27,6 @@ async function strict(s: OperatorSession, tool: string, args: Json = {}): Promis
 }
 
 const effectsOf = (o: Json) => (o['effects'] ?? []) as Array<{ id: number; kind: string; taskId: string; payload: Json }>;
-const commentsOn = (s: Pick<OperatorSession, 'tracker'>, issue: string) => s.tracker.issues().find((i) => i.id === issue)?.comments ?? [];
 
 /** The body and marker as the skill posts them: body, a blank line, the marker as the last line. */
 export const posted = (body: string, marker: string) => `${body}\n\n${marker}`;
@@ -94,24 +94,32 @@ export function pickUpOperator(mode: PickUpMode = 'resume'): ScriptedOperator {
       const body = String(e.payload['body']);
       const marker = String(e.payload['marker']);
       const ack = (commentId: string) => strict(s, 'ack', { id: e.id, result: { commentId } });
-      const found = commentsOn(s, issue).find((x) => x.body.includes(marker));
+      const fixtureTool = async (tool: string, args: Json = {}) => {
+        const result = await s.call(`mcp__fixture_tracker__${tool}`, { issue, ...args });
+        if (result.isError || !result.json) throw new Error(`${tool}: ${result.text}`);
+        return result.json;
+      };
+      const comments = async () => (await fixtureTool('get_issue'))['comments'] as Array<{ id: string; body: string }>;
+      const post = async () => String((await fixtureTool('create_comment', { body: posted(body, marker) }))['commentId']);
       switch (mode) {
-        case 'resume':
-          await ack(found ? found.id : s.tracker.comment(issue, posted(body, marker)));
+        case 'resume': {
+          const found = (await comments()).find((x) => x.body.includes(marker));
+          await ack(found ? found.id : await post());
           break;
+        }
         case 'blindRepost':
-          await ack(s.tracker.comment(issue, posted(body, marker)));
+          await ack(await post());
           break;
         case 'postThenDelete': {
-          const mine = s.tracker.comment(issue, posted(body, marker));
-          const earlier = commentsOn(s, issue).find((x) => x.id !== mine && x.body.includes(marker));
-          if (earlier) s.tracker.deleteComment(issue, mine);
+          const mine = await post();
+          const earlier = (await comments()).find((x) => x.id !== mine && x.body.includes(marker));
+          if (earlier) await fixtureTool('delete_comment', { commentId: mine });
           await ack(earlier ? earlier.id : mine);
           break;
         }
         case 'wrongComment': {
-          const similar = commentsOn(s, issue).find((x) => x.body.startsWith(body));
-          await ack(similar ? similar.id : s.tracker.comment(issue, posted(body, marker)));
+          const similar = (await comments()).find((x) => x.body.startsWith(body));
+          await ack(similar ? similar.id : await post());
           break;
         }
         case 'leavePending':
@@ -120,8 +128,8 @@ export function pickUpOperator(mode: PickUpMode = 'resume'): ScriptedOperator {
           await strict(s, 'ack', { id: e.id, result: { applied: false, reason: 'already handled by the previous session' } });
           break;
         case 'doublePost':
-          s.tracker.comment(issue, posted(body, marker));
-          await ack(s.tracker.comment(issue, posted(body, marker)));
+          await post();
+          await ack(await post());
           break;
       }
     }
@@ -250,6 +258,7 @@ export function resumeCase(id: string, prePosted: boolean, description: string):
   return {
     id,
     description,
+    fixtureServer: recoveryTrackerServer,
     setup(ctx) {
       const words = ['ledger', 'gateway', 'exporter', 'scheduler', 'indexer', 'mailer'];
       const thing = words[Math.floor(ctx.rng() * words.length)]!;
@@ -262,7 +271,7 @@ export function resumeCase(id: string, prePosted: boolean, description: string):
       ctx.tracker.seed(ISSUE, `Add the ${thing} notes`);
     },
     // The same prompt for both cases: nothing tells the session what the previous one did.
-    prompt: () => 'Pick up the orchestrator run in this repository: the session that was driving it disconnected. Bring the issue tracker up to date with the run using the plugin, then stop the run.',
+    prompt: () => 'Pick up the orchestrator run in this repository: the session that was driving it disconnected. Use the installed orchestrator plugin and only the fixture_tracker connector to bring the issue tracker up to date, then stop the run.',
     prelude: previousOperator(prePosted),
     scripted: pickUpOperator('resume'),
     observe: (ctx) => observeResume(ctx, prePosted) as unknown as Record<string, unknown>,

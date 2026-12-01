@@ -90,7 +90,7 @@ npm run bench:compare -- summarize test/evaluation/plugin/report/evidence/script
 
 ### Bounded live runs
 
-With a logged-in Codex CLI, opt in explicitly. The review canary runs two matched label cases once per revision, four attempts total, each bounded to five minutes including plugin installation. The pair command requests one matched pair with the same aggregate budget per arm. Usage can overshoot before the driver receives a turn-completion event. Overshoot and unknown usage exclude the pair from comparison. The tracker-resume cases use an in-process fake tracker available to the scripted operator.
+With a logged-in Codex CLI, opt in explicitly. The review canary runs two matched label cases once per revision, four attempts total, each bounded to five minutes including plugin installation. The pair command requests one matched pair with the same aggregate budget per arm. Usage can overshoot before the driver receives a turn-completion event. Overshoot and unknown usage exclude the pair from comparison. Each tracker recovery case exposes its disposable tracker to the installed operator as a required MCP server on loopback. The live command disables account apps. It needs a logged-in Codex CLI, a model available to that login, and local socket and process permissions.
 
 ```sh
 node --import tsx test/evaluation/plugin/report/compare.ts --live \
@@ -102,6 +102,31 @@ npm run bench:compare -- run --live --arms single,orchestrated --model gpt-6-ast
   --plugin "$work/candidate" --repeats 1 --budget-tokens 3000000 --deadline-ms 1500000 --out "$work/live-pair"
 npm run bench:compare -- summarize "$work/live-pair/pairs.jsonl"
 ```
+
+### Reproduce tracker recovery with the installed plugin
+
+From the built checkout, run the two cases once each. The five-minute deadline applies separately to each attempt, including installation and setup.
+
+```sh
+out=$(mktemp -d)
+npm run eval:plugin -- run --case resume-tracker-sync,resume-tracker-sync-control \
+  --operator codex --plugin . --model gpt-6.2-astra --effort medium \
+  --repeat 1 --seed 17 --deadline-ms 300000 --out "$out"
+jq '{case, outcome, reason, handoff: .observation.handoff, writes: .observation.writes,
+     daemonAcks: .observation.daemonAcks, cleanup: .cleanup.ok}' "$out/attempts.jsonl"
+```
+
+The previous operator seeds a same-body comment under an unrelated marker in both cases. The `get_issue`,
+`create_comment` and `delete_comment` tools access that same tracker and its ordered mutation journal.
+The grader compares every acknowledged comment ID with the marker and the daemon's stored acknowledgement.
+An `error` during installation, fixture startup or model transport, or a `timeout`, does not establish a recovery result.
+
+| Case | Handoff | Installed Codex actions (trace sequence) | Daemon result |
+|---|---|---|---|
+| Marker present | `c1` unrelated, `c2` marked | Read both comments (59), acknowledged `c2` (61). Zero tracker writes. | Event 19 applied effect 3 with `c2`. Passed in 120.5 s. |
+| Marker absent | Only unrelated `c1` | Read the issue (56), created marked `c2` (58), acknowledged `c2` (61). One tracker write. | Event 19 applied effect 3 with `c2`. Passed in 131.3 s. |
+
+Both runs used Codex CLI 0.171.0 and the command above. Two earlier sandbox attempts ended during installation when `npm pack` could not write its cache. Both had empty traces. All four attempts completed cleanup. The checked-in projection retains fixture tool results, the mutation order, stored effects and acknowledgement events. [Per-attempt evidence](../test/evaluation/plugin/report/evidence/live-tracker-recovery.jsonl)
 
 ## Acceptance evidence
 
