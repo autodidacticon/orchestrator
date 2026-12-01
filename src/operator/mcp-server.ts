@@ -42,13 +42,22 @@ export function clampWait(ms: number | undefined): number {
   return Math.max(0, Math.min(WAIT_CAP_MS, Math.floor(ms)));
 }
 
-export type Until = 'question' | 'review' | 'finished' | 'stalled' | 'any';
+export type Until = 'question' | 'review' | 'finished' | 'stalled' | 'actionable' | 'any';
+
+const DECISION_LISTS = ['openQuestions', 'awaitingReview', 'blocked', 'stuck', 'needsConfig', 'profileHeld', 'runnerUnavailable', 'proposals', 'trackerErrors'];
+const ACTIONABLE_EVENT_KINDS = new Set(['agent.block', 'budget.exceeded', 'graph.rejected', 'config.warning', 'operator.shutdown']);
 
 export function digestSatisfies(digest: Record<string, unknown>, until: Until | undefined, newEvents: number): boolean {
   switch (until) {
     case undefined:
     case 'any':
       return newEvents > 0;
+    case 'actionable':
+      // Most coordinator decisions are represented by current state. Events retained by
+      // actionable waits cover transient decisions (e.g. shutdown) without a digest field.
+      return newEvents > 0 || digest['finished'] === true || digest['stalled'] === true
+        || Boolean(digest['pausedReason']) || digest['outboxReady'] === true
+        || DECISION_LISTS.some((key) => Array.isArray(digest[key]) && digest[key].length > 0);
     case 'question':
       return Array.isArray(digest['openQuestions']) && (digest['openQuestions'] as unknown[]).length > 0;
     case 'review':
@@ -166,6 +175,8 @@ export class OperatorClient {
 
   /** The repository the session last passed as a tool's `repo`; it wins over --repo, ORCH_REPO, and the working directory. */
   private sessionRepo: string | undefined;
+  /** A continuing cursor has already shown these outstanding decisions to its coordinator. */
+  private lastActionable?: { repo: string | undefined; seq: number; decisions: string };
 
   constructor(private readonly ctx: OperatorContext) {}
 
@@ -331,30 +342,42 @@ export class OperatorClient {
     const budget = clampWait(opts.timeoutMs);
     const deadline = Date.now() + budget;
     let after = opts.afterSeq;
+    const actionable = opts.until === 'actionable';
     if (after === undefined) {
       const s = await this.call(bound, 'GET', '/v1/status');
+      if (s.status !== 200) return s;
       // latestSeq is the durable sequence number: no unflushed event, so it names the same event after a crash.
       after = Number(s.body['latestSeq'] ?? 0);
     }
     const collected: unknown[] = [];
     let seq = after;
     let digest: Record<string, unknown> = {};
+    // On entry, inspect current state even if there are no events after the supplied cursor.
+    let inspectCurrent = actionable;
+    const previous = this.lastActionable;
+    let shown = actionable && previous && previous.repo === bound && previous.seq === opts.afterSeq ? previous.decisions : undefined;
     for (;;) {
       const remaining = deadline - Date.now();
-      const slice = Math.max(0, Math.min(POLL_SLICE_MS, remaining));
-      const r = await this.call(bound, 'GET', `/v1/events?after=${seq}&wait=${slice}&cutSubmitted=true`, undefined, slice + 15_000);
-      const events = (r.body['events'] as unknown[]) ?? [];
-      collected.push(...events);
+      const slice = inspectCurrent ? 0 : Math.max(0, Math.min(POLL_SLICE_MS, remaining));
+      inspectCurrent = false;
+      const r = await this.call(bound, 'GET', `/v1/events?after=${seq}&wait=${slice}&cutSubmitted=true${actionable ? '&wakeOnOutbox=true' : ''}`, undefined, slice + 15_000);
+      if (r.status !== 200) return r;
+      const events = (r.body['events'] as Array<{ kind: string }>) ?? [];
+      collected.push(...(actionable ? events.filter((e) => ACTIONABLE_EVENT_KINDS.has(e.kind)) : events));
       // The cursor only moves forward, from the durable sequence the status and the event feed report. See specs/state-backend "Durable cursor in the status".
       const next = Number(r.body['seq']);
       if (Number.isFinite(next) && next > seq) seq = next;
       digest = (r.body['digest'] as Record<string, unknown>) ?? {};
-      if (digestSatisfies(digest, opts.until, collected.length)) {
-        return { status: 200, body: { matched: true, until: opts.until ?? 'any', events: collected, seq, digest } };
+      let matched = digestSatisfies(digest, opts.until, collected.length);
+      const decisions = actionable ? JSON.stringify([digest['stalled'], digest['pausedReason'], ...DECISION_LISTS.map((key) => digest[key])]) : undefined;
+      // Failed tracker effects, deferred questions and stuck launches can remain present across
+      // many heartbeats. Reannounce them when they change. Ready pages can still need draining.
+      if (actionable && shown === decisions && !collected.length && !digest['finished'] && !digest['outboxReady']) matched = false;
+      if (matched || Date.now() >= deadline) {
+        if (decisions !== undefined) this.lastActionable = { repo: bound, seq, decisions };
+        return { status: 200, body: { matched, until: opts.until ?? 'any', events: collected, seq, digest } };
       }
-      if (Date.now() >= deadline) {
-        return { status: 200, body: { matched: false, until: opts.until ?? 'any', events: collected, seq, digest } };
-      }
+      shown = decisions;
     }
   }
 }
@@ -521,8 +544,8 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool(
     'wait',
     {
-      description: `Block until something happens. Returns events after afterSeq (default: now), the latest seq, and a digest (openQuestions, awaitingReview, finished, stalled, stuck, pausedReason, deferred: the count of ready tasks held back by scope overlap, needsConfig: configuration keys still unresolved, with checkCommand meaning submitted work is held until configure sets it, outboxPending, trackerErrors, profileHeld: per runner kind the tasks held by the profile hold, with the keys missing and the count of tasks, runnerUnavailable: requested spawn profiles whose runner is confirmed missing, with held and parked counts and proposed alternative selectors (none applied), workByKind: per runner kind { verdict, claimable, preparing, working } as in status). until: question | review | finished | stalled | any; any also returns on launch.stuck, launch.unstuck, and budget.exceeded. timeoutMs default ${WAIT_DEFAULT_MS}, cap ${WAIT_CAP_MS}. A milestone's submitted transition event comes cut like the review index (diffStat cut to review.statLines file lines, each closure summary cut to review.summaryChars with summaryLength, and an omitted list); the review tool holds the rest. Loop on this instead of polling status.`,
-      inputSchema: { afterSeq: z.number().int().nonnegative().optional(), timeoutMs: z.number().int().nonnegative().optional(), until: z.enum(['question', 'review', 'finished', 'stalled', 'any']).optional() },
+      description: `Block until something happens. Returns events after afterSeq (default: now), the latest seq, and a digest (openQuestions, awaitingReview, finished, stalled, stuck, pausedReason, deferred: the count of ready tasks held back by scope overlap, needsConfig: configuration keys still unresolved, with checkCommand meaning submitted work is held until configure sets it, outboxPending, outboxReady: an enabled tracker has a listable effect, trackerEnabled, trackerAnswersFromComments, trackerErrors, profileHeld: per runner kind the tasks held by the profile hold, with the keys missing and the count of tasks, runnerUnavailable: requested spawn profiles whose runner is confirmed missing, with held and parked counts and proposed alternative selectors (none applied), workByKind: per runner kind { verdict, claimable, preparing, working } as in status). until: question | review | finished | stalled | actionable | any; actionable monitors spawn runs for operator decisions, pending tracker work or termination, omits routine events and advances seq over them. Read outbox only when outboxReady. Use any for detailed progress; any also returns on launch.stuck, launch.unstuck, and budget.exceeded. timeoutMs default ${WAIT_DEFAULT_MS}, cap ${WAIT_CAP_MS}. A milestone's submitted transition event comes cut like the review index (diffStat cut to review.statLines file lines, each closure summary cut to review.summaryChars with summaryLength, and an omitted list); the review tool holds the rest. Loop on this instead of polling status.`,
+      inputSchema: { afterSeq: z.number().int().nonnegative().optional(), timeoutMs: z.number().int().nonnegative().optional(), until: z.enum(['question', 'review', 'finished', 'stalled', 'actionable', 'any']).optional() },
     },
     async (a, c) => guarded(() => c.wait(a)),
   );

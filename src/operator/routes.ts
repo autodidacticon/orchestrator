@@ -18,7 +18,7 @@ import { logPath } from '../runner/subprocess.js';
 import { type OutboxEffect, setTracker, trackerOf } from '../state/store.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
-import { policyReport } from '../tracker/policy.js';
+import { policyReport, trackerEnabled } from '../tracker/policy.js';
 import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
 import { codexSessionSchema } from '../runs/session.js';
@@ -26,8 +26,26 @@ import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
 import { metricsResponse } from './metrics.js';
 
+/** The digest and outbox use the same durable page and current assignment checks. */
+function listableEffects(orch: Orchestrator, afterId: number, limit: number) {
+  const upTo = orch.store.durability().outboxId;
+  return orch.store.listOutbox({ status: 'pending', afterId, limit }).filter((e) => e.id <= upTo && (e.kind !== 'assign' || ownershipRequestCurrent(orch, e)));
+}
+
+function outboxReady(orch: Orchestrator, enabled: boolean, pending: number): boolean {
+  return enabled && pending > 0 && listableEffects(orch, 0, 50).length > 0;
+}
+
 export function digestOf(orch: Orchestrator): Record<string, unknown> {
-  const tracker = { outboxPending: orch.store.countOutbox('pending'), trackerErrors: orch.trackerErrors() };
+  const enabled = trackerEnabled(orch.config, orch.store);
+  const outboxPending = orch.store.countOutbox('pending');
+  const tracker = {
+    trackerEnabled: enabled,
+    trackerAnswersFromComments: orch.config.tracker.answersFromComments,
+    outboxPending,
+    outboxReady: outboxReady(orch, enabled, outboxPending),
+    trackerErrors: orch.trackerErrors(),
+  };
   /** Keys still unresolved; `checkCommand` here means submitted work is held until it is set. See specs/operator-control "Status report: configuration". */
   const needsConfig = orch.effective().needsConfig;
   if (!orch.hasGraph()) return { graphLoaded: false, openQuestions: [], awaitingReview: [], finished: false, stalled: false, running: [], blocked: [], stuck: [], pausedReason: orch.pausedReason(), proposals: [], claimable: 0, claimableByKind: zeroByKind(), preparing: 0, preparingByKind: zeroByKind(), workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()), deferred: 0, unmeteredLaunches: 0, needsConfig, profileHeld: [], runnerUnavailable: [], ownershipPending: [], ...tracker };
@@ -460,9 +478,12 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
       const upTo = orch.store.durability().eventSeq;
       return { upTo, events: orch.store.listEvents({ afterSeq: after, kinds, limit }).filter((e) => e.seq <= upTo) };
     };
+    // Effects can become durable independently of the event cursor.
+    const wakeOnOutbox = query['wakeOnOutbox'] === 'true';
     let read = durableEvents();
     // A draining server ends the wait and answers what it has. See specs/operator-control "Container mode: in-flight requests drained".
     while (read.events.length === 0 && Date.now() < deadline && !server.draining) {
+      if (wakeOnOutbox && outboxReady(orch, trackerEnabled(orch.config, orch.store), orch.store.countOutbox('pending'))) break;
       await new Promise((r) => setTimeout(r, 200));
       read = durableEvents();
     }
@@ -537,9 +558,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
   server.addRoute('GET', /^\/v1\/outbox$/, async (_req, query) => {
     const after = Number(query['after'] ?? 0);
     const limit = Math.max(1, Math.min(500, Number(query['limit'] ?? 50)));
-    // Only durable effects: the operator writes to the tracker from this listing. See specs/state-backend "Reads".
-    const upTo = orch.store.durability().outboxId;
-    const effects = orch.store.listOutbox({ status: 'pending', afterId: Number.isFinite(after) ? after : 0, limit }).filter((e) => e.id <= upTo && (e.kind !== 'assign' || ownershipRequestCurrent(orch, e)));
+    const effects = listableEffects(orch, Number.isFinite(after) ? after : 0, limit);
     return { status: 200, body: { effects, policy: policyReport(orch.config, orch.store) } };
   });
   server.addRoute('POST', /^\/v1\/outbox\/([^/]+)\/ack$/, async (_req, body, [idStr]) => {

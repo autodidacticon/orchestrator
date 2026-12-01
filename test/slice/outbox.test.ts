@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setTracker } from '../../src/state/store.js';
 import type { Config } from '../../src/config.js';
 import { makeSlice, type SliceHarness } from './harness.js';
 
@@ -29,6 +30,9 @@ describe('outbox routes', () => {
     await h.orch.tick();
     expect(h.orch.status().byStatus.running.sort()).toEqual(['T1', 'T2']);
 
+    expect((await http(h, 'GET', '/v1/events')).body['digest']).toMatchObject({
+      trackerEnabled: true, trackerAnswersFromComments: true, outboxPending: 2, outboxReady: true,
+    });
     const list = await http(h, 'GET', '/v1/outbox');
     expect(list.status).toBe(200);
     const effects = list.body['effects'] as Array<{ id: number; taskId: string; kind: string; status: string; payload: Record<string, unknown> }>;
@@ -74,7 +78,7 @@ describe('outbox routes', () => {
     const status = await http(h, 'GET', '/v1/status');
     expect(status.body).toMatchObject({ outboxPending: 0, trackerErrors: [{ id: second!.id, taskId: 'T2', kind: 'setState', attempts: 3, error: 'workflow has no started state' }] });
     const events = await http(h, 'GET', '/v1/events?after=0&limit=1');
-    expect(events.body['digest']).toMatchObject({ outboxPending: 0, trackerErrors: [{ id: second!.id }] });
+    expect(events.body['digest']).toMatchObject({ outboxReady: false, outboxPending: 0, trackerErrors: [{ id: second!.id }] });
 
     expect((await http(h, 'POST', '/v1/outbox/999/ack', { result: {} })).status).toBe(404);
     expect((await http(h, 'POST', '/v1/outbox/999/nack', { error: 'x' })).status).toBe(404);
@@ -107,11 +111,25 @@ describe('outbox routes', () => {
     expect(h.store.listEvents({ kind: 'tracker.recorded' })).toHaveLength(2);
   });
 
+  it('wakes a long poll when a tracker effect becomes listable without advancing the event cursor', async () => {
+    h = await makeSlice({ graph: G, config: { tracker: { ...tracker, enabled: 'auto' } } });
+    const seq = h.store.durability().eventSeq;
+    const count = vi.spyOn(h.store, 'countOutbox');
+    const waiting = http(h, 'GET', '/v1/events?after=' + seq + '&wait=10000&wakeOnOutbox=true');
+    await vi.waitFor(() => expect(count).toHaveBeenCalledWith('pending'));
+    setTracker(h.store, { kind: 'linear', workspace: 'acme', recordedAt: Date.now() });
+    const id = h.store.insertOutbox({ sourceSeq: seq, taskId: 'T1', kind: 'comment', payload: { body: 'done' }, createdAt: 1 });
+    expect((await waiting).body).toMatchObject({ events: [], seq, digest: { trackerEnabled: true, outboxReady: true } });
+    expect((await http(h, 'GET', '/v1/outbox')).body['effects']).toMatchObject([{ id }]);
+    expect((await http(h, 'POST', '/v1/outbox/' + id + '/ack', { result: { commentId: 'c1' } })).status).toBe(200);
+    expect((await http(h, 'GET', '/v1/events')).body['digest']).toMatchObject({ outboxReady: false });
+  });
+
   it('a run with no tracker recorded and auto mode produces no effects', async () => {
     h = await makeSlice({ graph: G, config: { tracker: { ...tracker, enabled: 'auto' }, leaseTtlMs: 60_000 } });
     await h.orch.tick();
     expect(h.orch.status().byStatus.running.sort()).toEqual(['T1', 'T2']);
     expect((await http(h, 'GET', '/v1/outbox')).body).toMatchObject({ effects: [], policy: { enabled: false, mode: 'auto' } });
-    expect(h.orch.status().outboxPending).toBe(0);
+    expect((await http(h, 'GET', '/v1/events')).body['digest']).toMatchObject({ trackerEnabled: false, outboxPending: 0, outboxReady: false });
   });
 });
