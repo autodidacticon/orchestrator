@@ -8,7 +8,9 @@
 Both arms get the same requirements, model, effort, aggregate token budget and deadline. The held integration check grades each arm after it has stopped.
 
 ```sh
-# Opt-in: real arms spend model tokens and need a logged-in codex.
+# Build the isolated Linux runtime once, using only the Dockerfile directory.
+docker build -t orchestrator-benchmark:local test/benchmark/container
+# Real arms spend model tokens and need a logged-in codex.
 npm run bench:compare -- run --live --arms single,orchestrated --model gpt-6-astra --effort low \
   --budget-tokens 2000000 --deadline-ms 3600000 --repeats 3 \
   [--budget-usd 5 --price-in 1.25 --price-out 10 --price-cached 0.125] \
@@ -53,7 +55,24 @@ A driver failure, or a driver that does not stop within the grace after an abort
 The drivers:
 
 - **single:** `codex exec --json -s workspace-write` in the arm's repository, under a fresh `CODEX_HOME` that holds only `auth.json`. The prompt is a fixed preamble followed by the requirements verbatim. Work the agent leaves uncommitted is committed to `main` by the driver; `evidence.committedByHarness` records this. If that commit fails, the arm is an `error`: it is never graded on the stubs.
-- **orchestrated:** `test/plugin-eval/install.ts` installs the selected plugin into a fresh `CODEX_HOME`, as the plugin eval harness does. A mismatch is an error. Then a read-only coordinator `codex exec` session is told to use the run skill: start in spawn mode with the given model and effort, import the graph, answer questions, wait for `finished`, and stop. The prompt carries the same requirements verbatim. After the coordinator exits or is stopped, the driver stops every daemon under the arm's `ORCH_HOME` with `reap`, so nothing acts while the held check runs.
+- **orchestrated:** `test/plugin-eval/install.ts` installs the selected plugin into a fresh `CODEX_HOME`, as the plugin eval harness does. A mismatch is an error. Then a read-only coordinator `codex exec` session is told to use the run skill: start in spawn mode with the given model and effort, import the graph, answer questions, wait for `finished`, and stop. The prompt carries the same requirements verbatim. The coordinator, MCP server, daemon and all workers run inside the same arm container. Removing it terminates every descendant, including detached workers.
+
+### Filesystem isolation
+
+Each arm needs a local Linux-container Docker engine on a Unix host, the locally built image, and support for unprivileged user namespaces inside the container. Both arms run as the host UID with all outer capabilities dropped, a read-only image, a private PID namespace, fresh home and private temporary storage. The arm mounts its disposable public Git tree and fresh Codex home. The orchestrated arm also mounts the installed plugin marketplace, graph and its own run state. The image build uses Node, Git and a pinned Linux Codex CLI. The container has network access for the model. Its filesystem excludes the host checkout, Docker socket, evaluator, other arm and original Git object store.
+
+Codex retains its inner read-only coordinator and workspace-write coding sandboxes. The arm seccomp profile derives from [Moby's default profile](https://github.com/moby/profiles/blob/a0fa70805f742f7da15b367770d802ea2a86c68b/seccomp/default.json) and permits the namespace and mount operations bubblewrap uses inside its unprivileged user namespace. A host that disallows the container or nested sandbox records an error. Build the image from the supplied directory on a trusted local engine.
+
+After removal the harness exports only `main` as a Git bundle from the candidate repository. It imports those objects into its clean evaluator repository. The held driver executes the resulting candidate inside a separate read-only, network-disabled container with only the prepared public tree and committed source mounted.
+
+The bounded regression uses empty test credentials and scripted turns. It opens existing held file paths and reads public inputs with the real Codex shell sandbox in both arms and a daemon-spawned worker. Omitting the opt-in skips these Docker tests.
+
+```sh
+npm ci --ignore-scripts
+npm run build
+docker build -t orchestrator-benchmark:local test/benchmark/container
+ORCH_TEST_PG=off ORCH_BENCHMARK_DOCKER_TEST=1 npm test -- test/benchmark/live-driver.test.ts test/benchmark/compare.test.ts test/evaluation/benchmark-fixture.test.ts
+```
 
 ## Accounting
 
@@ -118,5 +137,4 @@ The summary lists each excluded repeat with its reasons. When no valid pair rema
 
 ## Limits
 
-- The Codex sandboxes keep the agents from writing outside their workspaces, but they can read the disk, including the checkout's `test/fixtures/benchmark/*/held`. Nothing in a workspace or prompt names the checkout. The runner does not keep an agent from reading it.
 - Each live coordinator chooses its own `start` arguments. The pair's model and effort are checked against every launch row, and a mismatch invalidates the pair.

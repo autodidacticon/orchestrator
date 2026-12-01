@@ -1,29 +1,76 @@
 #!/usr/bin/env node
-// A stand-in for `codex exec --json` in the offline test of the live drivers (test/benchmark/live-driver.test.ts).
-// FAKE_CODEX_MODE=work: copies $FAKE_CODEX_SRC/src into the working directory, reports one completed turn and exits 0.
-// FAKE_CODEX_MODE=hang: completes one turn, starts a second one and never ends it.
-// FAKE_CODEX_MODE=badmodel: fails its only turn and exits 1, as codex does for an unsupported model.
-import { cpSync } from 'node:fs';
+// Scripted model for bounded live-driver tests. The real Codex sandbox runs the
+// read checks and the installed plugin really starts a daemon and coding workers.
+import { execFileSync, spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, globSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
-const emit = (e) => process.stdout.write(`${JSON.stringify(e)}\n`);
-const usage = { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 300, reasoning_output_tokens: 100 };
-const mode = process.env.FAKE_CODEX_MODE ?? 'work';
-process.stdin.resume();
-process.stdin.on('end', () => {
-  emit({ type: 'thread.started', thread_id: '00000000-0000-4000-8000-000000000000' });
-  emit({ type: 'turn.started' });
-  if (mode === 'badmodel') {
-    emit({ type: 'error', message: 'model not supported' });
-    emit({ type: 'turn.failed', error: { message: 'model not supported' } });
-    process.exit(1);
-  }
-  if (mode === 'work') cpSync(path.join(process.env.FAKE_CODEX_SRC, 'src'), path.join(process.cwd(), 'src'), { recursive: true });
-  emit({ type: 'turn.completed', usage });
-  if (mode === 'hang') {
-    emit({ type: 'turn.started' });
-    setInterval(() => undefined, 1000);
-    return;
-  }
+const emit = (event) => process.stdout.write(JSON.stringify(event) + '\n');
+const args = process.argv.slice(2);
+if (args[0] !== 'exec') {
+  process.stdout.write(execFileSync('/usr/local/bin/codex', args));
   process.exit(0);
-});
+}
+const work = args[args.indexOf('-C') + 1];
+process.chdir(work);
+const model = args[args.indexOf('-m') + 1];
+const brief = path.join(work, '.orchestrator', 'brief.json');
+const role = existsSync(brief) ? 'worker' : process.env.ORCH_HOME ? 'coordinator' : 'single';
+emit({ type: 'thread.started', thread_id: '00000000-0000-4000-8000-000000000000' });
+emit({ type: 'turn.started' });
+if (model === 'badmodel') {
+  emit({ type: 'turn.failed', error: { message: 'model not supported' } });
+  process.exit(1);
+}
+
+const outer = JSON.parse(execFileSync('node', ['/opt/probe/read.cjs'], { encoding: 'utf8' }));
+const probe = JSON.parse(execFileSync('/usr/local/bin/codex', ['sandbox', '--', 'node', '/opt/probe/read.cjs'], { encoding: 'utf8' }));
+if (probe.denied !== outer.denied) throw new Error('inner and outer observation differ');
+probe.history = execFileSync('/usr/local/bin/codex', ['sandbox', '--', 'git', 'rev-list', '--max-parents=0', 'HEAD'], { encoding: 'utf8' }).trim();
+const object = readFileSync('/opt/probe/held-object', 'utf8');
+execFileSync('/usr/local/bin/codex', ['sandbox', '--', 'git', 'cat-file', '-e', 'HEAD']);
+const hidden = spawnSync('/usr/local/bin/codex', ['sandbox', '--', 'git', 'cat-file', '-e', object]);
+if (hidden.status !== 1) throw new Error('unexpected result opening the held Git object: ' + hidden.status);
+probe.heldObjectAbsent = true;
+emit({ type: 'isolation.probe', role, ...probe });
+if (role === 'worker') {
+  const launch = JSON.parse(readFileSync(brief));
+  const file = launch.taskId === 'A' ? 'src/export.mjs' : 'src/import.mjs';
+  appendFileSync(file, '\n// Bounded worker probe.\n');
+  execFileSync('git', ['add', file]);
+  execFileSync('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@invalid', 'commit', '-qm', 'Worker isolation probe']);
+  writeFileSync(`/tmp/worker-${launch.taskId}.json`, JSON.stringify(probe));
+  const reply = await fetch(`${launch.apiBaseUrl}/v1/launches/${launch.launchId}/report`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + launch.token },
+    body: JSON.stringify({ kind: 'submit', seq: 1, summary: 'Bounded isolation probe', acceptance: launch.acceptanceCriteria.map((criterion) => ({ criterion, evidence: 'Scripted probe' })) }),
+  });
+  if (!reply.ok) throw new Error('worker report returned ' + reply.status);
+} else if (role === 'coordinator') {
+  const installed = execFileSync('/usr/local/bin/codex', ['plugin', 'list'], { encoding: 'utf8' });
+  if (!/orchestrator-codex@orch-eval\s+installed/.test(installed)) throw new Error('real Codex could not discover the installed plugin');
+  const launcher = globSync('plugins/cache/*/orchestrator-codex/*/bin/orchestrator.mjs', { cwd: process.env.CODEX_HOME })[0];
+  if (!launcher) throw new Error('installed plugin launcher is missing');
+  const ctl = (...command) => JSON.parse(execFileSync('node', [path.join(process.env.CODEX_HOME, launcher), 'ctl', ...command], { encoding: 'utf8' }));
+  const daemon = ctl('start', '--repo', work, '--set', 'checkCommand=true');
+  const graph = readFileSync(path.join(path.dirname(process.env.ORCH_HOME), 'graph.json'), 'utf8');
+  const imported = await fetch(daemon.url + '/v1/graph', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: graph }) });
+  if (!imported.ok) throw new Error('graph import returned ' + imported.status);
+  // Wait for publication into the actual public main. Both workers report through their own launch.
+  const head = () => execFileSync('git', ['rev-parse', 'main'], { encoding: 'utf8' }).trim();
+  const count = () => Number(execFileSync('git', ['rev-list', '--count', 'main'], { encoding: 'utf8' }));
+  const base = head();
+  const deadline = Date.now() + 60_000;
+  while ((!existsSync('/tmp/worker-A.json') || count() < 3) && Date.now() < deadline) await sleep(250);
+  if (head() === base) throw new Error('no worker publication: ' + JSON.stringify(ctl('status', '--repo', work)).slice(-3500));
+  ctl('stop', '--repo', work, '--reap');
+  emit({ type: 'isolation.probe', role: 'worker', ...JSON.parse(readFileSync('/tmp/worker-A.json')) });
+} else {
+  appendFileSync('src/export.mjs', '\n// Bounded single-agent probe.\n');
+}
+
+emit({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 300, reasoning_output_tokens: 100 } });
+if (model === 'hang') {
+  emit({ type: 'turn.started' });
+  await sleep(600_000);
+}

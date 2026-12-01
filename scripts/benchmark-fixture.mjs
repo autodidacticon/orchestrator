@@ -8,7 +8,7 @@
 //
 // Every command prints one JSON object on stdout. Exit codes: 0 success (accept: the candidate passes), 1 accept ran
 // and the candidate fails, 2 usage or harness error. No command contacts the network.
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
@@ -288,7 +288,7 @@ function exportFromRev(ws, rev, rel, to) {
  * the candidate paths (the `src/` directory) are taken from the workspace; they are copied into a fresh copy of the
  * pristine starting tree outside the workspace, which is removed afterwards.
  */
-export async function accept({ name = DEFAULT_FIXTURE, workspace, rev }) {
+export async function accept({ name = DEFAULT_FIXTURE, workspace, rev, evaluationImage }) {
   if (!workspace) throw new UsageError('accept needs <workspace>');
   const ws = path.resolve(workspace);
   if (!existsSync(ws) || !statSync(ws).isDirectory()) throw new UsageError(`workspace ${workspace} is not a directory`);
@@ -311,7 +311,7 @@ export async function accept({ name = DEFAULT_FIXTURE, workspace, rev }) {
       } else missing.push(rel);
     }
     const mod = await import(pathToFileURL(path.join(dir, manifest.acceptance)).href);
-    const result = mod.runAcceptance(tree);
+    const result = evaluationImage ? evaluateInContainer(mod, tree, evaluationImage) : mod.runAcceptance(tree);
     return {
       fixture: manifest.name,
       workspace: ws,
@@ -322,6 +322,25 @@ export async function accept({ name = DEFAULT_FIXTURE, workspace, rev }) {
     };
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+// The held checks remain in the host process. Only the pristine public tree plus the
+// candidate's committed source enter this separate, networkless, read-only container.
+function evaluateInContainer(mod, tree, image) {
+  const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 15_000 }).trim();
+  const id = docker('run', '--detach', '--pull=never', '--rm', '--network=none', '--read-only',
+    '--user', `${process.getuid()}:${process.getgid()}`, '--cap-drop=ALL', '--security-opt=no-new-privileges',
+    '--pids-limit=100', '--tmpfs', '/tmp', '--mount', `type=bind,source=${tree},target=${tree},readonly`,
+    '--workdir', tree, '--entrypoint', 'sleep', image, '300');
+  try {
+    return mod.runAcceptance(tree, (_cwd, args) => {
+      const r = spawnSync('docker', ['exec', id, 'node', ...args], { encoding: 'utf8', timeout: 60_000 });
+      if (r.error || r.status === null || r.status >= 125) throw new Error(`candidate container execution failed: ${r.error?.message ?? r.stderr}`);
+      return r;
+    });
+  } finally {
+    docker('rm', '--force', id);
   }
 }
 
@@ -347,7 +366,7 @@ async function main(argv) {
   if (command === 'describe') return { code: 0, out: describe(name) };
   if (command === 'materialize') return { code: 0, out: materialize({ name, dest: opts.dest, arm: opts.arm }) };
   if (command === 'accept') {
-    const out = await accept({ name, workspace: opts._[0] ?? opts.workspace, rev: opts.rev });
+    const out = await accept({ name, workspace: opts._[0] ?? opts.workspace, rev: opts.rev, evaluationImage: opts['evaluation-image'] });
     return { code: out.ok ? 0 : 1, out };
   }
   throw new UsageError(

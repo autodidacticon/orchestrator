@@ -11,7 +11,7 @@
  */
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -75,6 +75,7 @@ export interface ArmRun {
 
 export interface ArmDriver {
   arm: Arm;
+  evaluationImage?: string;
   run(ctx: ArmContext): Promise<ArmRun>;
 }
 
@@ -113,8 +114,8 @@ export async function hiddenCheckIdentity(fixture?: string): Promise<ArmInputs['
 }
 
 /** Run the held acceptance command on `rev` of the workspace, in a child process, after the arm has stopped. */
-export function runAccept(workspace: string, rev = 'main', fixture?: string): Acceptance {
-  const args = [FIXTURE_SCRIPT, 'accept', workspace, '--rev', rev, ...(fixture ? ['--fixture', fixture] : [])];
+export function runAccept(workspace: string, rev = 'main', fixture?: string, image?: string): Acceptance {
+  const args = [FIXTURE_SCRIPT, 'accept', workspace, '--rev', rev, ...(fixture ? ['--fixture', fixture] : []), ...(image ? ['--evaluation-image', image] : [])];
   const r = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: 300_000, maxBuffer: 64 * 1024 * 1024 });
   const code = r.status ?? 2;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -169,7 +170,7 @@ export async function runArm(o: CompareOptions, driver: ArmDriver, repeat: numbe
   const timer = setTimeout(() => ac.abort('timeout'), o.deadlineMs);
   timer.unref?.();
   const ctx: ArmContext = {
-    arm, repeat, workspace: m.dest, scratch, logDir, requirements: m.requirements, ...(m.graph ? { graph: m.graph } : {}),
+    arm, repeat, workspace: m.dest, scratch: realpathSync(scratch), logDir, requirements: m.requirements, ...(m.graph ? { graph: m.graph } : {}),
     model: o.model, effort: o.effort, budget: o.budget, deadlineAt, signal: ac.signal,
     reportUsage(p) {
       parts = p;
@@ -217,7 +218,7 @@ export async function runArm(o: CompareOptions, driver: ArmDriver, repeat: numbe
   else [outcome, reason] = ['completed', 'the arm finished'];
   if (outcome !== 'exhausted' && budget.exhausted && outcome === 'completed') reason += ` (its usage reached the budget: ${usage.tokens} of ${o.budget.tokens} tokens)`;
   // Graded only after execution: the held check never runs while an agent of the arm can still act.
-  const acceptance = runAccept(m.dest, 'main', o.fixture);
+  const acceptance = runAccept(m.dest, 'main', o.fixture, driver.evaluationImage);
   // An arm that never reached its agent spent all its time in setup.
   const start = agentAt ?? end;
   return {

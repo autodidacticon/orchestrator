@@ -97,6 +97,7 @@ node --import tsx test/evaluation/plugin/report/compare.ts --live \
   --baseline "$work/baseline" --candidate "$work/candidate" --case review-label-a,review-label-b \
   --repeat 1 --seed 17 --model gpt-6-astra --effort low --deadline-ms 300000 --out "$work/live-review"
 node scripts/summarize-operator-evals.mjs "$work/live-review"
+docker build -t orchestrator-benchmark:local test/benchmark/container
 npm run bench:compare -- run --live --arms single,orchestrated --model gpt-6-astra --effort low \
   --plugin "$work/candidate" --repeats 1 --budget-tokens 3000000 --deadline-ms 1500000 --out "$work/live-pair"
 npm run bench:compare -- summarize "$work/live-pair/pairs.jsonl"

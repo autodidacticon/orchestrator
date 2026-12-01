@@ -13,14 +13,15 @@
  * group when the runner aborts.
  */
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { TOOL_NAMES } from '../../src/operator/mcp-server.js';
-import { listRuns, stopDaemon } from '../../src/runs/lifecycle.js';
+import { armContainer, BENCHMARK_IMAGE, isolatedWorkerParts } from './isolation.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import { installForCodex, type PluginSelection, withApprovals } from '../plugin-eval/install.js';
 import type { Tokens, UsagePart } from './compare.js';
+import { workerParts as readWorkerParts } from './worker-parts.js';
 import type { ArmContext, ArmDriver, ArmRun } from './runner.js';
 
 export interface Price {
@@ -43,54 +44,8 @@ export function withCost(parts: UsagePart[], price: Price | undefined): UsagePar
   return parts.map((p) => (p.known && p.costUsd === undefined ? { ...p, costUsd: priceTokens(p.tokens, price) } : p));
 }
 
-/**
- * A launch row's tokens in the comparison's convention (the `codex exec` stream's): `input` includes cached input, and
- * `output` includes reasoning. Every stored row counts cached input inside `input` (`priceUsage` subtracts it). The
- * spawned Codex runner (`usageSource: codex`) stores Codex's `output_tokens`, which already include reasoning. The
- * other readers (the native Codex adapter, posted worker usage) store reasoning apart from `output`, so it is added
- * back here.
- */
-export function normalizeStoredTokens(t: { input: number; cachedInput?: number; output: number; reasoningOutput?: number }, source: string | undefined): Tokens {
-  const reasoning = t.reasoningOutput ?? 0;
-  const output = source === 'codex' ? t.output : t.output + reasoning;
-  return { input: t.input, output, ...(t.cachedInput !== undefined ? { cachedInput: t.cachedInput } : {}), ...(t.reasoningOutput !== undefined ? { reasoningOutput: t.reasoningOutput } : {}) };
-}
-
-/** The run's launches as usage parts: every launch, retries and failures included; one without usage is unknown. */
-export function workerParts(orchHome: string): { parts: UsagePart[]; questions: number; events: Record<string, number>; launches: Array<Record<string, unknown>> } {
-  const parts: UsagePart[] = [];
-  const events: Record<string, number> = {};
-  const launches: Array<Record<string, unknown>> = [];
-  let questions = 0;
-  const runs = path.join(orchHome, 'runs');
-  if (!existsSync(runs)) return { parts, questions, events, launches };
-  for (const d of readdirSync(runs).sort()) {
-    const file = path.join(runs, d, 'store.sqlite');
-    if (!existsSync(file)) continue;
-    const store = new SqliteStore(file);
-    try {
-      for (const l of store.listLaunches()) {
-        const id = `${l.taskId}/${l.launchId}`;
-        launches.push({ id, status: l.status, runner: l.runner, model: l.model, effort: l.effort, endReason: l.endReason, tokens: l.tokens, costUsd: l.costUsd, usageSource: l.usageSource });
-        const who = { role: 'worker' as const, id, ...(l.model ? { model: l.model } : {}), ...(l.effort ? { effort: l.effort } : {}) };
-        if (l.tokens) {
-          parts.push({ ...who, known: true, tokens: normalizeStoredTokens(l.tokens, l.usageSource), ...(l.costUsd !== undefined ? { costUsd: l.costUsd } : {}) });
-        } else if (l.status === 'live' || l.status === 'claimable' || l.status === 'preparing' || l.status === 'launching') {
-          parts.push({ ...who, known: false, reason: `launch is ${l.status}; its usage is recorded only when it ends` });
-        } else {
-          parts.push({ ...who, known: false, reason: `launch ${l.status}${l.endReason ? ` (${l.endReason})` : ''} recorded no usage` });
-        }
-      }
-      for (const e of store.listEvents()) {
-        events[e.kind] = (events[e.kind] ?? 0) + 1;
-        if (e.kind === 'agent.block') questions++;
-      }
-    } finally {
-      store.close();
-    }
-  }
-  return { parts, questions, events, launches };
-}
+export { normalizeStoredTokens } from './worker-parts.js';
+export const workerParts = (orchHome: string) => readWorkerParts(orchHome, SqliteStore);
 
 /** A fresh CODEX_HOME holding only the user's auth.json, so user config and plugins do not leak into an arm. */
 function freshCodexHome(dir: string): string {
@@ -110,9 +65,8 @@ interface CodexSession {
 }
 
 /** One `codex exec --json` session; usage from `turn.completed`, reported through `onUsage` as it arrives. */
-function codexSession(o: { label: string; role: UsagePart['role']; cwd: string; env: NodeJS.ProcessEnv; model: string; effort: string; sandbox: string; prompt: string; logFile: string; onUsage: () => void }): CodexSession {
-  const args = ['exec', '--json', '--skip-git-repo-check', '-C', o.cwd, '-m', o.model, '-c', `model_reasoning_effort=${JSON.stringify(o.effort)}`, '-s', o.sandbox, '-'];
-  const child: ChildProcess = spawn('codex', args, { cwd: o.cwd, env: o.env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
+function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmContext; container: ReturnType<typeof armContainer>; prompt: string; logFile: string; onUsage: () => void }): CodexSession {
+  const child: ChildProcess = spawn('docker', o.container.args, { stdio: ['pipe', 'pipe', 'pipe'], detached: true });
   const acc: Record<string, number> = {};
   let sawUsage = false;
   // A turn started and not completed, or a failed turn: its usage is never reported, so the final usage is unknown.
@@ -179,7 +133,7 @@ function codexSession(o: { label: string; role: UsagePart['role']; cwd: string; 
       if (final && openTurn) return { role: o.role, id: o.label, known: false, reason: `codex exec was stopped during a turn, whose usage is never reported (${sawUsage ? 'earlier turns reported some' : 'no turn completed'})` };
       if (final && failedTurns) return { role: o.role, id: o.label, known: false, reason: `${failedTurns} turn(s) failed; codex exec reports no usage for a failed turn` };
       return sawUsage
-        ? { role: o.role, id: o.label, model: o.model, effort: o.effort, known: true, tokens: { input: acc['input_tokens'] ?? 0, output: acc['output_tokens'] ?? 0, cachedInput: acc['cached_input_tokens'], reasoningOutput: acc['reasoning_output_tokens'] } }
+        ? { role: o.role, id: o.label, model: o.ctx.model, effort: o.ctx.effort, known: true, tokens: { input: acc['input_tokens'] ?? 0, output: acc['output_tokens'] ?? 0, cachedInput: acc['cached_input_tokens'], reasoningOutput: acc['reasoning_output_tokens'] } }
         : { role: o.role, id: o.label, known: false, reason: 'codex exec reported no turn.completed usage (stopped before a turn completed, or failed)' };
     },
     async stop() {
@@ -221,6 +175,8 @@ export function orchestratedPrompt(ctx: Pick<ArmContext, 'workspace' | 'requirem
 }
 
 export interface LiveOptions {
+  /** A trusted local image built from test/benchmark/container. */
+  image?: string;
   /** Price for every part of both arms (Codex reports tokens, not cost); without it cost stays unknown. */
   price?: Price;
 }
@@ -228,31 +184,25 @@ export interface LiveOptions {
 export function codexSingleArm(opts: LiveOptions = {}): ArmDriver {
   return {
     arm: 'single',
+    evaluationImage: opts.image ?? BENCHMARK_IMAGE,
     async run(ctx): Promise<ArmRun> {
       const codexHome = freshCodexHome(path.join(ctx.scratch, 'codex-home'));
       const logFile = path.join(ctx.logDir, 'single.jsonl');
       let s: CodexSession | undefined;
       const report = () => s && ctx.reportUsage(withCost([s.usage()], opts.price));
+      const container = armContainer(ctx, opts.image ?? BENCHMARK_IMAGE, codexHome);
       ctx.agentStarted();
-      s = codexSession({ label: 'single', role: 'agent', cwd: ctx.workspace, env: { ...process.env, CODEX_HOME: codexHome }, model: ctx.model, effort: ctx.effort, sandbox: 'workspace-write', prompt: singlePrompt(ctx), logFile, onUsage: () => report() });
+      s = codexSession({ label: 'single', role: 'agent', ctx, container, prompt: singlePrompt(ctx), logFile, onUsage: () => report() });
       const onAbort = () => void s!.stop();
       ctx.signal.addEventListener('abort', onAbort, { once: true });
-      const exit = await s.done;
-      ctx.signal.removeEventListener('abort', onAbort);
+      if (ctx.signal.aborted) onAbort();
+      const exit = await s.done.finally(() => {
+        ctx.signal.removeEventListener('abort', onAbort);
+        container.remove();
+      });
       // The agent may leave its work uncommitted (the sandbox can refuse writes under .git): commit it so `main` is judged.
-      let committedByHarness = false;
-      let commitError: string | undefined;
-      try {
-        if (git(ctx.workspace, 'status', '--porcelain')) {
-          git(ctx.workspace, 'add', '-A');
-          git(ctx.workspace, '-c', 'user.name=benchmark', '-c', 'user.email=benchmark@invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-q', '--no-verify', '-m', 'benchmark: work left uncommitted by the single agent');
-          committedByHarness = true;
-        }
-      } catch (err) {
-        // Grading `main` without the agent's work would judge the stubs: the arm is an error instead.
-        commitError = `the harness could not commit the work the agent left uncommitted: ${err instanceof Error ? err.message : String(err)}`;
-      }
-      const error = commitError ?? (exit.code !== 0 && !ctx.signal.aborted ? `codex exec exited ${exit.code ?? exit.signal}` : undefined);
+      const committedByHarness = container.collect();
+      const error = exit.code !== 0 && !ctx.signal.aborted ? `codex exec exited ${exit.code ?? exit.signal}` : undefined;
       return {
         parts: withCost([s.usage(true)], opts.price),
         observed: [{ role: 'agent', id: 'single', model: ctx.model, effort: ctx.effort }],
@@ -276,6 +226,7 @@ function safe<T>(f: () => T): T | string {
 export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {}): ArmDriver {
   return {
     arm: 'orchestrated',
+    evaluationImage: opts.image ?? BENCHMARK_IMAGE,
     async run(ctx): Promise<ArmRun> {
       const inst = await installForCodex(sel, ctx.scratch, process.env, ctx.deadlineAt);
       if (inst.mismatch) throw new Error(`installed plugin does not match the selection: ${inst.mismatch}`);
@@ -292,19 +243,19 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
       appendFileSync(path.join(ctx.workspace, '.git', 'info', 'exclude'), '\norchestrator.yaml\n');
       const graphFile = path.join(ctx.scratch, 'graph.json');
       writeFileSync(graphFile, `${JSON.stringify(ctx.graph, null, 2)}\n`);
-      const env = { ...process.env, CODEX_HOME: inst.codexHome, ORCH_HOME: orchHome };
       const logFile = path.join(ctx.logDir, 'coordinator.jsonl');
       let s: CodexSession | undefined;
       let workers: ReturnType<typeof workerParts> = { parts: [], questions: 0, events: {}, launches: [] };
       const report = () => {
         if (s) ctx.reportUsage(withCost([s.usage(), ...workers.parts], opts.price));
       };
+      const container = armContainer(ctx, opts.image ?? BENCHMARK_IMAGE, inst.codexHome, orchHome);
       ctx.agentStarted();
-      s = codexSession({ label: 'coordinator', role: 'coordinator', cwd: ctx.workspace, env, model: ctx.model, effort: ctx.effort, sandbox: 'read-only', prompt: orchestratedPrompt(ctx, graphFile), logFile, onUsage: report });
+      s = codexSession({ label: 'coordinator', role: 'coordinator', ctx, container, prompt: orchestratedPrompt(ctx, graphFile), logFile, onUsage: report });
       // Worker usage lands in the store when a launch ends: poll it so the budget sees it during the run.
       const poll = setInterval(() => {
         try {
-          workers = workerParts(orchHome);
+          workers = isolatedWorkerParts(ctx.scratch, orchHome, opts.image ?? BENCHMARK_IMAGE);
           report();
         } catch {
           /* the store may be mid-write; the next poll reads it */
@@ -312,15 +263,14 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
       }, 5000);
       const onAbort = () => void s!.stop();
       ctx.signal.addEventListener('abort', onAbort, { once: true });
-      const exit = await s.done;
-      clearInterval(poll);
-      ctx.signal.removeEventListener('abort', onAbort);
-      // Stop the daemon (and reap its workers) so nothing of the arm still acts when the held check runs.
-      const stopped: unknown[] = [];
-      for (const r of await listRuns(env).catch(() => [])) {
-        if (r.alive && r.repo) stopped.push(await stopDaemon({ repo: r.repo, env, reap: true }).catch((err: unknown) => ({ error: String(err) })));
-      }
-      workers = workerParts(orchHome);
+      if (ctx.signal.aborted) onAbort();
+      const exit = await s.done.finally(() => {
+        clearInterval(poll);
+        ctx.signal.removeEventListener('abort', onAbort);
+        container.remove();
+      });
+      container.collect();
+      workers = isolatedWorkerParts(ctx.scratch, orchHome, opts.image ?? BENCHMARK_IMAGE);
       const coord = s.usage(true);
       return {
         parts: withCost([coord, ...workers.parts], opts.price),
@@ -330,7 +280,7 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
         questions: workers.questions,
         evidence: {
           exit, threadId: s.threadId(), log: logFile, plugin: { id: inst.identity.pluginId, root: inst.identity.root, revision: inst.revision },
-          launches: workers.launches, eventCounts: workers.events, daemonsStopped: stopped, head: safe(() => git(ctx.workspace, 'rev-parse', 'main')), ...s.tail(),
+          launches: workers.launches, eventCounts: workers.events, containerRemoved: true, head: safe(() => git(ctx.workspace, 'rev-parse', 'main')), ...s.tail(),
         },
         ...(exit.code !== 0 && !ctx.signal.aborted ? { error: `coordinator codex exec exited ${exit.code ?? exit.signal}` } : {}),
         ...(exit.code === 0 && workers.launches.length === 0 ? { error: 'the coordinator exited without the run launching any worker' } : {}),

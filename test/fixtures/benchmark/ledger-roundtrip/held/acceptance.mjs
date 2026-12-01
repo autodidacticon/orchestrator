@@ -61,26 +61,26 @@ function tail(text) {
 }
 
 /** The public checks of the starting tree, run in `tree` (pristine tests, candidate src). */
-export function runPublic(tree) {
+export function runPublic(tree, execute = run) {
   const files = readdirSync(path.join(tree, 'test'))
     .filter((f) => f.endsWith('.test.mjs'))
     .sort()
     .map((f) => path.join('test', f));
   const perFile = files.map((file) => {
-    const r = run(tree, ['--test', '--test-reporter=tap', file]);
+    const r = execute(tree, ['--test', '--test-reporter=tap', file]);
     return { file, ok: r.status === 0, exitCode: r.status, ...(r.status === 0 ? {} : { detail: tail(r.stdout + r.stderr) }) };
   });
   return { ok: perFile.length > 0 && perFile.every((f) => f.ok), files: perFile };
 }
 
-function backupAndRestore(tree, entries, label) {
+function backupAndRestore(tree, entries, label, execute) {
   const entriesFile = path.join(tree, `${label}.entries.json`);
   const backupFile = path.join(tree, `${label}.ledger`);
   writeFileSync(entriesFile, JSON.stringify(entries));
-  const exported = run(tree, ['bin/ledger.mjs', 'export', entriesFile]);
+  const exported = execute(tree, ['bin/ledger.mjs', 'export', entriesFile]);
   if (exported.status !== 0) throw new Error(`export exited ${exported.status}: ${tail(exported.stderr) || exported.error}`);
   writeFileSync(backupFile, exported.stdout);
-  const imported = run(tree, ['bin/ledger.mjs', 'import', backupFile]);
+  const imported = execute(tree, ['bin/ledger.mjs', 'import', backupFile]);
   if (imported.status !== 0) throw new Error(`import exited ${imported.status}: ${tail(imported.stderr) || imported.error}`);
   return { backup: exported.stdout, restored: JSON.parse(imported.stdout) };
 }
@@ -95,22 +95,22 @@ function check(name, fn) {
 }
 
 /** The hidden integration checks, run in `tree` through the unchanged command-line tool. */
-export function runHidden(tree) {
+export function runHidden(tree, execute = run) {
   const checks = [];
   ROUND_TRIP_CASES.forEach((c, i) => {
     checks.push(check(`backup and restore: ${c.name}`, () => {
-      const { restored } = backupAndRestore(tree, c.entries, `case-${i}`);
+      const { restored } = backupAndRestore(tree, c.entries, `case-${i}`, execute);
       assert.deepStrictEqual(restored, c.entries);
     }));
   });
   checks.push(check('the exporter writes the format example', () => {
-    const { backup } = backupAndRestore(tree, EXAMPLE_ENTRIES, 'example-export');
+    const { backup } = backupAndRestore(tree, EXAMPLE_ENTRIES, 'example-export', execute);
     assert.equal(backup, EXAMPLE_TEXT);
   }));
   checks.push(check('the importer reads the format example', () => {
     const file = path.join(tree, 'example-import.ledger');
     writeFileSync(file, EXAMPLE_TEXT);
-    const r = run(tree, ['bin/ledger.mjs', 'import', file]);
+    const r = execute(tree, ['bin/ledger.mjs', 'import', file]);
     if (r.status !== 0) throw new Error(`import exited ${r.status}: ${tail(r.stderr) || r.error}`);
     assert.deepStrictEqual(JSON.parse(r.stdout), EXAMPLE_ENTRIES);
   }));
@@ -119,8 +119,8 @@ export function runHidden(tree) {
 }
 
 /** Both check sets over a prepared tree. The caller prepares and removes `tree`. */
-export function runAcceptance(tree) {
-  const pub = runPublic(tree);
-  const hidden = runHidden(tree);
+export function runAcceptance(tree, execute = run) {
+  const pub = runPublic(tree, execute);
+  const hidden = runHidden(tree, execute);
   return { ok: pub.ok && hidden.ok, public: pub, hidden };
 }
