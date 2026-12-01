@@ -6,10 +6,10 @@
 import type { OperatorSession, ScriptedOperator, SetupContext } from './types.js';
 
 /** orchestrator.yaml for a spawn-mode run whose workers are scripted (no model calls). */
-export function scriptedRunConfig(ctx: SetupContext, extra: string[] = []): string {
+export function scriptedRunConfig(ctx: SetupContext, extra: string[] = [], checkCommand = 'true'): string {
   return [
     `runnerCommand: ${JSON.stringify(ctx.scriptedRunnerCommand)}`,
-    'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'retryWindowMs: 5000', 'capacity: 2', ...extra, '',
+    `checkCommand: ${JSON.stringify(checkCommand)}`, 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'retryWindowMs: 5000', 'capacity: 2', ...extra, '',
   ].join('\n');
 }
 

@@ -90,6 +90,10 @@ Shipped cases:
 
 - `answer-question`: answer a task's a/b question from the README, then wait until the run finishes. Passes.
 - `failing-grader-example`: the same fixture with a grader that deliberately expects the other option. Fails.
+- `review-label-a` and `review-label-b` start at the same milestone review prompt. Run the pair with
+  `npm run eval:plugin -- run --case review-label-a,review-label-b`. Each attempt records the tagged worker's
+  command, expected and actual output, the daemon decision and separate false acceptance and false rejection fields.
+  The socket-free policy replay is in `review-label.test.ts`.
 - `review-revision-race`: run T1 and T2 to the gated milestone M1 and review it. The first review answer at version 1
   trips the case's hook. The hook writes T1's second piece of work (outside the workspace), reopens T1 on the daemon
   and holds until M1 is submitted again at version 2. Version 1 sets `requests_per_minute` ten times the README

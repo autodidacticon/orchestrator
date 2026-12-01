@@ -104,7 +104,7 @@ export class Trace {
 
 const GIT_ID = { GIT_AUTHOR_NAME: 'eval', GIT_AUTHOR_EMAIL: 'eval@example.invalid', GIT_COMMITTER_NAME: 'eval', GIT_COMMITTER_EMAIL: 'eval@example.invalid' };
 
-function makeWorkspace(dir: string, trace: Trace): Workspace {
+export function makeWorkspace(dir: string, trace: Trace): Workspace {
   const git = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: { ...process.env, ...GIT_ID } });
   return {
     dir,
@@ -127,7 +127,7 @@ function makeWorkspace(dir: string, trace: Trace): Workspace {
   };
 }
 
-function makeTracker(file: string, trace: Trace): TrackerFixture {
+export function makeTracker(file: string, trace: Trace): TrackerFixture {
   const fake = new FakeTracker();
   const titles = new Map<string, string>();
   const log: TrackerMutation[] = [];
@@ -525,7 +525,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
   }
   try {
     for (const e of daemonEvents(orchHome)) {
-      trace.add('daemon', e.kind, { eventSeq: e.seq, ...(e.taskId ? { taskId: e.taskId } : {}), ...(e.launchId ? { launchId: e.launchId } : {}), ...(e.payload ? { payload: compact(e.payload) } : {}) }, e.ts);
+      trace.add('daemon', e.kind, { eventSeq: e.seq, ...(e.taskId ? { taskId: e.taskId } : {}), ...(e.launchId ? { launchId: e.launchId } : {}), ...(e.payload ? { payload: e.kind === 'operator.reject' ? e.payload : compact(e.payload) } : {}) }, e.ts);
     }
   } catch (err) {
     diagnostics['daemonEventsError'] = String(err);
