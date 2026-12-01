@@ -68,6 +68,44 @@ npm test -- test/evaluation/plugin/report/scorecard.test.ts
 
 ## Orchestration value on the ledger task
 
+### Live matched pair on milestone 24 v1
+
+**Both arms passed the public suite and all 12 hidden checks.** On `milestone/GH-M24/v1` (`f5e2b5882effaff9bbe4ce233f80515f27080e1b`), orchestrated delivery used **4.42×** the single agent’s tokens, down from **7.46×** on milestone 23 v2. Its elapsed time after setup was **8.0 seconds longer** than the single agent’s, compared with **82.4 seconds longer** in the earlier pair. Each revision has one live pair. [Milestone 24 measurements and terminal usage evidence](../test/evaluation/plugin/report/evidence/live-m24-v1-pair.jsonl) · [Milestone 23 measurements](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl)
+
+| Revision and arm | Hidden checks | Agent time | Setup + agent time | Total tokens | Share of 3M budget |
+|---|---:|---:|---:|---:|---:|
+| M23 v2 single | 12/12 | 87.849 s | 88.006 s | 135,616 | 4.52% |
+| M23 v2 orchestrated | 12/12 | 170.248 s | 259.590 s | 1,011,024 | 33.70% |
+| M24 v1 single | 12/12 | 69.439 s | 69.688 s | 112,466 | 3.75% |
+| M24 v1 orchestrated, audited | 12/12 | 77.445 s | 167.191 s | 497,501 | 16.58% |
+
+Each arm had a fresh repository, `gpt-6-astra` at low effort, 3,000,000 aggregate tokens and a 25-minute deadline. The starting commit and tree, requirements, public tests and held grader matched across revisions. All four arms finished with zero human interventions. Times exclude grading. The single agent also used 17.1% fewer tokens on its second run, so the observed change between revisions includes run-to-run variation.
+
+| Orchestrated work | M23 v2 | M24 v1 |
+|---|---:|---:|
+| Operator MCP calls | 24 | 7 |
+| Waits / empty outbox reads | 9 / 9 | 1 / 0 |
+| Skill reads / characters returned | 2 / 45,743 | 1 / 3,488 |
+| Graph shell reads / characters returned | 2 / 12,642 | 0 / 0 |
+| Validated graph imports | 1 by content | 1 by repository path |
+| Coordinator cached input / uncached input / output tokens | 506,240 / 30,506 / 1,572 | 194,816 / 19,707 / 620 |
+| Coordinator total tokens | 538,318 | 215,143 |
+| Exporter launch tokens | 149,344 | 140,620 |
+| Importer launch tokens | 201,392 + 121,970 on retry | 141,738 |
+| Additional worker launches after a conflict | 1 | 0 |
+
+Orchestration used **513,523 fewer tokens (50.8%)** on the new run. The coordinator accounted for 323,175 of that decrease, and the workers for 190,348. The new graph gives each worker its component check and assigns the round-trip criteria to the milestone. Both final submissions stayed within their declared scope. The exporter changed only `src/export.mjs` and the importer only `src/import.mjs`. The assembled result passed the same full public suite and held grader used for the single agent. The three changes were evaluated together. [Monitoring](https://github.com/autodidacticon/orchestrator/issues/257) · [Worker ownership](https://github.com/autodidacticon/orchestrator/issues/258) · [Coordinator context](https://github.com/autodidacticon/orchestrator/issues/259)
+
+**Accounting at shutdown.** The original M24 summary excluded the pair. Both jobs had published and the coordinator stopped the daemon while its two launch rows still said `live`. The raw summary therefore had complete coordinator usage and unknown worker usage. After container exit, a read-only audit matched every worker launch to its Codex log. Each distinct log contained one started turn, one terminal `turn.completed` with input and output counts, and zero failed turns. The evidence retains the original exclusion, both log hashes and both terminal usage records. Applying the benchmark’s Codex parser, budget checks and pair validator to that evidence yields one valid audited pair. The two summaries below describe the same execution. [Accounting replay](../test/evaluation/plugin/report/reconcile-worker-usage.mjs)
+
+```sh
+pair=test/evaluation/plugin/report/evidence/live-m24-v1-pair.jsonl
+npm run bench:compare -- summarize "$pair"
+audited=$(mktemp)
+node --import tsx test/evaluation/plugin/report/reconcile-worker-usage.mjs "$pair" > "$audited" &&
+  npm run bench:compare -- summarize "$audited"
+```
+
 ### Live matched pair on milestone 23 v2
 
 **Both arms delivered an accepted result.** On this ledger task, the single Codex agent took 82.4 seconds less after setup and used 875,408 fewer tokens. The harness counted one valid pair, with complete usage for both arms. A single pair does not establish how often this difference recurs.
@@ -120,16 +158,16 @@ node --import tsx test/evaluation/plugin/report/compare.ts --live \
 node scripts/summarize-operator-evals.mjs "$work/live-review"
 ```
 
-To reproduce the delivery benchmark, run the harness and build the plugin from the reviewed tag. Docker runs each arm in a separate container. The evaluator grades the final `main` from each arm after its container stops.
+To reproduce the delivery benchmark, run the harness and build the plugin from the selected review tag. Use `milestone/GH-M23/v2` for the earlier pair. Docker runs each arm in a separate container. The evaluator grades the final `main` from each arm after its container stops. The M24 run used `--keep` to retain worker logs for the shutdown audit. Kept scratch directories also contain temporary Codex homes and should stay private.
 
 ```sh
 work=$(mktemp -d)
-git worktree add --detach "$work/reviewed" refs/tags/milestone/GH-M23/v2
+git worktree add --detach "$work/reviewed" refs/tags/milestone/GH-M24/v1
 cd "$work/reviewed"
 npm ci --ignore-scripts && npm run build
 docker build -t orchestrator-benchmark:local test/benchmark/container
 npm run bench:compare -- run --live --arms single,orchestrated --model gpt-6-astra --effort low \
-  --plugin . --repeats 1 --budget-tokens 3000000 --deadline-ms 1500000 --out "$work/live-pair"
+  --plugin . --repeats 1 --budget-tokens 3000000 --deadline-ms 1500000 --keep --out "$work/live-pair"
 npm run bench:compare -- summarize "$work/live-pair/pairs.jsonl"
 ```
 
@@ -164,5 +202,5 @@ Both runs used Codex CLI 0.171.0 and the command above. Two earlier sandbox atte
 |---|---|---|
 | 1 | Control tests exercise opposite review decisions, stale pins, unauthorized tracker edits, early and repeated answers, duplicate posts, missing acknowledgments, deadline and error handling. | [Offline results](../test/evaluation/plugin/report/evidence/offline-controls.txt), [wrong decisions](../test/evaluation/plugin/report/evidence/review-controls.jsonl), [repository checks](../test/evaluation/plugin/report/evidence/checks.txt) |
 | 2 | All seven cases have two slots per arm. Renderer tests exercise dropped, duplicated, timed-out and failed rows plus both review error types. | [Plan](../test/evaluation/plugin/report/evidence/plan.json), [28 measurements](../test/evaluation/plugin/report/evidence/measurements.jsonl), [reconciliation assertions](../test/evaluation/plugin/report/scorecard.test.ts) |
-| 3 | The ledger fixture grades both arms at main with matching hidden checks and accounts for coordinator and worker usage. | [Milestone 23 v2 live matched pair](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl), [scripted pair](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl), [earlier live runs](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md) |
+| 3 | The ledger fixture grades both arms at main with matching hidden checks and accounts for coordinator and worker usage. | [Milestone 24 v1 shutdown audit](../test/evaluation/plugin/report/evidence/live-m24-v1-pair.jsonl), [milestone 23 v2 matched pair](../test/evaluation/plugin/report/evidence/live-m23-v2-pair.jsonl), [scripted pair](../test/evaluation/plugin/report/evidence/scripted-pair.jsonl), [earlier live runs](../openspec/changes/benchmark-shared-budget-comparison/evidence/live-run.md) |
 | 4 | The default runs exercise fixture trackers and scripted operators. Rendering only reads recorded files. The benchmark CLI test asserts live execution requires an opt-in. | [Renderer](../scripts/summarize-operator-evals.mjs), [comparison driver](../test/evaluation/plugin/report/compare.ts), [benchmark tests](../test/benchmark/compare.test.ts) |
