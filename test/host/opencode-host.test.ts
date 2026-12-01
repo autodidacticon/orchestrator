@@ -1,3 +1,4 @@
+import { skillText } from './skill-text.js';
 /**
  * The OpenCode host: hosts/opencode's launcher, pinned package.json, MCP registration snippet,
  * skill edition, and session plugin. See specs/host-integration "OpenCode host".
@@ -54,6 +55,15 @@ const EDITION_BLOCKS: Record<string, Record<string, string>> = {
     '`runner:<kind>` (`claude-code`, `codex`, or `opencode`)': '65ad61fb7c4633d1',
   },
   run: {
+    "When `policy.answersFromComments` is true and the digest lists `openQu": '364b79656fd5a267',
+    "Call `outbox`. If `policy.enabled` is false or `effects` is empty, ski": 'c2d85d076c286c8f',
+    "Between actions, give the user a one-line progress note: running, wait": 'd246d662080b5539',
+    "- **runnerUnavailable** non-empty (`spawn` or `mixed` mode): a task's ": 'ae52843160e3f5fb',
+    "- **profileHeld** non-empty: tasks are held until their model or effor": '5b22a5088daf6c34',
+    "- **needsConfig** names `checkCommand`: submitted tasks are held under": '9892fa35f4982203',
+    "## 2. Monitor loop": '6960ae0a89f3e7c4',
+    "## 1. Start": 'ce64aeeb3b37300b',
+    "Pass `repo`, set to the absolute path of this session's working direct": 'd3699ce8358035c4',
     'negotiates: the work loop with `--execution-profile FILE`': '68f930de3735dbfa',
     "- Call `status` first. When it reports no running daemon, call `start` with `mod": "d63adf4c99096afd",
     "The daemon does the work. You are its operator: you keep it running, relay quest": "ee143ad3cf2ebcb3",
@@ -83,21 +93,39 @@ const CODEX_EDITION_HASHES: Record<string, string[]> = {
     "ba354e24b7e4f365"
   ],
   "run": [
+    "011678ca9ad2e733",
     "0783537d09ca32a4",
     "11b62a1fea8b3c0a",
-    "4f8e5347702fccb1",
+    "2cbdd93fca8674ee",
+    "328a0e6e13819831",
+    "462540b24aec7218",
+    "4d16c7ddd030c6b9",
+    "4f6eb1c1bd2aedd8",
     "51e8c8a072851ee2",
     "544806045bd228cc",
     "57e267c3a0c01024",
     "6153bf9ca14f3600",
     "636160aa5b7c5c70",
     "64d7748696f87f21",
+    "660d18ff83133b29",
     "6e45d63a5dcf3179",
     "716ad7ab0a0b74a5",
+    "81977357f1f4b938",
+    "8d5a30803cb208ce",
+    "91630db88ff0e72e",
     "98686e6e2bdff100",
+    "9bf26b3bf6a30a09",
+    "a255ce715a3f8bb4",
+    "a7cc76a40df7caec",
     "bc729d2a99361204",
-    "bff118bb975ab62d",
-    "ebdd988fd8c4227b"
+    "c27176a64c6eced1",
+    "cf15af89f631daa1",
+    "d80848fc87d573a2",
+    "e1e48d7fe05e088b",
+    "ebdd988fd8c4227b",
+    "ee6355fcca782f14",
+    "fbb821336befabe1",
+    "fc39c6853039c0a1"
   ]
 };
 
@@ -271,7 +299,7 @@ describe('opencode host', () => {
     expect(skills).toEqual(['import', 'review', 'run']);
     expect(Object.keys(EDITION_BLOCKS).sort()).toEqual(skills);
     for (const name of skills) {
-      let codex = readFileSync(path.join(root, 'hosts/codex/skills', name, 'SKILL.md'), 'utf8');
+      let codex = skillText(path.join(root, 'hosts/codex/skills', name, 'SKILL.md'));
       for (const [from, to] of SUBSTITUTIONS) codex = codex.replaceAll(from, to);
       const opencode = readFileSync(path.join(host, 'skills', name, 'SKILL.md'), 'utf8');
       const a = blocks(codex);

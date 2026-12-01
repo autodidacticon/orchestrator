@@ -1,3 +1,4 @@
+import { skillText } from '../../host/skill-text.js';
 /**
  * provider-profile-equivalence task 4.3: the host contract for provider equivalence.
  *
@@ -15,7 +16,7 @@ import { describe, expect, it } from 'vitest';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const read = (f: string) => readFileSync(path.join(root, f), 'utf8');
 /** Lower-cased, whitespace-normalised text, so wrapped lines and sentence case do not matter. */
-const flat = (f: string) => read(f).replace(/\s+/g, ' ').toLowerCase();
+const flat = (f: string) => skillText(path.join(root, f)).replace(/\s+/g, ' ').toLowerCase();
 
 const HOSTS = ['codex', 'opencode', 'claude-code'] as const;
 

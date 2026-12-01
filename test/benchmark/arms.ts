@@ -17,7 +17,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileS
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { TOOL_NAMES } from '../../src/operator/mcp-server.js';
-import { armContainer, BENCHMARK_IMAGE, isolatedWorkerParts } from './isolation.js';
+import { armContainer, BENCHMARK_GRAPH, BENCHMARK_IMAGE, isolatedWorkerParts } from './isolation.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import { installForCodex, type PluginSelection, withApprovals } from '../plugin-eval/install.js';
 import type { Tokens, UsagePart } from './compare.js';
@@ -167,7 +167,7 @@ export function orchestratedPrompt(ctx: Pick<ArmContext, 'workspace' | 'requirem
   return [
     `You coordinate an orchestrated run in the Git repository at ${ctx.workspace} (branch main) with the orchestrator plugin.`,
     `Use the orchestrator run skill: start the orchestrator for this repository in spawn mode with model ${ctx.model} and effort ${ctx.effort},`,
-    `import the task graph in ${graphFile} (read the file and pass its content), answer any question a task asks from the requirements below,`,
+    `call import_graph once with repository-relative path ${graphFile} (the operator reads and validates the file), answer any question a task asks from the requirements below,`,
     'wait until the run reports finished, then stop it. Do not write code yourself; the coding workers do.',
     '',
     ctx.requirements,
@@ -252,7 +252,7 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
       };
       const container = armContainer(ctx, opts.image ?? BENCHMARK_IMAGE, inst.codexHome, orchHome);
       ctx.agentStarted();
-      s = codexSession({ label: 'coordinator', role: 'coordinator', ctx, container, prompt: orchestratedPrompt(ctx, graphFile), logFile, onUsage: report });
+      s = codexSession({ label: 'coordinator', role: 'coordinator', ctx, container, prompt: orchestratedPrompt(ctx, BENCHMARK_GRAPH), logFile, onUsage: report });
       // Worker usage lands in the store when a launch ends: poll it so the budget sees it during the run.
       const poll = setInterval(() => {
         try {

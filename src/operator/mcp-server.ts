@@ -6,6 +6,10 @@ import { clientAuthHeaders } from '../agent/auth.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { MAX_BODY_BYTES } from '../agent/server.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { readCodexUsage, threadIdSchema } from './codex-usage.js';
@@ -160,6 +164,31 @@ export interface RepoClient {
   register(): Promise<void>;
   attachSession(threadId: string): Promise<Reply>;
   renewNative(claim: Record<string, unknown>): Promise<void>;
+}
+
+export async function importGraph(
+  { path: file, ...args }: { path?: string; nodes?: Record<string, unknown>[]; content?: string },
+  c: Pick<RepoClient, 'call' | 'repo'>,
+): Promise<Reply> {
+  if (file === undefined) return c.call('PUT', '/v1/graph', args);
+  if (args.content !== undefined || args.nodes !== undefined || file === '.' || path.isAbsolute(file) || file.split(path.sep).includes('..')) {
+    return { status: 400, body: { error: 'pass path alone, relative to the repository and without parent traversal' } };
+  }
+  const repo = await c.repo();
+  let content: string;
+  try {
+    const source = import.meta.url.endsWith('.ts');
+    const reader = fileURLToPath(new URL(source ? './read-graph.ts' : './read-graph.js', import.meta.url));
+    const target = path.join(repo, file);
+    const result = await promisify(execFile)(process.execPath, [
+      ...(source ? ['--experimental-strip-types'] : []), reader, repo, path.basename(target), String(MAX_BODY_BYTES),
+    ], { cwd: path.dirname(target), encoding: 'buffer', maxBuffer: MAX_BODY_BYTES, env: {} });
+    content = result.stdout.toString('utf8');
+  } catch (err) {
+    if (err instanceof Error && 'code' in err && err.code === 2) return { status: 413, body: { error: 'graph file exceeds request body limit' } };
+    return { status: 400, body: { error: 'path must name a readable regular file inside the repository (final symlinks are refused)' } };
+  }
+  return c.call('PUT', '/v1/graph', { content });
 }
 
 export class OperatorClient {
@@ -538,9 +567,10 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         return { status: r.status, body: { ...r.body, summary: mapped.summary } };
       }),
   );
-  tool('import_graph', { description: 'Import a graph file verbatim (YAML or JSON content) or as a node list.', inputSchema: { content: z.string().optional(), nodes: z.array(z.record(z.unknown())).optional() } }, async (a, c) =>
-    guarded(() => c.call('PUT', '/v1/graph', a)),
-  );
+  tool('import_graph', {
+    description: 'Import a supplied YAML or JSON graph. For a repository file pass path alone, relative to the bound repository root. The operator reads it once and sends it through normal graph validation. Alternatively supply content or nodes.',
+    inputSchema: { path: z.string().min(1).optional(), content: z.string().optional(), nodes: z.array(z.record(z.unknown())).optional() },
+  }, async (args, c) => guarded(() => importGraph(args, c)));
   tool(
     'wait',
     {

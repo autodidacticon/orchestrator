@@ -1,3 +1,4 @@
+import { skillText } from './skill-text.js';
 // See specs/host-integration "Run skill names unmetered launches".
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -6,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const editions = ['claude-code', 'codex', 'opencode'] as const;
-const skill = (host: string) => readFileSync(path.join(root, 'hosts', host, 'skills/run/SKILL.md'), 'utf8');
+const skill = (host: string) => skillText(path.join(root, 'hosts', host, 'skills/run/SKILL.md'));
 
 /** Paragraphs and list items, whitespace normalised. */
 function paragraphs(text: string): string[] {

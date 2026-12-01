@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { workerParts } from './worker-parts.js';
 import type { ArmContext } from './runner.js';
 
+export const BENCHMARK_GRAPH = '.git/info/benchmark-graph.json';
 export const BENCHMARK_IMAGE = 'orchestrator-benchmark:local';
 
 export function armContainer(ctx: ArmContext, image: string, codexHome: string, orchHome?: string) {
@@ -31,7 +32,7 @@ export function armContainer(ctx: ArmContext, image: string, codexHome: string, 
   bind(codexHome);
   if (orchHome) {
     bind(orchHome);
-    bind(path.join(ctx.scratch, 'graph.json'), true);
+    bind(path.join(ctx.scratch, 'graph.json'), true, path.join(ctx.workspace, BENCHMARK_GRAPH));
     bind(path.join(ctx.scratch, 'market'), true);
     args.push('--env', `ORCH_HOME=${orchHome}`);
   }

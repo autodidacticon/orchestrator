@@ -56,7 +56,7 @@ if (role === 'worker') {
   const configFile = path.join(work, 'orchestrator.yaml');
   writeFileSync(configFile, readFileSync(configFile, 'utf8').replace(/^taskCheckCommands: .*\n/m, ''));
   const daemon = ctl('start', '--repo', work, '--set', 'checkCommand=true');
-  const graph = readFileSync(path.join(path.dirname(process.env.ORCH_HOME), 'graph.json'), 'utf8');
+  const graph = readFileSync(path.join(work, '.git/info/benchmark-graph.json'), 'utf8');
   const imported = await fetch(daemon.url + '/v1/graph', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: graph }) });
   if (!imported.ok) throw new Error('graph import returned ' + imported.status);
   // Wait for publication into the actual public main. Both workers report through their own launch.

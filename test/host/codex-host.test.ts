@@ -1,3 +1,4 @@
+import { skillText } from './skill-text.js';
 /**
  * The Codex host: hosts/codex's launcher, pinned package.json, MCP registration template, and
  * skill edition. See specs/host-integration "Codex host".
@@ -437,7 +438,7 @@ describe('codex host', () => {
       expect(text, name).not.toMatch(/\bwith Bash\b/);
       expect(text, name).toContain('mcp__orchestrator_operator__');
     }
-    const run = readFileSync(path.join(host, 'skills/run/SKILL.md'), 'utf8');
+    const run = skillText(path.join(host, 'skills/run/SKILL.md'));
     // The raise offer, cut out and read alone. See specs/host-integration "Run skill offers a raised limit".
     const more = run.slice(run.indexOf('- **a launch needs more time**'), run.indexOf('\n- **', run.indexOf('- **a launch needs more time**') + 1));
     expect(more.startsWith('- **a launch needs more time**')).toBe(true);
@@ -465,7 +466,7 @@ describe('codex host', () => {
 
   // See specs/host-integration "Run skill: where a Codex worker's session is" and hosts/codex/README.md "Workers in a Codex session".
   it('the run skill states what the README found about subagents and tells the user how to keep and find a worker session', () => {
-    const run = readFileSync(path.join(host, 'skills/run/SKILL.md'), 'utf8');
+    const run = skillText(path.join(host, 'skills/run/SKILL.md'));
     const flat = run.replace(/\s+/g, ' ');
     expect(flat).not.toMatch(/(has|have) no subagents/);
     expect(flat).toContain('visible native workers through the `orchestrator-work` skill');
@@ -499,14 +500,14 @@ describe('codex host', () => {
 
   // See specs/host-integration "Run skill asks for a held profile" and "Import skill reports held tasks".
   it('the run and import skills ask the user for a held worker profile', () => {
-    const run = readFileSync(path.join(host, 'skills/run/SKILL.md'), 'utf8');
+    const run = skillText(path.join(host, 'skills/run/SKILL.md'));
     const imp = readFileSync(path.join(host, 'skills/import/SKILL.md'), 'utf8');
     expectProfileBlocks(run, imp);
   });
 
   // See specs/host-integration "Run skill names the Codex network access override".
   it('the run skill configure paragraph names networkAccess, what it widens, and that the user decides', () => {
-    const blocks = readFileSync(path.join(host, 'skills/run/SKILL.md'), 'utf8').split(/\n\s*\n/).map((b) => b.replace(/\s+/g, ' ').trim());
+    const blocks = skillText(path.join(host, 'skills/run/SKILL.md')).split(/\n\s*\n/).map((b) => b.replace(/\s+/g, ' ').trim());
     const configure = blocks.filter((b) => b.includes('`configure` also takes'));
     expect(configure).toHaveLength(1);
     for (const word of ['networkAccess', 'widens what a Codex worker can reach', 'only when the user says so']) expect(configure[0], word).toContain(word);

@@ -33,7 +33,7 @@ export function graphOperator(o: GraphOperatorOptions): ScriptedOperator {
     // The run skill's first call; with no daemon yet it reports that, which is expected here.
     await s.call('status', { repo: s.repo });
     await call('start', { mode: 'spawn', model: 'claude-opus-5-5', effort: 'medium' });
-    await call('import_graph', { content: s.workspace.read(o.graphFile ?? 'graph.yaml') });
+    await call('import_graph', { path: o.graphFile ?? 'graph.yaml' });
     const answered = new Set<string>();
     let afterSeq: number | undefined;
     for (;;) {

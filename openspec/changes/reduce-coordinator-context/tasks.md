@@ -1,0 +1,4 @@
+- [x] Implement repository-scoped graph file import and cover the transport, validation route and boundary.
+- [x] Split the Codex run skill into an ordinary spawn path and conditional references.
+- [x] Exercise the scripted graph input using the published fixture and session requirements; cover exception routing.
+- [ ] Collect live matched-pair usage and final acceptance on the integrated milestone, alongside the other coordinator changes.

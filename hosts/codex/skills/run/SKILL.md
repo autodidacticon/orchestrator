@@ -5,32 +5,11 @@ description: Start the orchestrator for this repository from a Codex session and
 
 # Run and monitor (Codex host)
 
-The daemon owns task state and integration. You are its operator: you keep it running, relay questions to the
-user, and hand milestones to the `orchestrator-review` skill. Keep the conversation small:
-report digests, never raw event lists. Every tool named here belongs to the orchestrator's
-operator MCP server (`mcp__orchestrator_operator__<tool>`); see hosts/codex/README.md for its
-registration.
 
-Pass `repo`, set to the absolute path of this session's working directory, on every
-operator tool call. A plugin install starts the operator server in the plugin's own
-directory, so the server cannot tell which project this session is in: without `repo` (and
-before any call has passed it) a call is refused with an error naming the argument. Passing it
-on every call keeps the right project even after the server restarts.
+Use the operator MCP tools (`mcp__orchestrator_operator__<tool>`). Pass `repo`, set to the absolute
+path of this session's working directory, on every operator tool call. Report digests to the user.
 
-In `codex exec`, the operator tools run only when their approvals are granted in advance
-(`approval_policy = "never"` with `default_tools_approval_mode = "approve"` and each tool's
-`approval_mode = "approve"` on `mcp_servers.orchestrator_operator`); without them every call
-is refused. An interactive
-Codex session asks the user to approve each tool instead. If a call comes back refused for
-approval, tell the user which of the two applies and stop.
-
-## 1. Start
-
-A Codex session can run visible native workers through the `orchestrator-work` skill
-(hosts/codex/README.md, "Workers in a Codex session"). Each launch gets a fresh child with
-its resolved model and effort. `spawn` remains the default for a new run unless native
-pull work is requested. An explicit `mode` overrides `runner.mode` in `orchestrator.yaml`
-and is applied to a running daemon, so choose it before calling `start`:
+## Start or resume
 
 - Call `status` first. When the user requested native pull work, follow `orchestrator-work`.
   Otherwise, when it reports no running daemon, call `start` with `mode: "spawn"`,
@@ -40,385 +19,36 @@ and is applied to a running daemon, so choose it before calling `start`:
   mode is `pull` or `mixed` and `status.attachments` shows another session holding launches,
   that session is working the run: leave the mode as it is and only monitor.
 
-`start` returns the run directory, graph path,
-URL, the runner `mode` in force, and the resolved configuration: `config` (every key as
-`{ value, source }`, the source being `argument`, `file`, `pinned`, `detected`, `default`, or
-`unresolved`), `toolchain` (what detection found in the repository root), `needsConfig` (keys
-no layer supplied), and `modeNote`. It is safe to repeat.
+For native workers or a pull/mixed run, follow [worker modes and sessions](references/workers.md).
+Report the check command, integration branch, worker kind, applied model and effort with
+their sources. For Codex workers include sandbox and commit policy, for Claude Code workers
+include allowed toolchains. Surface any mode note. For missing configuration, approval
+failures, budget accounting or provider substitution, read [configuration](references/configuration.md).
+If `confirmProfile` holds a default model or effort, obtain the user's choice before launching.
 
-When the mode in force is `pull` (or `mixed`), launches are parked until claimed or the
-mixed claim window ends. Use the `orchestrator-work` skill in this chat when native tools,
-thread-scoped attachment support and worktree permissions are available. Its exact path claims
-Codex launches; under pull equivalence the work skill can also negotiate launches for Codex.
-It keeps one fresh visible child per launch. Honor another
-session's held claims; add workers only within the requested count and available capacity.
-Show `modeNote` if present. If native prerequisites are missing, explain which one failed
-and offer `start` with `mode: "spawn"` or the existing shell worker:
+If the operator supplied a repository graph file, call `import_graph` once with its
+repository-relative `path`. The tool reads and validates it. For inline or external graphs,
+pass the supplied `content` or `nodes`. Resume a loaded graph without importing it again
+unless asked to update it. For tracker imports use `orchestrator-import`. If no graph is
+loaded or supplied, ask for the source. After import, check `status.profiles` and report each
+group with its sources and task count. Resolve held profiles using the configuration reference.
 
-    node <hosts/codex>/bin/work.mjs --workers <n> --run-tag <tag> --capacity <config.capacity>
+## Monitor
 
-(`npx orchestrator-work ...` from an install of the package.) The loop claims only `codex`
-launches (`status.claimableByKind.codex`). For each one it runs `codex exec` with the command
-a spawned launch gets, then posts the usage. It stops when the run is finished or stalled, or
-when nothing is claimable and nothing is being prepared for codex
-(`status.preparingByKind.codex` is 0) while a question or review waits. Do not start it from
-this session as a background command: nobody has verified that such a process outlives the
-turn. A Claude Code launch that requires an exact match needs a Claude Code worker. While the loop
-runs, monitor as usual; its workers show in `status.workers` as `<tag>-<n>`. After you answer
-a question, the user restarts the loop if it stopped.
+For ordinary spawn runs call `wait` with `until: "actionable"`. For detailed progress or
+pull/mixed use `until: "any"`. Omit `afterSeq` on the first call, then pass the preceding
+response's `seq`. The bounded timeout is below the server's `tool_timeout_sec`. Continue after a timeout.
 
-Each codex worker is one `codex exec` outside this session, so it does not show here. By default
-it runs with `--ephemeral` and leaves no Codex session behind. Tell the user that
-`runner.codex.ephemeral: false` in `orchestrator.yaml` keeps each worker's session, so that
-`codex resume --include-non-interactive` and `codex agents` list it (plain `codex resume`
-lists no `codex exec` session). The key is read when the daemon process starts (`configure`
-has no key for it), so a running daemon needs `stop` and `start` to apply it;
-`config.codex.ephemeral` in the `start` result shows the value in force. The default stays
-`true`. To find the session of a launch: run
-`codex resume --include-non-interactive` in the launch's worktree
-(`<run directory>/worktrees/<launchId>`; the loop's log line for the launch names it), since
-the picker shows the sessions of its own directory (`--all` lifts that and shows each
-session's directory, which still works once the worktree is removed), and pick the row
-titled "You are a Codex worker started by the orchestrator's Codex work loop"; or take the thread id that `orchestrator-work` prints for the launch
-(`codex session <thread_id>`) and run `codex exec resume <thread_id>`. A session has no name
-to search by.
+On every return, including completion, check the latest digest. When `outboxReady` is true,
+drain effects before acting on the digest. If `trackerAnswersFromComments` is true and a
+question is open, relay eligible answers. Follow [tracker synchronization](references/tracker.md)
+for these cases and tracker errors.
 
-The runner kind (`config.runnerKind`, from `runner.kind` in `orchestrator.yaml`, `start` or
-`configure` with `runnerKind`, or `--set runnerKind=codex`) is `claude-code` by default or
-`codex`. Both kinds run headless under `spawn`. A task can also choose its kind (`runner` in
-its payload, or a `runner:<kind>` label), so one run can hold both kinds;
-`status.claimableByKind` counts parked launches per kind.
-
-Tell the user who is executing the work (the daemon's headless agents), and report the
-toolchain in one line: the check command, the integration branch, and the worker kind,
-model and effort (`config.runnerKind`, `config.model`, `config.effort`, each default being
-that kind's default model at `medium`, `gpt-6-astra` for `codex`) with the source of each.
-For a `codex` run name the sandbox and the commit policy (`config.codex.sandbox`,
-`config.codex.commit`) and omit the allow-list part, since Codex runs under its sandbox
-instead of an allow list, for example
-"detected: npm test on main; workers codex gpt-6-astra at medium (file); sandbox workspace-write, daemon commits".
-For a `claude-code` run name the kind and add the toolchains whose commands the spawned
-agents may run, for example "detected: npm test on main; workers claude-code
-<config.model.value> at medium (default); agents may run npm and node". When `config.model.applied`
-is false (a `runnerCommand` without the `{model}` slot), omit the model part. A task can
-choose its own model or effort: `model` and `effort` in its payload, or `model:<name>` and
-`effort:<level>` labels on its issue; `status.liveLaunches` shows what each launch runs with
-(its `runner`, `model`, and `effort`). If `needsConfig` is not empty, resolve it now (section
-1b). Then call `status`. If no graph is loaded, say so and suggest the `orchestrator-import`
-skill.
-
-**Worker profile.** The `start` result's `confirmProfile` says whether the profile hold is
-on. While it is on, the daemon launches no task whose model or effort would come from a
-built-in default. Before a graph is loaded: when `confirmProfile` is true and
-`config.model.source` or `config.effort.source` is `default`, ask the user now which model
-and effort the workers run with, naming the value shown as one option; in `spawn` mode skip a
-key whose `applied` is false. With a graph, read `status.profiles`, and read it again after
-every import. Each entry says what a group of tasks that have not started will run with
-(`runner`, `model`, `effort`), where each value comes from (`modelSource`, `effortSource`:
-`task`, `argument`, `file`, or `default`), and how many tasks it covers (`tasks`); tell the
-user every entry in one line. An entry with `held: true` is not launched: ask the user for
-the keys in `missing`, naming the entry's value as one option. Apply the answer with
-`configure`: `model` and `effort` for the kind in force, or the `claude`, `codex`, or
-`opencode` object for another kind. Do this also when the user accepts the value shown, so
-that its source becomes `argument`. Never choose the profile from the model of this session,
-and never without the user's answer. A lasting choice is `model` and `effort` under
-`runner.claude`, `runner.codex`, or `runner.opencode` in `orchestrator.yaml`;
-`runner.confirmProfile: false` there turns the profile hold off.
-
-The configuration keys for the runner kinds, in `orchestrator.yaml`: `runner.kind`
-(`claude-code` or `codex`); `runner.claude.*` (`model`, `effort`, `commit`, `allowedTools`,
-`deriveTools`); `runner.codex.*` (`model`, `effort` up to `ultra`, `sandbox`: `read-only`,
-`workspace-write` (the default), or `danger-full-access`, and `commit`: `daemon` by default,
-`agent` under `danger-full-access`); and `budgets.prices`, the per-model token prices
-(`{ <model>: { inputPerMTok, outputPerMTok, cachedInputPerMTok? } }`, USD per million tokens)
-that turn Codex token counts into cost. A Codex launch without a price for its model counts
-in `cost.unpricedLaunches` and its cost stays unknown, so `budgets.maxRunCostUsd` cannot stop
-it; mention this when a codex run has a cost budget and no price.
-
-A launch that ended with no usage recorded counts in `cost.unmeteredLaunches` (the digest's
-`unmeteredLaunches`). Its cost is unknown and outside `cost.runUsd`, so `budgets.maxRunCostUsd`
-cannot stop it. When the run has a cost budget and the count is above 0, name the count whenever
-you report the run cost.
-
-## 1b. Resolve what detection could not
-
-When `needsConfig` names `checkCommand`, in the `start` result or in a later `wait` digest,
-submitted work is held under `verifying` until a check command is set: no attempt is spent
-and the sealed work is kept, but nothing is published. Never leave it unresolved while a task
-is `submitted` without having asked the user. Look for the test command in `AGENTS.md` (or `CLAUDE.md` when there is no `AGENTS.md`),
-the README, and the manifests in the repository root (`package.json` scripts, `Makefile`
-targets, and their counterparts). When one is stated unambiguously, call `configure` with
-`checkCommand` and tell the user the command and where you found it ("set checkCommand to
-`make check` from AGENTS.md"). Otherwise propose your best reading, or say you found none,
-and call `configure` only with what the user confirms. `configure` also takes `capacity`,
-`allowedTools` (rules appended to the derived list for spawned Claude Code agents, such as
-`Bash(docker:*)`), `runnerCommand`, `runnerKind` (`claude-code` or `codex`), `model` and
-`effort` (the worker defaults of the kind in force, or of `runnerKind` in the same call, for
-launches prepared from then on; effort is `low`, `medium`, `high`, `xhigh`, or `max`, and
-`ultra` is codex-only), `codex` (`{ model, effort }` for codex whichever kind is in force),
-`sandbox` (the codex sandbox), `networkAccess` (`codex.networkAccess`, `true` or `false`, for
-launches spawned or claimed after the change; it widens what a Codex worker can reach, so set
-it only when the user says so), and `commit` (`agent` or `daemon`, the commit policy of the
-kind in force); a null clears an override so the value falls back to the file, detection, or
-the default. The integration branch is start-only: pass `integrationBranch` to `start` before
-the run holds any launch; a running daemon refuses it.
-
-## 1c. Provider profile equivalence
-
-`runner.profileEquivalence` is off by default, and then nothing in this section applies: every
-claim is exact and every spawn runs the task's own profile. Turn it on only when the user asks
-for tasks to run on another provider. Never turn it on, and never relabel tasks, because this
-session's provider differs from the runners the issues ask for: attaching a session changes
-nothing.
-
-- **Spawn preservation.** `spawn` and `mixed` runs never translate. Each task runs the runner,
-  model and effort it asks for, whichever provider operates the run.
-- **Pull substitution.** On the user's request, in a `pull` run, set the complete policy with
-  `configure { profileEquivalence: { mode: "pull-equivalent", matrix: "coding-v1",
-  allowLossyEffort: false, allowedTargets: [{ runner: "claude-code", provider: "anthropic" },
-  { runner: "codex", provider: "openai" }] } }`. It replaces the whole policy (`null` clears the
-  override), and an invalid policy is refused naming its field. An OpenCode target also needs
-  `servingProvider` and `endpointPolicy` in its `allowedTargets` entry, a matching
-  `endpointPolicies` entry and a selected `targets` cell (see the README). Set it before the import when
-  you can: a launch parked before the policy stays exact-only (`legacyLaunch`).
-  `config.profileEquivalence` in `status` reports the policy in force and its digest. Workers
-  then take tasks that ask for another runner when the matrix maps them to a model they
-  declare; the task's labels are not changed. Show the user each new entry of
-  `status.substitutionWarnings` (task, requested and effective profile): a translation is the
-  policy working, not a failure.
-- **Execution profiles and model inventory.** Give the native Codex coordinator the authorized
-  execution profile and follow the negotiated claim procedure in the work skill. For a shell
-  worker, use `--execution-profile FILE` (or `ORCH_EXECUTION_PROFILE`), for example
-  `orchestrator-work --runner <kind> --execution-profile <file>`. Its inventory lists
-  the models and effort levels that worker is configured and authorized to run; OpenCode
-  entries also name the serving route and its endpoint policy. The inventory narrows what a
-  worker takes and never widens `allowedTargets`. Ask the user for the profile; never build it
-  from this session's model. Setup and examples are in hosts/codex/README.md, "Provider
-  profile equivalence".
-- **Exact tasks.** A task labelled `profile-policy:exact` keeps its profile in every mode; an
-  alternate worker's preview names it `exact-policy`, and a matching worker takes it.
-- **Ineligible work.** A worker that cannot map a task is not given it. The task stays
-  available to other workers and no attempt is spent. The worker's preview names the reason
-  (`incompatible`), such as `missing-cell`, `unsupported-effort` or `lossy-effort-disallowed`.
-  Report it, and change the policy only on the user's word.
-
-## 2. Monitor loop
-
-Loop on `wait` with `afterSeq` set to the `seq` returned by the previous call (omit it the
-first time). Use `until` to wait for what matters: `question` when there is nothing else to
-do, otherwise `any`. Each call returns within the cap its description states (ninety
-seconds, or less when the server was registered with `ORCH_WAIT_CAP_MS`), which is below the
-server's `tool_timeout_sec`; call it again until the run ends. After each return: first drain
-the tracker outbox (section 2a), then relay comment answers (section 2b), then act on the
-digest:
-
-- **openQuestions** non-empty: for each task, call `status` or `logs` only if you need
-  context, then present the question to the user verbatim and wait for their reply. Send the
-  reply with `answer`. Do not invent answers to questions that need a human decision. When the
-  question's kind is `needsAccess` and it names a command (from `status`, under the task's
-  blocked or waiting reason), offer what applies to the asking launch's runner (its `runner`
-  in `status.liveLaunches`): for a `codex` launch, changing the sandbox for later launches
-  (`configure` with `sandbox`, for example `danger-full-access`); for a `claude-code` launch,
-  adding a rule through `configure` (`allowedTools: ["Bash(<command>:*)"]`). Either way say
-  that the live agent cannot gain it. Also offer running the command yourself on the agent's
-  behalf in its worktree and sending the result with `answer`, which is what unblocks the live
-  agent now, or answering with an alternative. Do what the user picks.
-- **needsConfig** names `checkCommand`: submitted tasks are held under `verifying` until a
-  check command is set. Follow section 1b now; do not call the run slow or stalled.
-- **profileHeld** non-empty: tasks are held until their model or effort is set. Follow the
-  Worker profile paragraph of section 1 now; do not call the run slow or stalled.
-- **runnerUnavailable** non-empty (`spawn` or `mixed` mode): a task's requested runner is
-  provably missing (no adapter, or its executable is in no PATH directory). The task is held
-  before launch without an attempt, or its parked launch is not spawned. Show each group's
-  runner, model, effort, reason and held count with its `alternatives` (their `selectors`), and
-  say that none is applied. Offer the missing-runner alternatives: install or log in to the
-  runner, then call `status` with `refreshRunners: true`; apply an alternative the user picks
-  by relabelling the issue with its selectors and importing again; or, if the user wants
-  translation, switch to `pull` with `pull-equivalent` (section 1c) and start a worker with an
-  execution profile. A runner reported `unknown` is never held; a later login failure arrives
-  as a normal launch failure.
-- **awaitingReview** non-empty: use the `orchestrator-review` skill for each milestone.
-- **finished** true: report the final state (done tasks, milestones) and stop.
-- **stalled** true: report `stallRoots` with their reasons. Offer the options that apply:
-  `unblock` with an answer, `cancel` with release, `reopen`, or fixing the graph and
-  re-importing. Wait for the user.
-- **blocked** tasks whose reason is `insufficientSpec`: tell the user which acceptance
-  criteria are missing and offer to add them in the tracker and re-import.
-- **stuck** non-empty: call `status` and show each stuck task with its `idleMs` and
-  `lastSignal` from `liveLaunches`. Offer the user three choices: a nudge with a message
-  (send it with `nudge`; the agent sees it on its next inbox call), cancellation (`cancel`),
-  or waiting. The daemon fails a launch that stays stuck past `budgets.stuckFailAfterMs`
-  and retries it like any other failure; say so. To let a stuck launch keep running, see
-  **a launch needs more time** below.
-- **a launch needs more time**: whenever you read `status`, compare the `elapsedMs` of each
-  running launch in `liveLaunches` with `budgets.maxLaunchMs` (when it is above 0) and tell
-  the user when less than 15 minutes remain; offer the same when the user wants a stuck
-  launch to keep running. To raise the time budget, offer `configure` with
-  `budgets: { maxLaunchMs: <ms> }`; for a stuck launch that has a `pid` in
-  `status.liveLaunches`, offer `configure` with `health: { stuckFailAfterMs: <ms> }`
-  (`health.stuckFailAfterMs`; `budgets.maxLaunchMs` is the time budget). Values are
-  milliseconds, and the daemon applies a change on its next tick. Check that
-  `applied` in the answer lists `budgets` or `health`; a launch the daemon was already
-  ending can still end. You need not send a `nudge`: the daemon tells each affected worker
-  itself, with a `nudge` notice (`source: "config"`) that the worker sees on its next inbox
-  call. Once the launch has reported or ended, clear the override with a null leaf (`budgets: { maxLaunchMs: null }`
-  or `health: { stuckFailAfterMs: null }`), or the raise stays for every later launch of
-  the run. A lowered, cleared or switched-on limit that a live launch is already past is
-  refused with a 409 whose `wouldEnd` lists the launches it would end, and nothing is
-  applied: show `wouldEnd` to the user, and send the call again with `endLive: true` only
-  when the user says so (the next tick then ends those launches, each with an attempt
-  spent). A launch held by an `orchestrator-work` loop (listed under `status.workers`,
-  no `pid`): the loop follows the new stuck limit from `status` at its next poll, unless
-  it was started with `--max-silence-ms`, which keeps that value.
-- **proposals** non-empty: agents proposed follow-up tasks. For each pending proposal (from
-  `proposals`), show its title, description, acceptance criteria, and deps, and wait for the
-  user's decision. On acceptance in a run imported from a tracker, first create the issue
-  with this session's tracker tools: a child of the epic, blocked by the proposing task's
-  issue, with the acceptance criteria under the configured heading in its description; then
-  call `accept_proposal` with the new issue's key as `nodeId`. GitHub: `gh issue create
-  --repo <owner/repo> --parent <root url> --title ... --body-file -` creates the sub-issue;
-  add the dependency with the GraphQL mutation `addBlockedBy(input: { issueId, blockingIssueId })`
-  (node ids from `gh api graphql`); the `nodeId` is `GH-<new number>`. In a file-based run call
-  `accept_proposal` without `nodeId` and report the new node id. On rejection call
-  `reject_proposal` with the user's note. Never accept a proposal the user has not approved.
-- **pausedReason** is `costBudget`: the run cost reached its ceiling. Report `cost.runUsd`,
-  `cost.ceilingUsd`, and `cost.unmeteredLaunches` (launches whose cost is unknown) from `status`, then offer `resume` with `overrideBudget: true`
-  (raises the ceiling by one budget) or stopping. Never override the budget unless the user
-  says so.
-- **deferred** non-zero: ready tasks are held back because their declared scope overlaps a
-  task that is running, waiting, submitted, or claimable. Read `deferred` from `status` and
-  name each held task with the ids in its `with` list in the progress report ("T3 waits for
-  T2's files"); do not call the run slow or stalled. Nothing to do: they launch on the first
-  tick after the blocker's work is published.
-
-Between actions, give the user a one-line progress note: running, waiting, done counts, and
-the deferred tasks with their blockers when there are any.
-
-### 2a. Drain the tracker outbox
-
-`status.ownershipPending` lists tasks waiting for assignment; drain these before expecting
-claimable work. Use a daemon and drainer version that both support `assign`.
-
-Call `outbox`. If `policy.enabled` is false or `effects` is empty, skip this section. Each
-effect names its `issue` (the tracker key), an optional `url`, and is either
-`assign { assignee }`, `setState { state }`, or `comment { body, marker }`. Apply them in `id` order with the
-tracker tools in this session, acknowledging each one before the next:
-
-- A Linear project-milestone root (the effect's `url` is a project URL, with `/project/` in
-  its path and not `/issue/`): never change the project's state, and never post a comment on
-  it, because a project has no workflow state of its own and no comment thread. Answer every
-  `setState` effect (`inProgress`, `done`, `cancelled`) with
-  `ack { id, result: { applied: false, reason: "<why>" } }` and change nothing in Linear.
-  Post only a `comment` whose `body` opens with "Milestone accepted:" or "Milestone rejected:",
-  and post it as a project status update on the project the `url` names, with no health value
-  (when the tool requires one, keep the project's current health). List the project's recent
-  status updates first; if one already contains the effect's `marker`, call
-  `ack { id, result: { statusUpdateId } }` with that update's id and do not post again.
-  Otherwise post `body`, a blank line, and the `marker` as the last line, then call
-  `ack { id, result: { statusUpdateId } }`. Every other `comment` for such a root (the
-  ready-for-review comment, a blocked comment, a question) is not an accept or reject decision:
-  answer it with `ack { id, result: { applied: false, reason: "<why>" } }` and post nothing.
-  When this session has no Linear tool that posts a project status update, answer the accept
-  and reject comments with `applied: false` and a reason that says so, and tell the user once.
-  Always answer these effects with `ack` and a `result`, never with `error`, which is retried
-  and ends in `trackerErrors`; a tracker error while posting a status update is still an
-  `error`, as for any effect. The effect's stored status becomes `applied` either way: that is
-  the daemon's word for acknowledged, and `result.applied: false` states that nothing was
-  changed in the tracker. An effect acknowledged with `applied: false` is counted in neither
-  number of the line below. A Linear effect whose `url` is an issue URL follows the rules
-  below.
-- `assign { assignee }`: this is a prerequisite for task launch. Use the effect's concrete
-  `assignee`, not the current session's `me`. Immediately read the issue's current full
-  assignee list. Compare GitHub logins case-insensitively; Linear/Jira ids exactly. If any
-  assignee differs, preserve all owners, write nothing, and call
-  `ack { id, result: { assigned: false, assignees: [<observed ids>], reason: "owned by another account" } }`.
-  The same conflict rule applies to GitHub with both the target and another assignee.
-  If the requested account is already the sole owner, acknowledge
-  `result: { assigned: true, assignees: [<observed id>] }` without writing; this also recovers
-  a successful assignment whose acknowledgement was lost. If unassigned, apply only the
-  assignment field:
-  - Linear: update the issue through the available tool with `assignee: <user id>`
-    (`assigneeId` in GraphQL `issueUpdate`).
-  - Jira: edit `fields: { assignee: { accountId: <accountId> } }`, or use the dedicated
-    assign-issue operation. Do not use display names or the default-assignee sentinel.
-  - GitHub: `gh issue edit <url> --add-assignee <login>` or the additive issue-assignees API.
-    Never replace the assignee list or remove existing assignees.
-  Re-read the full list after the write. A verified sole target gets
-  `ack { id, result: { assigned: true, assignees: [<observed id>] } }`. Another owner gets
-  the conflict result above; do not undo anyone's assignment. If still unassigned, or if a
-  read/write/verification fails, reject with `ack { id, error: "<why>" }` and skip later
-  effects for that issue this drain. Never acknowledge assignment as skipped or infer success
-  from an HTTP success alone. Exhausted retries block execution; resolve access or ownership
-  and `unblock` to check again. An obsolete-request 409 means refetch the outbox; do not retry
-  the vendor write for that stale effect. Only task issues receive assignment effects;
-  preserve their assignment on completion, cancellation, and failure.
-- `setState`: map `state` by state TYPE, never by name. Linear: the team's workflow state of
-  type `started` for `inProgress`, `completed` for `done`, `canceled` for `cancelled`. Jira:
-  transition to a status in category In Progress or Done; for `cancelled`, a canceled-type
-  status when the workflow has one. When the tracker has no canceled-type state, leave the
-  status, post a comment saying the task was cancelled, and acknowledge. GitHub (act on the
-  effect's `url` with `gh`, never on the `GH-` id):
-  `done`: `gh issue close <url> --reason completed`;
-  `cancelled`: `gh issue close <url> --reason "not planned"`;
-  both followed by `gh issue edit <url> --remove-label <policy.tracker.inProgressLabel>` when
-  the policy has a label (a no-op when the issue does not carry it);
-  `inProgress`: `gh issue reopen <url>` when the issue is closed, then
-  `gh issue edit <url> --add-label <policy.tracker.inProgressLabel>`; when the policy has no
-  `inProgressLabel`, call `ack { id, result: { skipped: true } }` and change nothing.
-  A milestone root (`GH-M<n>`, the effect's `url` is a milestone): `done` closes the milestone
-  with `gh api`; acknowledge `inProgress` as skipped. On success call
-  `ack { id, result: { stateId } }` (for GitHub, `{ state }`).
-- `comment`: list the issue's recent comments first (GitHub: `gh issue view <url> --comments`
-  or the GraphQL `comments` connection). If one already contains the effect's `marker`, call
-  `ack { id, result: { commentId } }` with that comment's id and do not post again (a previous
-  session posted it and crashed before acknowledging). Otherwise post `body`, a blank line,
-  and the `marker` as the last line (GitHub: `gh issue comment <url> --body-file -`), then
-  `ack { id, result: { commentId } }`. A GitHub milestone root takes no comments: acknowledge
-  the effect as skipped.
-- On a tracker error: `ack { id, error: "<message>" }`, then skip the remaining effects for
-  that issue in this drain; they come back next time. The daemon retries a rejected effect
-  up to its cap and then lists it in `trackerErrors`; when the digest shows `trackerErrors`,
-  tell the user once which effects failed and why, and carry on.
-
-Report one line: "tracker: applied N, rejected M". Never paste effect payloads into the
-conversation.
-
-### 2b. Relay answers from the tracker
-
-When `policy.answersFromComments` is true and the digest lists `openQuestions`: for each
-task, list its issue's comments (GitHub: `gh issue view <url> --comments`); ignore any
-containing "— orchestrator run"; take the first human comment posted after the latest marked
-comment that you have not relayed before; send it with `answer`; remember that comment's id so
-you never relay it twice. If the daemon answers 409, the task is no longer waiting or blocked
-(someone answered first): tell the user and do not retry. Answers typed in this session still
-work; the first answer wins.
-
-## 2c. Reopening a task
-
-When the user asks to reopen a done or cancelled task, call `reopen` without `cascade`. If it
-succeeds, report `reset`: the task and any milestones that were reset and will be reviewed
-again at their next version. If it is refused with `blockers`, those started tasks depend on
-it. Tell the user each blocker would be reset (killed if running, dropped if under
-verification, reopened if done) and relaunched with a revision brief, and that the
-integration branch is never rewritten. Only after the user agrees call `reopen` with
-`cascade: true` and show the returned plan. If the refusal names a `publishing` task, wait a
-moment and retry.
-
-## 3. Pausing and stopping
-
-`pause` stops new launches while running work finishes; `resume` lifts it. `stop` shuts the
-daemon down gracefully: agents keep running and are adopted on the next `start`. Only pass
-`reap: true` when the user explicitly wants agents killed.
-
-## 4. When the session ends
-
-Native workers are session-owned: follow the work skill's interrupt/release procedure before
-ending the coordinator. They are not guaranteed to survive host shutdown. The scoped end
-hook releases this coordinator's claims with keep and leaves unrelated chats alone.
-
-The run's state is durable. The spawned agents keep working without this session. The daemon
-exits on its own after `daemon.idleExitMs` (ten minutes by default) with no session attached
-and nothing live, records why in the run directory, and comes back on the next tool call;
-`runs` shows every run with its daemon's state or last exit. Tell the user they can come back
-and use the `orchestrator-run` skill again; nothing is lost. Questions that nobody answers
-degrade to blocked after the configured wait and can be answered later with `answer`.
+- For an open question, answer from the operator's supplied requirements when they determine
+  the answer. Consult the relevant requirement only as needed. Present a question that needs
+  a human decision verbatim and send the user's reply with `answer`.
+- For `awaitingReview`, use `orchestrator-review`.
+- For a configuration or profile hold, use the configuration reference. For access requests,
+  missing runners, stuck or stalled launches, budget pauses, deferred scopes, proposals,
+  reopening, pausing or stopping, follow [run interventions](references/interventions.md).
+- When `finished` is true, report the completed tasks and milestones. Call `stop` if requested.

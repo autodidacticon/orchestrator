@@ -1,0 +1,101 @@
+# Tracker synchronization
+
+### 2a. Drain the tracker outbox
+
+`status.ownershipPending` lists tasks waiting for assignment; drain these before expecting
+claimable work. Use a daemon and drainer version that both support `assign`.
+
+When the latest digest has `outboxReady: true`, call `outbox`. If `policy.enabled` is false or `effects` is empty, skip this section. Each
+effect names its `issue` (the tracker key), an optional `url`, and is either
+`assign { assignee }`, `setState { state }`, or `comment { body, marker }`. Apply them in `id` order with the
+tracker tools in this session, acknowledging each one before the next:
+
+- A Linear project-milestone root (the effect's `url` is a project URL, with `/project/` in
+  its path and not `/issue/`): never change the project's state, and never post a comment on
+  it, because a project has no workflow state of its own and no comment thread. Answer every
+  `setState` effect (`inProgress`, `done`, `cancelled`) with
+  `ack { id, result: { applied: false, reason: "<why>" } }` and change nothing in Linear.
+  Post only a `comment` whose `body` opens with "Milestone accepted:" or "Milestone rejected:",
+  and post it as a project status update on the project the `url` names, with no health value
+  (when the tool requires one, keep the project's current health). List the project's recent
+  status updates first; if one already contains the effect's `marker`, call
+  `ack { id, result: { statusUpdateId } }` with that update's id and do not post again.
+  Otherwise post `body`, a blank line, and the `marker` as the last line, then call
+  `ack { id, result: { statusUpdateId } }`. Every other `comment` for such a root (the
+  ready-for-review comment, a blocked comment, a question) is not an accept or reject decision:
+  answer it with `ack { id, result: { applied: false, reason: "<why>" } }` and post nothing.
+  When this session has no Linear tool that posts a project status update, answer the accept
+  and reject comments with `applied: false` and a reason that says so, and tell the user once.
+  Always answer these effects with `ack` and a `result`, never with `error`, which is retried
+  and ends in `trackerErrors`; a tracker error while posting a status update is still an
+  `error`, as for any effect. The effect's stored status becomes `applied` either way: that is
+  the daemon's word for acknowledged, and `result.applied: false` states that nothing was
+  changed in the tracker. An effect acknowledged with `applied: false` is counted in neither
+  number of the line below. A Linear effect whose `url` is an issue URL follows the rules
+  below.
+- `assign { assignee }`: this is a prerequisite for task launch. Use the effect's concrete
+  `assignee`, not the current session's `me`. Immediately read the issue's current full
+  assignee list. Compare GitHub logins case-insensitively; Linear/Jira ids exactly. If any
+  assignee differs, preserve all owners, write nothing, and call
+  `ack { id, result: { assigned: false, assignees: [<observed ids>], reason: "owned by another account" } }`.
+  The same conflict rule applies to GitHub with both the target and another assignee.
+  If the requested account is already the sole owner, acknowledge
+  `result: { assigned: true, assignees: [<observed id>] }` without writing; this also recovers
+  a successful assignment whose acknowledgement was lost. If unassigned, apply only the
+  assignment field:
+  - Linear: update the issue through the available tool with `assignee: <user id>`
+    (`assigneeId` in GraphQL `issueUpdate`).
+  - Jira: edit `fields: { assignee: { accountId: <accountId> } }`, or use the dedicated
+    assign-issue operation. Do not use display names or the default-assignee sentinel.
+  - GitHub: `gh issue edit <url> --add-assignee <login>` or the additive issue-assignees API.
+    Never replace the assignee list or remove existing assignees.
+  Re-read the full list after the write. A verified sole target gets
+  `ack { id, result: { assigned: true, assignees: [<observed id>] } }`. Another owner gets
+  the conflict result above; do not undo anyone's assignment. If still unassigned, or if a
+  read/write/verification fails, reject with `ack { id, error: "<why>" }` and skip later
+  effects for that issue this drain. Never acknowledge assignment as skipped or infer success
+  from an HTTP success alone. Exhausted retries block execution; resolve access or ownership
+  and `unblock` to check again. An obsolete-request 409 means refetch the outbox; do not retry
+  the vendor write for that stale effect. Only task issues receive assignment effects;
+  preserve their assignment on completion, cancellation, and failure.
+- `setState`: map `state` by state TYPE, never by name. Linear: the team's workflow state of
+  type `started` for `inProgress`, `completed` for `done`, `canceled` for `cancelled`. Jira:
+  transition to a status in category In Progress or Done; for `cancelled`, a canceled-type
+  status when the workflow has one. When the tracker has no canceled-type state, leave the
+  status, post a comment saying the task was cancelled, and acknowledge. GitHub (act on the
+  effect's `url` with `gh`, never on the `GH-` id):
+  `done`: `gh issue close <url> --reason completed`;
+  `cancelled`: `gh issue close <url> --reason "not planned"`;
+  both followed by `gh issue edit <url> --remove-label <policy.tracker.inProgressLabel>` when
+  the policy has a label (a no-op when the issue does not carry it);
+  `inProgress`: `gh issue reopen <url>` when the issue is closed, then
+  `gh issue edit <url> --add-label <policy.tracker.inProgressLabel>`; when the policy has no
+  `inProgressLabel`, call `ack { id, result: { skipped: true } }` and change nothing.
+  A milestone root (`GH-M<n>`, the effect's `url` is a milestone): `done` closes the milestone
+  with `gh api`; acknowledge `inProgress` as skipped. On success call
+  `ack { id, result: { stateId } }` (for GitHub, `{ state }`).
+- `comment`: list the issue's recent comments first (GitHub: `gh issue view <url> --comments`
+  or the GraphQL `comments` connection). If one already contains the effect's `marker`, call
+  `ack { id, result: { commentId } }` with that comment's id and do not post again (a previous
+  session posted it and crashed before acknowledging). Otherwise post `body`, a blank line,
+  and the `marker` as the last line (GitHub: `gh issue comment <url> --body-file -`), then
+  `ack { id, result: { commentId } }`. A GitHub milestone root takes no comments: acknowledge
+  the effect as skipped.
+- On a tracker error: `ack { id, error: "<message>" }`, then skip the remaining effects for
+  that issue in this drain; they come back next time. The daemon retries a rejected effect
+  up to its cap and then lists it in `trackerErrors`; when the digest shows `trackerErrors`,
+  tell the user once which effects failed and why, and carry on.
+
+Report one line: "tracker: applied N, rejected M". Never paste effect payloads into the
+conversation.
+
+### 2b. Relay answers from the tracker
+
+When `digest.trackerAnswersFromComments` is true and the digest lists `openQuestions`: for each
+task, list its issue's comments (GitHub: `gh issue view <url> --comments`); ignore any
+containing "— orchestrator run"; take the first human comment posted after the latest marked
+comment that you have not relayed before; send it with `answer`; remember that comment's id so
+you never relay it twice. If the daemon answers 409, the task is no longer waiting or blocked
+(someone answered first): tell the user and do not retry. Answers typed in this session still
+work; the first answer wins.
+

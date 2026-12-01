@@ -1,3 +1,4 @@
+import { skillText } from './skill-text.js';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -6,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 describe('host ownership protocol', () => {
   it.each(['codex', 'claude-code', 'opencode'])('%s imports concrete identities and drains assignment before work', host => {
     const imp = readFileSync(`hosts/${host}/skills/import/SKILL.md`, 'utf8');
-    const run = readFileSync(`hosts/${host}/skills/run/SKILL.md`, 'utf8');
+    const run = skillText(`hosts/${host}/skills/run/SKILL.md`);
     for (const text of ['tracker.assignee', 'query: "me"', 'accountId', 'gh api user --jq .login', 'assignees(first:100)', 'unknown ownership', 'assignedAsExternal']) expect(imp).toContain(text);
     for (const text of ['ownershipPending', 'assigned: true, assignees:', 'assigned: false, assignees:', 'assignee: <user id>', 'accountId: <accountId>', '--add-assignee <login>', 'Re-read the full list', 'Never replace the assignee list']) expect(run).toContain(text);
     expect(run.indexOf('- `assign { assignee }`')).toBeLessThan(run.indexOf('- `setState`:'));

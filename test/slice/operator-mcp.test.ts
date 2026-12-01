@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { readFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -173,13 +173,14 @@ describe('operator MCP server', () => {
     expect((await tool('status'))['config']).toMatchObject({ capacity: { value: 2, source: 'file' }, profileEquivalence: { source: 'argument', digest: digestB } });
     expect(await tool('configure', { profileEquivalence: null })).toMatchObject({ status: 200, ok: true, config: { profileEquivalence: { value: { mode: 'off', allowLossyEffort: false, allowedTargets: [] }, source: 'default' } } });
 
-    const imported = await importAdopted('import_graph', {
-      content: ['nodes:',
-        '  - { id: T1, deps: [], behavior: "blockAndWait:pick", description: d, acceptanceCriteria: [a] }',
-        '  - { id: T2, deps: [T1], behavior: commitAndSubmit, description: d, acceptanceCriteria: [b] }',
-        '  - { id: MVP, kind: milestone, gated: true, deps: [T2] }', ''].join('\n'),
-    });
+    const supplied = ['nodes:',
+      '  - { id: T1, deps: [], behavior: "blockAndWait:pick", description: d, acceptanceCriteria: [a] }',
+      '  - { id: T2, deps: [T1], behavior: commitAndSubmit, description: d, acceptanceCriteria: [b] }',
+      '  - { id: MVP, kind: milestone, gated: true, deps: [T2] }', ''].join('\n');
+    writeFileSync(path.join(repo, 'supplied.yaml'), supplied);
+    const imported = await importAdopted('import_graph', { repo, path: 'supplied.yaml' });
     expect(imported).toMatchObject({ status: 200, accepted: true });
+    expect(readFileSync(imported['path'] as string, 'utf8')).toBe(supplied);
 
     const q = await tool('wait', { afterSeq: 0, until: 'question', timeoutMs: 30_000 });
     expect(q).toMatchObject({ matched: true, until: 'question' });
