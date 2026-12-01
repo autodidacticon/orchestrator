@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { codexOrchestratedArm, codexSingleArm, normalizeStoredTokens } from './arms.js';
-import { gradeOf } from './compare.js';
+import { gradeOf, type PairRecord } from './compare.js';
 import { BENCHMARK_IMAGE } from './isolation.js';
 import { CHECKOUT_ROOT, loadFixtureModule, runAccept, runComparison } from './runner.js';
 
@@ -69,10 +69,16 @@ describe.skipIf(!dockerEnabled)('live drivers in Docker with scripted model turn
   });
 
   it('proves denial and public reads in single, coordinator and a spawned worker, then grades both published commits', async () => {
-    const { pairs } = await runComparison({ ...base, drivers: {
-      single: codexSingleArm({ image, price }),
-      orchestrated: codexOrchestratedArm({ kind: 'checkout', path: CHECKOUT_ROOT }, { image, price }),
-    }, outDir: path.join(tmp, 'pair') });
+    const out = path.join(tmp, 'pair');
+    const cli = (...args: string[]) => execFileSync(process.execPath, ['--import', 'tsx', 'test/benchmark/cli.ts', ...args], { cwd: CHECKOUT_ROOT, encoding: 'utf8' });
+    cli('run', '--live', '--image', image, '--model', base.model, '--effort', base.effort, '--budget-tokens',
+      String(base.budget.tokens), '--deadline-ms', String(base.deadlineMs), '--price-in', '1', '--price-out', '10', '--out', out);
+    const file = path.join(out, 'pairs.jsonl');
+    const pairs: PairRecord[] = [JSON.parse(readFileSync(file, 'utf8'))];
+    expect(pairs[0]!.valid, JSON.stringify(pairs[0]!.invalidReasons)).toBe(true);
+    const first = cli('summarize', file);
+    expect(JSON.parse(first).comparison.pairs).toBe(1);
+    expect(cli('summarize', file)).toBe(first);
     for (const arm of ['single', 'orchestrated'] as const) {
       const r = pairs[0]!.arms[arm]!;
       expect(r.outcome, JSON.stringify({ reason: r.reason, evidence: r.evidence })).toBe('completed');
@@ -89,11 +95,33 @@ describe.skipIf(!dockerEnabled)('live drivers in Docker with scripted model turn
         expect(r.usage).toMatchObject({ state: 'known', tokens: 1300 });
         expect(r.usage.costUsd).toBeCloseTo(4000 / 1e6);
       } else {
+        expect(r.usage).toMatchObject({ state: 'known', tokens: 5050 });
+        expect(r.evidence['eventCounts']).toMatchObject({ 'launch.usage': 2, 'launch.ended': 2 });
+        const workers = r.usage.parts.filter(p => p.role === 'worker');
+        expect(workers).toHaveLength(2);
+        expect(workers).toContainEqual(expect.objectContaining({ id: expect.stringMatching(/^A\//), tokens: { input: 1000, cachedInput: 200, output: 300, reasoningOutput: 100 } }));
+        expect(workers).toContainEqual(expect.objectContaining({ id: expect.stringMatching(/^B\//), tokens: { input: 2000, cachedInput: 800, output: 450, reasoningOutput: 120 } }));
         expect(r.observed).toContainEqual(expect.objectContaining({ role: 'worker', model: base.model, effort: base.effort }));
         expect(r.observed).toContainEqual(expect.objectContaining({ role: 'coordinator', model: base.model, effort: base.effort }));
       }
     }
   }, 300_000);
+
+  it.each(['incomplete', 'overshoot'])('charges the settled launches for %s', async model => {
+    const { pairs } = await runComparison({ ...base, model, budget: { tokens: 5000 },
+      drivers: { orchestrated: codexOrchestratedArm({ kind: 'checkout', path: CHECKOUT_ROOT }, { image, price }) },
+      outDir: path.join(tmp, model) });
+    const pair = pairs[0]!;
+    const r = pair.arms.orchestrated!;
+    if (model === 'incomplete') {
+      expect(r.usage).toMatchObject({ state: 'unknown', tokens: 2600 });
+      expect(pair.invalidReasons.join(' ')).toMatch(/worker B\/.*recorded no usage/);
+    } else {
+      expect(r.outcome).toBe('exhausted');
+      expect(r.budget).toMatchObject({ usedTokens: 5050, overshoot: true, overshootTokens: 50 });
+      expect(pair.invalidReasons.join(' ')).toContain('budget overshoot');
+    }
+  }, 240_000);
 
   it('preserves reference, partial and interface-mismatch grades in the isolated evaluator', async () => {
     const fixture = await loadFixtureModule();

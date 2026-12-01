@@ -81,6 +81,15 @@ describe('Codex usage parser', () => {
     expect(parseCodexUsage('{"type":"turn.completed", broken')).toBeUndefined();
   });
 
+  it('accounts for early turns in long logs and rejects partial or failed later turns', () => {
+    const complete = turn({ input_tokens: 10, cached_input_tokens: 3, output_tokens: 2 });
+    expect(parseCodexUsage([complete, 'x'.repeat(300_000), complete].join('\n'))?.tokens)
+      .toEqual({ input: 20, cachedInput: 6, output: 4 });
+    for (const last of ['{"type":"turn.started"}', '{"type":"turn.failed"}', '{"type":"turn.completed"}']) {
+      expect(parseCodexUsage(complete + '\n' + last)).toBeUndefined();
+    }
+  });
+
   it('CodexRunner.readUsage reads the launch log', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'orch-usage-'));
     try {

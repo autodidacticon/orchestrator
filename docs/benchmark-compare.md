@@ -14,7 +14,7 @@ docker build -t orchestrator-benchmark:local test/benchmark/container
 npm run bench:compare -- run --live --arms single,orchestrated --model gpt-6-astra --effort low \
   --budget-tokens 2000000 --deadline-ms 3600000 --repeats 3 \
   [--budget-usd 5 --price-in 1.25 --price-out 10 --price-cached 0.125] \
-  [--plugin <checkout> | --package <npm spec>] [--out <dir>] [--keep]
+  [--plugin <checkout> | --package <npm spec>] [--image <trusted-local-image>] [--out <dir>] [--keep]
 npm run bench:compare -- summarize <out>/pairs.jsonl
 ```
 
@@ -42,7 +42,7 @@ The orchestrated arm's `orchestrator.yaml` (spawn mode, `runner.kind: codex` at 
 The runner measures from the arm's own start, not including install. For each arm, it stops the arm:
 
 - at the deadline (`timeout`);
-- when the arm's known aggregate usage reaches the token budget, or the cost budget when cost is known (`exhausted`).
+- when the recorded parts reach the token or cost budget, including while worker accounting is pending (`exhausted`).
 
 A driver failure, or a driver that does not stop within the grace after an abort, is an `error`. Every outcome is recorded with `evidence`:
 
@@ -55,7 +55,7 @@ A driver failure, or a driver that does not stop within the grace after an abort
 The drivers:
 
 - **single:** `codex exec --json -s workspace-write` in the arm's repository, under a fresh `CODEX_HOME` that holds only `auth.json`. The prompt is a fixed preamble followed by the requirements verbatim. Work the agent leaves uncommitted is committed to `main` by the driver; `evidence.committedByHarness` records this. If that commit fails, the arm is an `error`: it is never graded on the stubs.
-- **orchestrated:** `test/plugin-eval/install.ts` installs the selected plugin into a fresh `CODEX_HOME`, as the plugin eval harness does. A mismatch is an error. Then a read-only coordinator `codex exec` session is told to use the run skill: start in spawn mode with the given model and effort, import the graph, answer questions, wait for `finished`, and stop. The prompt carries the same requirements verbatim. The coordinator, MCP server, daemon and all workers run inside the same arm container. Removing it terminates every descendant, including detached workers.
+- **orchestrated:** `test/plugin-eval/install.ts` installs the selected plugin into a fresh `CODEX_HOME`, as the plugin eval harness does. A mismatch is an error. Then a read-only coordinator `codex exec` session is told to use the run skill: start in spawn mode with the given model and effort, import the graph, answer questions, wait for `finished`, and leave the daemon running. After the coordinator exits, the harness polls the store until every launch ends or the original arm budget or deadline is reached. The prompt carries the same requirements verbatim. The coordinator, MCP server, daemon and all workers run inside the same arm container. Removing it terminates every descendant, including detached workers.
 
 ### Filesystem isolation
 
@@ -65,7 +65,7 @@ Codex retains its inner read-only coordinator and workspace-write coding sandbox
 
 After removal the harness exports only `main` as a Git bundle from the candidate repository. It imports those objects into its clean evaluator repository. The held driver executes the resulting candidate inside a separate read-only, network-disabled container with only the prepared public tree and committed source mounted.
 
-The bounded regression uses empty test credentials and scripted turns. It opens existing held file paths and reads public inputs with the real Codex shell sandbox in both arms and a daemon-spawned worker. Omitting the opt-in skips these Docker tests.
+The bounded regression uses empty test credentials and scripted turns. Its normal `run --live --image <local-scripted-image>` invocation waits for two workers that write terminal usage after coordinator exit. Two subsequent `summarize` reads check the durable result. It opens existing held file paths and reads public inputs with the real Codex shell sandbox in both arms and a daemon-spawned worker. Omitting the opt-in skips these Docker tests.
 
 ```sh
 npm ci --ignore-scripts

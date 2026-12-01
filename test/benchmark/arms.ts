@@ -16,6 +16,7 @@ import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { TOOL_NAMES } from '../../src/operator/mcp-server.js';
 import { armContainer, BENCHMARK_GRAPH, BENCHMARK_IMAGE, isolatedWorkerParts } from './isolation.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
@@ -139,7 +140,7 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
       stderr += `\nspawn error: ${err.message}`;
       resolve({ code: -1, signal: null });
     });
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       elapsedMs = Date.now() - startedAt;
       if (buf) onLine(buf);
       resolve({ code, signal });
@@ -195,7 +196,7 @@ export function orchestratedPrompt(ctx: Pick<ArmContext, 'workspace' | 'requirem
     `You coordinate an orchestrated run in the Git repository at ${ctx.workspace} (branch main) with the orchestrator plugin.`,
     `Use the installed orchestrator run skill for this spawn run with the configured model ${ctx.model} and effort ${ctx.effort},`,
     `pass the run tool repository-relative path ${graphFile} (the operator reads and validates the file), answer any question a task asks from the requirements below,`,
-    'wait until the run reports finished, then stop it. Do not write code yourself; the coding workers do.',
+    'wait until the run reports finished, then end your turn and leave the daemon running. The benchmark handles worker accounting and shutdown. The coding workers write the code.',
     '',
     ctx.requirements,
   ].join('\n');
@@ -281,24 +282,40 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
       ctx.agentStarted();
       s = codexSession({ label: 'coordinator', role: 'coordinator', ctx, container, prompt: orchestratedPrompt(ctx, BENCHMARK_GRAPH), logFile, onUsage: report });
       // Worker usage lands in the store when a launch ends: poll it so the budget sees it during the run.
-      const poll = setInterval(() => {
+      const refresh = () => {
+        const remaining = ctx.deadlineAt - Date.now();
+        if (remaining <= 0 || ctx.signal.aborted) return false;
         try {
-          workers = isolatedWorkerParts(ctx.scratch, orchHome, opts.image ?? BENCHMARK_IMAGE);
+          workers = isolatedWorkerParts(ctx.scratch, orchHome, opts.image ?? BENCHMARK_IMAGE, Math.min(10_000, remaining));
           report();
+          return true;
         } catch {
-          /* the store may be mid-write; the next poll reads it */
+          return false; // Retry transient store reads while the arm is still running.
         }
-      }, 5000);
+      };
+      const poll = setInterval(refresh, 5000);
       const onAbort = () => void s!.stop();
       ctx.signal.addEventListener('abort', onAbort, { once: true });
       if (ctx.signal.aborted) onAbort();
-      const exit = await s.done.finally(() => {
+      let exit;
+      try {
+        exit = await s.done;
+        clearInterval(poll);
+        if (exit.code === 0) {
+          while (!ctx.signal.aborted) {
+            if (refresh() && Date.now() < ctx.deadlineAt && workers.launches.every(l => l.status === 'ended' || l.status === 'revoked')) break;
+            // Yield even at the deadline so the original arm timer can fire.
+            await sleep(Math.max(1, Math.min(1000, ctx.deadlineAt - Date.now())), undefined, { signal: ctx.signal }).catch(() => {});
+          }
+        }
+      } finally {
         clearInterval(poll);
         ctx.signal.removeEventListener('abort', onAbort);
         container.remove();
-      });
-      container.collect();
+      }
       workers = isolatedWorkerParts(ctx.scratch, orchHome, opts.image ?? BENCHMARK_IMAGE);
+      report();
+      container.collect();
       const coord = s.usage(true);
       return {
         parts: withCost([coord, ...workers.parts], opts.price),

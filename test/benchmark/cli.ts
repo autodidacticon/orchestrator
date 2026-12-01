@@ -24,6 +24,7 @@ import { readPairs, runComparison, type ArmDriver } from './runner.js';
 const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: {
+    image: { type: 'string' },
     live: { type: 'boolean', default: false },
     arms: { type: 'string', default: 'single,orchestrated' },
     'worker-granularity': { type: 'boolean', default: false },
@@ -80,8 +81,8 @@ async function main(): Promise<number> {
   if ((priceIn === undefined) !== (priceOut === undefined)) throw new Error('give both --price-in and --price-out, or neither');
   const price: Price | undefined = priceIn !== undefined ? { input: priceIn, output: priceOut!, ...(values['price-cached'] ? { cachedInput: num('price-cached', values['price-cached'])! } : {}) } : undefined;
   const drivers: Partial<Record<Arm, ArmDriver>> = {};
-  if (arms.includes('single')) drivers.single = codexSingleArm({ ...(price ? { price } : {}) });
-  if (arms.includes('orchestrated')) drivers.orchestrated = codexOrchestratedArm(sel, { ...(price ? { price } : {}) });
+  if (arms.includes('single')) drivers.single = codexSingleArm({ image: values.image, price });
+  if (arms.includes('orchestrated')) drivers.orchestrated = codexOrchestratedArm(sel, { image: values.image, price });
   const runId = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
   const outDir = path.resolve(values.out ?? path.join(tmpdir(), 'orch-bench-compare-records', runId));
   const usd = num('budget-usd', values['budget-usd'], false);

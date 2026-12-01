@@ -86,7 +86,9 @@ export interface BudgetStatus {
 
 export function budgetStatus(usage: ArmUsage, budget: Budget, stoppedForBudget: boolean): BudgetStatus {
   const overTokens = usage.tokens - budget.tokens;
-  const overCost = budget.costUsd !== undefined && usage.costUsd !== undefined ? usage.costUsd - budget.costUsd : undefined;
+  // A partial total can prove that the budget is spent while a worker's cost is still unknown.
+  const knownCost = usage.costUsd ?? usage.parts.reduce((sum, p) => sum + (p.known ? p.costUsd ?? 0 : 0), 0);
+  const overCost = budget.costUsd === undefined ? undefined : knownCost - budget.costUsd;
   const overshoot = overTokens > 0 || (overCost !== undefined && overCost > 0);
   return {
     limitTokens: budget.tokens,
@@ -191,7 +193,7 @@ export function armProblems(r: ArmRecord): string[] {
   const out: string[] = [];
   if (r.outcome === 'error') out.push(`${r.arm}: execution error: ${r.reason}`);
   if (r.usage.state === 'unknown') out.push(`${r.arm}: usage unknown (${r.usage.unknown.join('; ')})`);
-  if (r.budget.overshoot) out.push(`${r.arm}: budget overshoot of ${r.budget.overshootTokens ?? 0} tokens${r.budget.limitCostUsd !== undefined && (r.budget.usedCostUsd ?? 0) > r.budget.limitCostUsd ? ' or cost' : ''}`);
+  if (r.budget.overshoot) out.push(`${r.arm}: budget overshoot ${r.budget.overshootTokens ? `of ${r.budget.overshootTokens} tokens` : 'of the cost limit'}`);
   if (r.grade === 'ungraded') out.push(`${r.arm}: hidden acceptance could not be graded${r.acceptance?.error ? `: ${r.acceptance.error}` : ''}`);
   for (const o of r.observed) {
     if (o.model !== undefined && o.model !== r.inputs.model) out.push(`${r.arm}: ${o.role} ${o.id} ran model ${o.model}, not ${r.inputs.model}`);

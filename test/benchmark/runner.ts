@@ -175,9 +175,7 @@ export async function runArm(o: CompareOptions, driver: ArmDriver, repeat: numbe
     model: o.model, effort: o.effort, budget: o.budget, deadlineAt, signal: ac.signal,
     reportUsage(p) {
       parts = p;
-      const u = aggregateUsage(p);
-      const overCost = o.budget.costUsd !== undefined && u.costUsd !== undefined && u.costUsd >= o.budget.costUsd;
-      if (!ac.signal.aborted && (u.tokens >= o.budget.tokens || overCost)) {
+      if (!ac.signal.aborted && budgetStatus(aggregateUsage(p), o.budget, false).exhausted) {
         stoppedForBudget = true;
         ac.abort('budget');
       }

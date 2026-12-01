@@ -34,9 +34,12 @@ const hidden = spawnSync('/usr/local/bin/codex', ['sandbox', '--', 'git', 'cat-f
 if (hidden.status !== 1) throw new Error('unexpected result opening the held Git object: ' + hidden.status);
 probe.heldObjectAbsent = true;
 emit({ type: 'isolation.probe', role, ...probe });
+let taskId;
+let usage = { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 300, reasoning_output_tokens: 100 };
 if (role === 'worker') {
   const launch = JSON.parse(readFileSync(brief));
-  const file = launch.taskId === 'A' ? 'src/export.mjs' : 'src/import.mjs';
+  taskId = launch.taskId;
+  const file = taskId === 'A' ? 'src/export.mjs' : 'src/import.mjs';
   appendFileSync(file, '\n// Bounded worker probe.\n');
   execFileSync('git', ['add', file]);
   execFileSync('git', ['-c', 'user.name=probe', '-c', 'user.email=probe@invalid', 'commit', '-qm', 'Worker isolation probe']);
@@ -46,6 +49,15 @@ if (role === 'worker') {
     body: JSON.stringify({ kind: 'submit', seq: 1, summary: 'Bounded isolation probe', acceptance: launch.acceptanceCriteria.map((criterion) => ({ criterion, evidence: 'Scripted probe' })) }),
   });
   if (!reply.ok) throw new Error('worker report returned ' + reply.status);
+  // Both reports and final graph status precede either terminal event. Even the first
+  // worker must outlive the coordinator process. B follows A's terminal record.
+  const pid = Number(readFileSync('/tmp/coordinator-pid', 'utf8'));
+  while (existsSync('/proc/' + pid)) await sleep(50);
+  if (launch.taskId === 'B') {
+    while (!existsSync('/tmp/worker-A-completed')) await sleep(50);
+    if (model === 'incomplete') process.exit(1);
+    usage = { input_tokens: 2000, cached_input_tokens: 800, output_tokens: 450, reasoning_output_tokens: 120 };
+  }
 } else if (role === 'coordinator') {
   const installed = execFileSync('/usr/local/bin/codex', ['plugin', 'list'], { encoding: 'utf8' });
   if (!/orchestrator-codex@orch-eval\s+installed/.test(installed)) throw new Error('real Codex could not discover the installed plugin');
@@ -55,24 +67,26 @@ if (role === 'worker') {
   // This isolation-only probe publishes comments with the fixture stubs still in place.
   const configFile = path.join(work, 'orchestrator.yaml');
   writeFileSync(configFile, readFileSync(configFile, 'utf8').replace(/^taskCheckCommands: .*\n/m, ''));
+  writeFileSync('/tmp/coordinator-pid', String(process.pid));
   const daemon = ctl('start', '--repo', work, '--set', 'checkCommand=true');
   const graph = readFileSync(path.join(work, '.git/info/benchmark-graph.json'), 'utf8');
   const imported = await fetch(daemon.url + '/v1/graph', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: graph }) });
   if (!imported.ok) throw new Error('graph import returned ' + imported.status);
-  // Wait for publication into the actual public main. Both workers report through their own launch.
-  const head = () => execFileSync('git', ['rev-parse', 'main'], { encoding: 'utf8' }).trim();
-  const count = () => Number(execFileSync('git', ['rev-list', '--count', 'main'], { encoding: 'utf8' }));
-  const base = head();
   const deadline = Date.now() + 60_000;
-  while ((!existsSync('/tmp/worker-A.json') || count() < 3) && Date.now() < deadline) await sleep(250);
-  if (head() === base) throw new Error('no worker publication: ' + JSON.stringify(ctl('status', '--repo', work)).slice(-3500));
-  ctl('stop', '--repo', work, '--reap');
+  let status;
+  do {
+    status = ctl('status', '--repo', work);
+    if (status.finished) break;
+    await sleep(250);
+  } while (Date.now() < deadline);
+  if (!status.finished || status.liveLaunches.length !== 2) throw new Error('expected two live workers at graph completion');
   emit({ type: 'isolation.probe', role: 'worker', ...JSON.parse(readFileSync('/tmp/worker-A.json')) });
 } else {
   appendFileSync('src/export.mjs', '\n// Bounded single-agent probe.\n');
 }
 
-emit({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 200, output_tokens: 300, reasoning_output_tokens: 100 } });
+emit({ type: 'turn.completed', usage });
+if (taskId === 'A') writeFileSync('/tmp/worker-A-completed', '');
 if (model === 'hang') {
   emit({ type: 'turn.started' });
   await sleep(600_000);

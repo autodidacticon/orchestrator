@@ -305,14 +305,14 @@ const TOKEN_FIELDS = [
  * The token usage of a Codex log: `usage` summed over every `turn.completed` line, stderr and
  * unparseable lines skipped. Codex's `input_tokens` already counts cached input, so it is kept as is.
  * No cost, duration, or turns: one exec is one Codex turn, not comparable with Claude's `num_turns`.
- * Undefined when the log holds no `turn.completed` with input and output counts.
+ * An open, failed or unmetered turn makes the total unknown, even after an earlier completed turn.
  */
 export function parseCodexUsage(text: string): Usage | undefined {
-  const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
+  let openTurn = false;
   let tokens: TokenUsage | undefined;
-  for (const line of tail.split('\n')) {
+  for (const line of text.split('\n')) {
     const trimmed = line.trim();
-    if (!trimmed.startsWith('{') || !trimmed.includes('turn.completed')) continue;
+    if (!trimmed.startsWith('{') || !trimmed.includes('turn.')) continue;
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
@@ -320,10 +320,17 @@ export function parseCodexUsage(text: string): Usage | undefined {
       continue;
     }
     const o = parsed as Record<string, unknown> | null;
-    if (!o || typeof o !== 'object' || o['type'] !== 'turn.completed' || !o['usage'] || typeof o['usage'] !== 'object') continue;
+    if (o?.['type'] === 'turn.failed') return undefined;
+    if (o?.['type'] === 'turn.started') {
+      if (openTurn) return undefined;
+      openTurn = true;
+    }
+    if (o?.['type'] !== 'turn.completed') continue;
+    openTurn = false;
+    if (!o['usage'] || typeof o['usage'] !== 'object') return undefined;
     const u = o['usage'] as Record<string, unknown>;
     const num = (k: string) => (typeof u[k] === 'number' && Number.isFinite(u[k]) && (u[k] as number) >= 0 ? (u[k] as number) : undefined);
-    if (num('input_tokens') === undefined || num('output_tokens') === undefined) continue;
+    if (num('input_tokens') === undefined || num('output_tokens') === undefined) return undefined;
     const t: TokenUsage = tokens ?? { input: 0, output: 0 };
     for (const [from, to] of TOKEN_FIELDS) {
       const v = num(from);
@@ -331,5 +338,5 @@ export function parseCodexUsage(text: string): Usage | undefined {
     }
     tokens = t;
   }
-  return tokens ? { tokens, source: 'codex' } : undefined;
+  return tokens && !openTurn ? { tokens, source: 'codex' } : undefined;
 }

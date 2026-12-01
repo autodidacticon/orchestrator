@@ -39,7 +39,12 @@ export function armContainer(ctx: ArmContext, image: string, codexHome: string, 
   // Keep the trusted local Docker client in the harness. No host environment is forwarded.
   // Create first so the name exists even if an abort arrives before the interactive start.
   const start = 'codex sandbox -- cat REQUIREMENTS.md >/dev/null || { echo "Codex sandbox preflight failed" >&2; exit 125; }; exec codex "$@"';
-  execFileSync('docker', [...args, '--entrypoint', '/bin/sh', image, '-c', start, 'benchmark', ...codexArgs(ctx)], {
+  const command = ['/bin/sh', '-c', start, 'benchmark', ...codexArgs(ctx)];
+  // The benchmark owns the orchestrated container's lifetime. A coordinator exiting must
+  // leave the daemon and its workers in their original namespaces for accounting.
+  const [entrypoint, ...sessionArgs] = command;
+  const entry = orchHome ? ['sleep', image, 'infinity'] : [entrypoint!, image, ...sessionArgs];
+  execFileSync('docker', [...args, '--entrypoint', ...entry], {
     timeout: Math.max(1, Math.min(30_000, ctx.deadlineAt - Date.now())), stdio: ['ignore', 'pipe', 'pipe'],
   });
   let removed = false;
@@ -69,7 +74,15 @@ export function armContainer(ctx: ArmContext, image: string, codexHome: string, 
     hostGit('update-ref', 'refs/heads/main', 'FETCH_HEAD');
     return commit;
   }
-  return { args: ['start', '--attach', '--interactive', name], remove, collect };
+  if (orchHome) {
+    try {
+      execFileSync('docker', ['start', name], { timeout: Math.max(1, Math.min(30_000, ctx.deadlineAt - Date.now())) });
+    } catch (err) {
+      remove();
+      throw err;
+    }
+  }
+  return { args: orchHome ? ['exec', '--interactive', name, ...command] : ['start', '--attach', '--interactive', name], remove, collect };
 }
 
 function codexArgs(ctx: ArmContext): string[] {
@@ -79,7 +92,7 @@ function codexArgs(ctx: ArmContext): string[] {
 
 // Read arm-controlled SQLite paths in a helper with only run state and the trusted staged
 // package. Even a link left in a run directory can resolve only inside this namespace.
-export function isolatedWorkerParts(scratch: string, orchHome: string, image: string): ReturnType<typeof workerParts> {
+export function isolatedWorkerParts(scratch: string, orchHome: string, image: string, timeout = 10_000): ReturnType<typeof workerParts> {
   const staged = path.join(scratch, 'market/plugins/orchestrator-codex');
   const reader = fileURLToPath(new URL('./worker-parts.ts', import.meta.url));
   const script = `
@@ -93,6 +106,6 @@ export function isolatedWorkerParts(scratch: string, orchHome: string, image: st
     '--mount', `type=bind,source=${staged},target=/plugin,readonly`,
     '--mount', `type=bind,source=${orchHome},target=/state`,
     '--entrypoint', 'node', image, '--experimental-strip-types', '--input-type=module', '-e', script],
-    { timeout: 10_000, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+    { timeout, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   return JSON.parse(output);
 }

@@ -100,6 +100,7 @@ describe('accounting and budget (pure)', () => {
     expect(unknown.costUsd).toBeUndefined();
     expect(unknown.unknown[0]).toMatch(/worker A\/l1/);
     expect(aggregateUsage([]).state).toBe('unknown');
+    expect(budgetStatus(unknown, { tokens: 1000, costUsd: 0.01 }, false)).toMatchObject({ exhausted: true, overshoot: true, undetermined: true });
   });
 
   it('marks exhaustion and overshoot separately', () => {
@@ -233,17 +234,20 @@ describe('matched pairs (fake drivers, real fixture and held check)', () => {
       store.createLaunch(launch('l1', 'A', { tokens: { input: 300, output: 30, cachedInput: 100 }, usageSource: 'codex' }));
       store.createLaunch(launch('l2', 'B', { endReason: 'exitedWithoutReport' }));
       store.createLaunch(launch('l3', 'B', { status: 'live', model: 'm-2' }));
+      store.createLaunch(launch('l4', 'A', { endReason: 'superseded', tokens: { input: 50, output: 10, cachedInput: 30 }, usageSource: 'codex' }));
       store.appendEvent({ kind: 'agent.block', taskId: 'B', launchId: 'l3', payload: { seq: 1, question: 'q' } }, 2);
     } finally {
       store.close();
     }
     const w = workerParts(home);
-    expect(w.parts).toHaveLength(3);
+    expect(w.parts).toHaveLength(4);
+    expect(workerParts(home)).toEqual(w);
+    expect(w.parts.map(p => p.id).sort()).toEqual(['A/l1', 'A/l4', 'B/l2', 'B/l3']);
     expect(w.parts[0]).toMatchObject({ known: true, tokens: { input: 300, output: 30 }, model: 'm-1' });
     expect(w.parts[1]).toMatchObject({ known: false, reason: expect.stringMatching(/ended \(exitedWithoutReport\) recorded no usage/) });
     expect(w.parts[2]).toMatchObject({ known: false, reason: expect.stringMatching(/live/), model: 'm-2' });
     expect(w.questions).toBe(1);
-    expect(aggregateUsage(w.parts)).toMatchObject({ state: 'unknown', tokens: 330 });
+    expect(aggregateUsage(w.parts)).toMatchObject({ state: 'unknown', tokens: 390 });
   });
 
   it('records errors and timeouts as outcomes with evidence', async () => {
