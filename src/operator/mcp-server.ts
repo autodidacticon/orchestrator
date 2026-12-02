@@ -33,11 +33,11 @@ export const TOOL_NAMES = [
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
   'outbox', 'ack', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal',
   'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
-  'configure', 'dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'attach_session', 'launch_bind_child', 'launch_usage',
+  'configure', 'dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'attach_session', 'codex_ready_batch', 'codex_bootstrap', 'launch_bind_child', 'launch_usage',
 ] as const;
 
 /** The worker tools: a `repo` they are passed binds that call only and never moves the session repository. See specs/operator-mcp "Operator MCP server". */
-export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
+export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'codex_bootstrap', 'launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
 
 export function clampWait(ms: number | undefined): number {
   if (ms === undefined || !Number.isFinite(ms)) return WAIT_DEFAULT_MS;
@@ -719,6 +719,30 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     description: 'Bind this operator server to its host session before native work. Use the host-provided session ID (CODEX_THREAD_ID in Codex). Verifies thread-scoped cleanup support. Immutable for this server; no process-ancestry fallback.',
     inputSchema: { threadId: runInput.threadId.unwrap() },
   }, async ({ threadId }, c) => guarded(() => c.attachSession(threadId)));
+  tool('codex_ready_batch', {
+    description: 'Receive one bounded wave of fresh native spawn instructions for this chat. After a completed turn, explicitly resume this same chat to receive queued work.',
+    inputSchema: { capacity: z.number().int().min(1).max(16), executionProfile: z.record(z.unknown()).optional(), waitMs: z.number().int().min(0).max(WAIT_CAP_MS).optional() },
+  }, async ({ capacity, executionProfile, waitMs }, c) => guarded(async () => {
+    const thread = threadIdSchema.safeParse(env['CODEX_THREAD_ID']);
+    if (!thread.success) return { status: 409, body: { error: 'Ready batches require the host thread identity in the operator environment.' } };
+    const attached = await c.attachSession(thread.data);
+    if (attached.status !== 200) return attached;
+    const deadline = Date.now() + (waitMs ?? 0);
+    for (;;) {
+      const r = await c.call('POST', '/v1/dispatch/codex/batch', { capacity, executionProfile });
+      if (r.status !== 200 || (r.body.batch as unknown[]).length || Date.now() >= deadline ||
+          ['human', 'finished', 'stalled', 'paused'].includes(String(r.body.verdict))) return r;
+      await new Promise(resolve => setTimeout(resolve, Math.min(1000, deadline - Date.now())));
+    }
+  }));
+  tool('codex_bootstrap', {
+    description: 'Fresh child only. Bind this host thread to its private launch reference before reading the brief, editing, or reporting. Repeat a pending response in this same first turn.',
+    inputSchema: { launchId: z.string().uuid(), bootstrap: z.string().uuid() },
+  }, async (args, c) => guarded(async () => {
+    const child = threadIdSchema.safeParse(env['CODEX_THREAD_ID']);
+    if (!child.success) return { status: 409, body: { error: 'Missing child thread identity in the operator environment.' } };
+    return c.call('POST', '/v1/dispatch/codex/bootstrap', { ...args, child: child.data });
+  }));
   tool('launch_bind_child', {
     description: 'Coordinator: bind a fresh native child to its claimed launch, once per launch and once per child. Call immediately after spawn. Same binding is idempotent; another worker or coordinator is refused. Never reuse a child for another launch.',
     inputSchema: { launchId: z.string(), workerId: z.string(), childId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) },

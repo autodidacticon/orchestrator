@@ -18,7 +18,9 @@
         "ORCH_URL",
         "ORCH_REMOTE",
         "ORCH_OPERATOR_TOKEN",
+        "ORCH_WORKER_TOKEN",
         "CODEX_HOME",
+        "CODEX_THREAD_ID",
         "CODEX_API_KEY"
       ]
     }

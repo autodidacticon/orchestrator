@@ -2,6 +2,7 @@
  * Operator HTTP routes. Every action is an event (recorded by the orchestrator).
  */
 import type { ApiServer } from '../agent/server.js';
+import { bootstrapCodex, codexBatch } from '../launch/codex-batch.js';
 import { readyDispatch } from '../launch/dispatch.js';
 import { bearerOf, secretEquals } from '../agent/auth.js';
 import { type ApiResponse, type Orchestrator, workerUsageError } from '../loop/orchestrator.js';
@@ -364,6 +365,13 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     return !!launch?.worker?.native && typeof attachment === 'string' && attachment === launch.worker.attachment && orch.isLiveAttachment(attachment);
   };
   // Pull runner: claims, releases, worker usage, and the mode override. See specs/operator-control "Claims and releases".
+  server.addRoute('POST', /^\/v1\/dispatch\/codex\/batch$/, async (req, body) => {
+    const attachment = req.headers['x-orch-attachment'];
+    if (!orch.hasGraph() || typeof attachment !== 'string') return { status: 409, body: { error: 'Attach to the selected run first.' } };
+    return codexBatch(orch, attachment, Number(body.capacity), body.executionProfile, bearerOf(req));
+  }, 'worker');
+  server.addRoute('POST', /^\/v1\/dispatch\/codex\/bootstrap$/, async (_req, body) =>
+    bootstrapCodex(orch, String(body.launchId), String(body.bootstrap), String(body.child)), 'worker');
   server.addRoute('POST', /^\/v1\/dispatch\/ready$/, async (req, body) => {
     if (!orch.hasGraph()) return { status: 409, body: { error: 'graph not loaded' } };
     const header = req.headers['x-orch-attachment'];

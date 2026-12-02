@@ -4,27 +4,62 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { selectDestination } from '../../src/runs/destination.js';
+import { setRunId } from '../../src/state/store.js';
 import { runPaths } from '../../src/runs/runDir.js';
 import { makeSlice, type SliceHarness, tsxLoader } from './harness.js';
 let h: SliceHarness; let client: Client;
 afterEach(async () => { await client?.close(); await h?.cleanup(); vi.restoreAllMocks(); });
-async function tool(name: string, args = {}) {
-  const r = await client.callTool({ name, arguments: { repo: h.repo, ...args } });
+async function tool(name: string, args = {}, caller = client) {
+  const r = await caller.callTool({ name, arguments: { repo: h.repo, ...args } });
   const text = (r.content as Array<{ text: string }>)[0]!.text;
   if (!text.startsWith('{')) throw new Error(text);
   return JSON.parse(text) as Record<string, any>;
 }
 const parent = '11111111-1111-4111-8111-111111111111';
 const child = '22222222-2222-4222-8222-222222222222';
+async function connect(env: Record<string, string>) {
+  const paths = runPaths(realpathSync(h.repo), env); mkdirSync(paths.runDir, { recursive: true });
+  writeFileSync(path.join(paths.runDir, 'daemon.pid'), String(process.pid));
+  writeFileSync(path.join(paths.runDir, 'daemon.json'), JSON.stringify({ pid: process.pid, url: h.orch.apiBaseUrl, startedAt: Date.now() }));
+  const operator = new Client({ name: 'native-test', version: '0' });
+  await operator.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, fileURLToPath(new URL('../../src/operator/mcp.ts', import.meta.url))], env, stderr: 'pipe' }));
+  return operator;
+}
 describe('native Codex through the real stdio MCP server', () => {
+  it('receives and redeems private batch references through per-chat MCP servers', async () => {
+    h = await makeSlice({ kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }', config: { runner: { mode: 'pull' } } });
+    const env = { ...process.env as Record<string, string>, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex'), CODEX_THREAD_ID: parent };
+    vi.stubEnv('CODEX_HOME', env.CODEX_HOME);
+    client = await connect(env);
+    const leaf = await connect({ ...env, CODEX_THREAD_ID: child });
+    try {
+      const attached = await tool('attach_session', { threadId: parent });
+      setRunId(h.store, 'test');
+      const owner = h.store.listAttachments().find(a => a.id === attached.attachment)!;
+      expect(selectDestination(h.store, h.config, { destination: 'this-session', runId: 'test', repo: h.repo }, owner).status).toBe(200);
+      await h.orch.tick();
+      expect(await tool('codex_ready_batch', { capacity: 1 }, leaf)).toMatchObject({ status: 409 });
+      const { batch } = await tool('codex_ready_batch', { capacity: 1 });
+      expect(batch).toHaveLength(1);
+      const offer = batch[0];
+      expect(await tool('codex_ready_batch', { capacity: 1 })).toMatchObject({ batch: [] });
+      const dir = path.join(env.CODEX_HOME, 'sessions');
+      mkdirSync(dir, { recursive: true });
+      const rows = [
+        { type: 'session_meta', payload: { id: child, source: { subagent: { thread_spawn: { parent_thread_id: parent, agent_path: '/root/' + offer.name } } } } },
+        { type: 'event_msg', payload: { type: 'task_started', turn_id: 'first' } }, { type: 'turn_context', payload: { model: offer.model, effort: offer.effort } },
+      ];
+      writeFileSync(path.join(dir, 'rollout-test-' + child + '.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+      const args = { launchId: offer.launchId, bootstrap: offer.bootstrap };
+      expect(await tool('codex_bootstrap', args, leaf)).toMatchObject({ status: 200, worktree: h.store.getLaunch(offer.launchId)?.worktree });
+      expect(await tool('codex_bootstrap', args, client)).toMatchObject({ status: 403 });
+    } finally { vi.unstubAllEnvs(); await leaf.close(); }
+  });
   it('renews across silence/questions, accounts once and releases on close', async () => {
     h = await makeSlice({ kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }\n  - { id: B, deps: [], acceptanceCriteria: [a] }', config: { leaseTtlMs: 1200, runner: { mode: 'pull' }, budgets: { prices: { 'gpt-6-astra': { inputPerMTok: 1, outputPerMTok: 2, cachedInputPerMTok: 0.5 } } } } });
     const env = { ...process.env as Record<string, string>, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex') };
-    const paths = runPaths(realpathSync(h.repo), env); mkdirSync(paths.runDir, { recursive: true });
-    writeFileSync(path.join(paths.runDir, 'daemon.pid'), String(process.pid));
-    writeFileSync(path.join(paths.runDir, 'daemon.json'), JSON.stringify({ pid: process.pid, url: h.orch.apiBaseUrl, startedAt: Date.now() }));
-    client = new Client({ name: 'native-test', version: '0' });
-    await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, fileURLToPath(new URL('../../src/operator/mcp.ts', import.meta.url))], env, stderr: 'pipe' }));
+    client = await connect(env);
     await h.orch.tick();
     const unscoped = await tool('claim', { workerId: 'a', native: true, runner: 'codex' });
     expect(unscoped, JSON.stringify(unscoped)).toMatchObject({ status: 409 });

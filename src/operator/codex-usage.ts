@@ -12,7 +12,7 @@ const metaSchema = z.object({ id: z.string(), source: z.object({ subagent: z.obj
 const counts = z.object({ input_tokens: count, cached_input_tokens: count, cache_write_input_tokens: count, output_tokens: count, reasoning_output_tokens: count, total_tokens: count });
 type Counts = z.infer<typeof counts>;
 export type NativeUsage = { state: 'ready'; tokens: TokenUsage; responses: number } | { state: 'pending' | 'unmetered'; reason: string };
-const unavailable = (reason: string, state: 'pending' | 'unmetered' = 'unmetered'): NativeUsage => ({ state, reason });
+const unavailable = (reason: string, state: 'pending' | 'unmetered' = 'unmetered') => ({ state, reason });
 const fields = Object.keys(counts.shape) as Array<keyof Counts>;
 
 /** Versioned format: Codex 0.171.0-alpha.13.2 and CLI 0.171.0, one fresh child with one completed turn. */
@@ -69,7 +69,7 @@ export function parseCodexUsage(text: string, childId: string, parentId: string,
 }
 
 /** Search only Codex-owned session roots; reject symlinks, duplicates, oversized or changing files. */
-export async function readCodexUsage(env: NodeJS.ProcessEnv, childId: string, parentId: string, model: string): Promise<NativeUsage> {
+async function readHistory<T>(env: NodeJS.ProcessEnv, childId: string, parentId: string, parse: (text: string) => T): Promise<T | Exclude<NativeUsage, { state: 'ready' }>> {
   if (!threadIdSchema.safeParse(childId).success || !threadIdSchema.safeParse(parentId).success) return unavailable('invalid bound thread identity');
   const home = path.resolve(env['CODEX_HOME'] || path.join(homedir(), '.codex'));
   const files: string[] = [];
@@ -93,6 +93,32 @@ export async function readCodexUsage(env: NodeJS.ProcessEnv, childId: string, pa
     const text = await readFile(file, 'utf8');
     const after = await stat(file);
     if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) return unavailable('runtime history is still changing', 'pending');
-    return parseCodexUsage(text, childId, parentId, model);
+    return parse(text);
   } catch { return unavailable('child runtime history could not be read', 'pending'); }
+}
+
+export function readCodexUsage(env: NodeJS.ProcessEnv, childId: string, parentId: string, model: string): Promise<NativeUsage> {
+  return readHistory(env, childId, parentId, text => parseCodexUsage(text, childId, parentId, model));
+}
+
+/** Match the actual rollout and its first active turn, including the unique native spawn name. */
+export async function verifyCodexChild(env: NodeJS.ProcessEnv, child: string, parent: string, name: string, model: string, effort?: string) {
+  return readHistory(env, child, parent, text => {
+    const rows = text.trimEnd().split('\n').map(line => rowSchema.parse(JSON.parse(line)));
+    const metas = rows.filter(row => row.type === 'session_meta');
+    const identity = z.object({ id: threadIdSchema, source: z.object({ subagent: z.object({ thread_spawn: z.object({
+      parent_thread_id: threadIdSchema, agent_path: z.string(),
+    }) }) }) }).safeParse(metas[0]?.payload);
+    if (metas.length !== 1 || !identity.success || identity.data.id !== child ||
+        identity.data.source.subagent.thread_spawn.parent_thread_id !== parent ||
+        identity.data.source.subagent.thread_spawn.agent_path.split('/').pop() !== name)
+      return unavailable('child runtime identity does not match the launch');
+    const starts = rows.filter(row => row.type === 'event_msg' && row.payload.type === 'task_started');
+    const contexts = rows.filter(row => row.type === 'turn_context');
+    if (!starts.length || !contexts.length) return unavailable('child startup is still being recorded', 'pending');
+    if (starts.length !== 1 || rows.some(row => row.type === 'event_msg' && row.payload.type === 'task_complete') ||
+        contexts.some(row => row.payload.model !== model || (effort && row.payload.effort !== effort)))
+      return unavailable('expected the first active turn at the offered profile');
+    return { state: 'verified' as const };
+  });
 }

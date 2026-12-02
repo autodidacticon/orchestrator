@@ -290,55 +290,29 @@ repository.
   applied. Install the runner and refresh (`status { refreshRunners: true }`), relabel and
   re-import, or switch to pull with `pull-equivalent` and run this loop with a profile.
 - For visible workers, use `orchestrator-work` with the same authorized execution profile.
-  The coordinator negotiates each pull claim and binds it to a fresh native Codex subagent.
+  The daemon negotiates each batch entry before the parent spawns a fresh native Codex subagent.
 
 ## Native pull workers
 
-Invoke the `orchestrator-work` skill in an interactive Codex chat to work a pull/mixed run
-with visible children. The coordinator claims each Codex launch, creates a fresh named child
-with the claim's model/effort, and binds task/launch/worker/child IDs durably. It handles
-questions and milestone reviews in the same chat. The shell executable with the same name
-remains the fallback; the skill does not run it for native work.
+For a selected `this-session` run, the owning chat receives a bounded batch with
+`codex_ready_batch` and invokes native spawn once per entry with its effective model
+and effort. Each fresh child redeems its private reference using `codex_bootstrap`.
+The local daemon verifies the direct parent, unique spawn name, actual child UUID and
+active first-turn profile from Codex runtime history before handing over the worktree.
+The host must forward `CODEX_THREAD_ID` to each chat's own MCP server. Keep daemon,
+plugin and session hooks at compatible versions.
 
-Desktop may return a native task handle instead of a thread UUID when spawning. The child
-reports its own `CODEX_THREAD_ID`; the coordinator binds it and acknowledges success before
-the child edits or submits. Keep the task handle for native messages and the UUID for daemon
-mapping and usage. A missing identity or acknowledgement ends the attempt safely with keep.
+The daemon reconciles missing start acknowledgements, supervises leases and records
+verified child usage once. The parent can hold one receive open during an active turn.
+After a completed turn, resume the original chat explicitly and receive pending work.
+Desktop's idle chat has no demonstrated automatic wake mechanism. Questions and
+milestone review remain available through the run and review skills.
 
-Prerequisites: native collaboration tools, local daemon, per-chat operator server, readable
-persisted Codex history for accounting, and write permission for the run's worktree directory.
-Call `attach_session` with this chat's `CODEX_THREAD_ID`; native claims require the daemon to
-echo that identity and `nativeWorkers: 1`. Update daemon, operator server and hook together.
-Missing `session_id` in a Codex end hook is a no-op; own transport/process cleanup remains.
-The attachment identity is immutable for an operator server. An older daemon cannot pass
-the native handshake, so an upgrade cannot silently reintroduce ancestry cleanup.
-
-Native children inherit the current chat's permissions. `runner.codex.sandbox` and
-`networkAccess` configure CLI workers, not an already running native host. Grant only the
-run's worktree directory when necessary (CLI `--add-dir <run>/worktrees`, or the host's
-workspace permission control). Each child tests a disposable file there before edits. A
-denial releases with keep and names the exact path. Use daemon commits for protected Git
-metadata. The workflow never enables full access to work around a denial.
-
-Under pull-mode provider equivalence the coordinator can preview with its authorized Codex
-execution profile and make a negotiated native claim. It waits for the binding, reports
-the translation warning and spawns the visible child at the effective model and effort.
-For a restricted chat, the daemon can allocate new local worktrees in a private absolute
-directory under a writable root. Set `ORCH_WORKTREES_DIR` for the daemon process before
-starting it and use a separate directory per run. Existing launches retain their recorded paths.
-
-The coordinator's MCP server renews native leases during long commands and human waits;
-renewal does not count as progress and does not defeat silence/time limits. Closing that
-server or ending its identified chat releases its claims with keep. A child's end cannot
-release its siblings or parent's claims. Workers are not guaranteed to survive app shutdown.
-
-`launch_usage` reads only the bound child's runtime history under `CODEX_HOME` (default
-`~/.codex`), validates direct parent, child, model and a single completed turn, deduplicates
-response IDs and checks final cumulative totals. It posts through existing once-only usage
-accounting and pricing. Missing/incompatible/unfinished records stay pending or unmetered,
-never zero; parent tokens are separate. Do not reuse or resume a finished child for another
-launch. The adapter's observed formats are Codex `0.171.0-alpha.13.2` and CLI `0.171.0`; newer formats fail closed
-when required evidence differs. Existing shell/spawn accounting remains available.
+Native children inherit this chat's workspace permissions. Configure a private
+`ORCH_WORKTREES_DIR` under an authorized writable root for new worktrees when needed.
+The child checks write access and follows the launch's commit policy.
+Existing pull and mixed runs without a selected destination retain their legacy
+workflow in `skills/work/references/legacy-pull.md`.
 
 The real CLI implementation acceptance run is recorded in
 `test/fixtures/codex/native-pull-2026-11-27.md`: concurrent workers, distinct profiles, a

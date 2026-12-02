@@ -135,7 +135,7 @@ describe('codex host', () => {
     // Codex gives a plugin's server only these and its own baseline (test/fixtures/codex/plugin-probe). The daemon the
     // server starts inherits them: ORCH_URL names a remote daemon (ORCH_REMOTE marks a port-forwarded one, ORCH_OPERATOR_TOKEN authenticates to it),
     // CODEX_HOME and CODEX_API_KEY are what its codex workers authenticate with.
-    expect(op['env_vars']).toEqual(['PATH', 'HOME', 'ORCH_HOME', 'ORCH_WAIT_CAP_MS', 'ORCH_REPO', 'ORCH_URL', 'ORCH_REMOTE', 'ORCH_OPERATOR_TOKEN', 'CODEX_HOME', 'CODEX_API_KEY']);
+    expect(op['env_vars']).toEqual(['PATH', 'HOME', 'ORCH_HOME', 'ORCH_WAIT_CAP_MS', 'ORCH_REPO', 'ORCH_URL', 'ORCH_REMOTE', 'ORCH_OPERATOR_TOKEN', 'ORCH_WORKER_TOKEN', 'CODEX_HOME', 'CODEX_THREAD_ID', 'CODEX_API_KEY']);
     expect(server!['env_vars']).toEqual(op['env_vars']);
 
     // The shape the plugin probe saw Codex run: ${PLUGIN_ROOT} substituted, SessionEnd capped at 3 seconds (1 when undeclared).
@@ -539,8 +539,13 @@ function expectProfileBlocks(run: string, imp: string): void {
 }
 
 describe('Codex native work skill contract', () => {
-  it('coordinates fresh claimed profiles with explicit permissions, durable binding and human intervention', () => {
-    const work = readFileSync(path.join(host, 'skills/work/SKILL.md'), 'utf8');
+  it('receives selected session batches and bootstraps each fresh child', () => {
+    const skill = readFileSync(path.join(host, 'skills/work/SKILL.md'), 'utf8');
+    for (const term of ['codex_ready_batch', 'codex_bootstrap', 'fork_turns: "none"', 'explicitly resumed']) expect(skill).toContain(term);
+    expect(skill).not.toMatch(/launch_bind_child|launch_usage/);
+  });
+  it('preserves the legacy workflow for runs without a selected destination', () => {
+    const work = readFileSync(path.join(host, 'skills/work/references/legacy-pull.md'), 'utf8');
     const flat = work.replace(/^> ?/gm, '').replace(/\s+/g, ' ');
     for (const field of ['attach_session', 'CODEX_THREAD_ID', 'nativeWorkers: 1', 'runner: "codex"', 'access: "local"', 'native: true', 'fork_turns: "none"', 'model: claim.model', 'reasoning_effort: claim.effort', 'launch_bind_child', 'launch_usage', 'keep: true', 'workByKind.codex.verdict', 'launch_report', 'launch_block', 'launch_inbox', 'seq 1', 'seq 2', 'daemon commits', 'openQuestions', 'awaitingReview', 'orchestrator-review']) expect(flat, field).toContain(field);
     expect(flat).toContain('exactly one fresh native child');

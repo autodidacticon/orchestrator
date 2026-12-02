@@ -11,6 +11,7 @@ import { crashPoint } from '../crash.js';
 import * as q from '../graph/query.js';
 import { readDestination } from '../runs/destination.js';
 import { destinationCapacity, dispatchSlots } from '../launch/dispatch.js';
+import { superviseCodex } from '../launch/codex-batch.js';
 import { spawnLaunch, startLaunch } from '../launch/launch.js';
 import { activeBinding, undelivered } from '../launch/negotiation.js';
 import { prepareRetryDue, settlePrepareJobs, spawnPreparedLaunches } from '../launch/prepare.js';
@@ -108,6 +109,7 @@ export async function reconcile(o: Orchestrator): Promise<void> {
   // See specs/pull-runner "Lease renewal after a gap".
   o.noteClock();
   o.recordGaps();
+  await superviseCodex(o);
   const now = o.now();
   for (const launch of o.store.listLaunches({ status: 'live' })) {
     const entry = o.entry(launch.taskId);

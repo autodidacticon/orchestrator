@@ -252,6 +252,8 @@ export const failBodySchema = z.object({
 export type AgentOp = 'heartbeat' | 'report' | 'block' | 'inbox' | 'log';
 
 interface ClaimRequest {
+  /** Internal grant from the selected Codex batch adapter. Never accepted from a claim HTTP body. */
+  codexBatch?: boolean;
   workerId: string;
   taskId?: Id;
   offerId?: string;
@@ -1518,7 +1520,20 @@ export class Orchestrator implements OrchestratorCore {
     return launch;
   }
 
-  dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown): ApiResponse {
+  /** Register the bootstrap requirement in the claim transaction, before any async brief read. */
+  private setCodexBootstrapPolicy(id: string, required?: boolean): void {
+    const key = 'codex.bootstrap.' + id;
+    if (required || this.store.getKv(key)) this.store.setKv(key, required ? 'pending' : '');
+  }
+
+  isActiveNativeClaim(launch: Launch): boolean {
+    const entry = this.entry(launch.taskId);
+    return !!launch.worker?.native && !!this.authenticate(launch.launchId, launch.token) &&
+      this.isLiveAttachment(launch.worker.attachment!) && entry.lease?.launchId === launch.launchId &&
+      (entry.status.kind === 'running' || entry.status.kind === 'waiting');
+  }
+
+  dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown, verifiedChild = false): ApiResponse {
     const launch = this.authenticate(launchId, token);
     if (!launch || !this.ownsLaunch(launch) || !launch.worker || launch.status !== 'live') return { status: 401, body: { error: 'unauthorized' } };
     if (operation !== 'begin' && operation !== 'confirm') return { status: 400, body: { error: 'Expected begin or confirm.' } };
@@ -1536,7 +1551,7 @@ export class Orchestrator implements OrchestratorCore {
       if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: 'reconcile' } };
       if (operation === 'confirm' && !receipt) return { status: 409, body: { error: 'Begin the spawn before confirming it.' } };
       if (operation === 'confirm' && launch.worker!.native) {
-        const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string);
+        const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string, verifiedChild);
         if (bound.status !== 200) return bound;
       }
       this.store.setKv(key, JSON.stringify(operation === 'begin' ? {} : { workerRef }));
@@ -1815,7 +1830,8 @@ export class Orchestrator implements OrchestratorCore {
     return { status: 200, body: { launchId, workerId, taskId: launch.taskId, state: launch.status, taskState: this.entry(launch.taskId).status.kind, model: launch.model, native: launch.worker.native } };
   }
 
-  bindNativeChild(launchId: string, attachment: string, workerId: string, child: string): ApiResponse {
+  bindNativeChild(launchId: string, attachment: string, workerId: string, child: string, verifiedChild = false): ApiResponse {
+    if (this.store.getKv('codex.bootstrap.' + launchId) && !verifiedChild) return { status: 403, body: { error: 'Use the verified child bootstrap.' } };
     const owned = this.nativeLaunch(launchId, attachment, workerId);
     if (owned.status !== 200) return owned;
     const host = this.store.listAttachments().find(a => a.id === attachment)?.session?.host;
@@ -1838,7 +1854,10 @@ export class Orchestrator implements OrchestratorCore {
    * Usage a worker posts for the launch it claimed, after its agent exits. Spawned launches keep
    * the runner as the sole source; the first usage recorded wins. See specs/pull-runner "Worker usage".
    */
-  recordWorkerUsage(launchId: string, body: unknown): ApiResponse {
+  recordWorkerUsage(launchId: string, body: unknown, verifiedNative = false): ApiResponse {
+    if (this.store.getKv('codex.bootstrap.' + launchId) && !verifiedNative) {
+      return { status: 403, body: { error: 'Batch worker usage requires verified Codex runtime records.' } };
+    }
     const bad = workerUsageError(body);
     if (bad) return bad;
     const { workerId, usage } = workerUsageBodySchema.parse(body);
@@ -1915,6 +1934,7 @@ export class Orchestrator implements OrchestratorCore {
   async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
     const launch = this.authenticate(launchId, token);
     if (!launch) return { status: 401, body: { error: 'unauthorized' } };
+    if (this.store.getKv('codex.bootstrap.' + launchId) && !launch.worker?.native?.child) return { status: 403, body: { error: 'Native child bootstrap required.' } };
     // Integer fields are checked before anything is written, the lease renewal included. See specs/agent-protocol "Integer fields".
     const bad = op === 'inbox' ? undefined : agentIntegerError(body);
     if (bad) return bad;
@@ -2571,6 +2591,7 @@ export class Orchestrator implements OrchestratorCore {
           now,
         );
       }
+      this.setCodexBootstrapPolicy(cur.launchId, opts.codexBatch);
       if (ownerReceipt) this.store.setKv('dispatch.owner.' + cur.launchId, ownerReceipt);
       this.store.updateLaunch(launch!.launchId, { status: 'live', ...(cur.pendingBinding ? { pendingBinding: undefined } : {}), worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}), ...(opts.native ? { native: { coordinator: attachment!.session!.id } } : {}) }, progressAt: now, lastSignal: 'claimed' });
       this.store.setEntry(launch!.taskId, { ...entry, lease: { ...lease, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
@@ -2613,7 +2634,7 @@ export class Orchestrator implements OrchestratorCore {
    * brief for its answer, and it writes nothing.
    */
   private async negotiatedClaim(
-    opts: { workerId: string; taskId?: Id; attachment?: string; nativeCoordinator?: string; offerId?: string },
+    opts: { workerId: string; taskId?: Id; attachment?: string; nativeCoordinator?: string; offerId?: string; codexBatch?: boolean },
     req: NegotiationRequest,
     kinds: RunnerKind[] | undefined,
     access: 'local' | 'remote',
@@ -2713,6 +2734,7 @@ export class Orchestrator implements OrchestratorCore {
       const stale = this.reservationRecheck(launch.launchId, binding, req, kinds, workerId, facts);
       if (stale) return { refused: stale };
       const cur = this.store.getLaunch(launch.launchId)!;
+      this.setCodexBootstrapPolicy(cur.launchId, opts.codexBatch);
       if (opts.offerId) this.store.setKv('dispatch.owner.' + cur.launchId, req.keyHash);
       this.store.updateLaunch(cur.launchId, { pendingBinding: binding });
       this.store.appendEvent({ kind: 'launch.bindingReserved', taskId: cur.taskId, launchId: cur.launchId, payload: { ...publicBinding(binding) } }, now);
