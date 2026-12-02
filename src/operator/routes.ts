@@ -255,12 +255,13 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     const attachment = orch.store.listAttachments().find(a => !a.ended && (header
       ? a.id === header
       : threadId !== undefined && a.session?.host === 'codex' && a.session.id === threadId));
-    const config = orch.effective().config;
-    const destination = parsed.data.destination ?? readDestination(orch.store)?.value ?? config.runner.destination;
-    const originAvailable = destination === 'remote-pool' && !config.git.originUrl
+    const effective = orch.effective();
+    const config = effective.config;
+    const fileRunner = effective.inputs.fileRaw?.['runner'] as { mode?: string } | undefined;
+    const originAvailable = config.runner.access === 'remote' && !config.git.originUrl
       ? (await git(config.repoPath, ['remote', 'get-url', 'origin'], { allowFail: true })).code === 0
       : true;
-    const result = selectDestination(orch.store, config, parsed.data, attachment, originAvailable);
+    const result = selectDestination(orch.store, config, parsed.data, attachment, originAvailable, fileRunner?.mode !== undefined);
     if (result.status === 200) await startScheduler?.();
     return result;
   });
@@ -494,6 +495,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     return { status: 200, body: { ok: true, ended } };
   });
   server.addRoute('PUT', /^\/v1\/runner$/, async (_req, body) => {
+    if ('destination' in body || 'fallback' in body) return { status: 400, body: { error: 'Use POST /v1/run to select a destination. PUT /v1/runner takes legacy mode only.' } };
     const mode = body['mode'];
     if (mode !== 'spawn' && mode !== 'pull' && mode !== 'mixed') return { status: 400, body: { error: 'mode must be spawn, pull, or mixed' } };
     // A remote run has no worktree to spawn an agent in: it stays in pull mode. See specs/pull-runner "Access modes".

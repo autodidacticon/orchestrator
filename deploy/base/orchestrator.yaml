@@ -1,5 +1,6 @@
 # Mounted into the clone as <repo>/orchestrator.yaml, which `orchestrator --repo` reads.
 runner:
+  # The base keeps legacy local worker eligibility. The remote overlays select remote-pool.
   mode: pull
 daemon:
   idleExitMs: 0

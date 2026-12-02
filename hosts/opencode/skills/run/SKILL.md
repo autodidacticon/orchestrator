@@ -37,11 +37,15 @@ A destination conflict or capability refusal requires an operator choice. Supply
 `fallback: "headless"` only when the operator explicitly chooses it. Use `import_graph`
 for graph updates. If the graph is missing, ask for its source.
 
-Use legacy scheduler-mode controls only for runs whose status has no destination.
+When `run` returns `legacyRouting`, keep the existing consumers. For mixed, report
+the claim window and its headless fallback. If a fresh local pull request returns
+`destinationRequired`, ask whether to use the native session or a shell pool.
+If the daemon returns `destinationProtocolUnsupported`, continue existing workers
+and explain that selecting a destination requires a daemon upgrade.
 For a session destination, the owning chat drives its native workers. For a pool
 destination, monitor the pool. For headless, monitor the daemon.
 
-`start` returns the run directory, graph path,
+For existing runs using the legacy daemon controls, `start` returns the run directory, graph path,
 URL, the runner `mode` in force, and the resolved configuration: `config` (every key as
 `{ value, source }`, the source being `argument`, `file`, `pinned`, `detected`, `default`, or
 `unresolved`), `toolchain` (what detection found in the repository root), `needsConfig` (keys

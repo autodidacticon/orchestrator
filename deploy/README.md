@@ -220,7 +220,7 @@ The libpq names are removed whatever their values, so a URL built from parts (`p
 The daemon does not prevent these reads, and the spec claims nothing more (specs/state-backend "Store credentials a child can still reach"). A deployment limits them as follows:
 
 - **The daemon's environment.** Give the daemon the URL through a file, not through its environment. This manifest does: the daemon container has no `DATABASE_URL`, no `PG*` variable, no `envFrom` and no variable read from a Secret, so `/proc/<daemon pid>/environ` holds no URL or password.
-- **Agents.** In pull mode the daemon spawns no agent (`runner.mode: pull`, as here). A worker reaches what a check command in the daemon's container reaches only when it works inside that container. The worker pods of this manifest do not: they work in their own clones, with no store Secret.
+- **Agents.** With `runner.destination: remote-pool`, the worker pool claims each launch. A worker reaches what a check command in the daemon's container reaches only when it works inside that container. The worker pods of this manifest do not: they work in their own clones, with no store Secret.
 - **The daemon's memory.** Yama `ptrace_scope` at 1 or more on the nodes keeps a child from attaching to its parent, and with that from reading the parent's memory through `/proc/<pid>/mem`. It limits ptrace-style reads only.
 - **The URL file.** Nothing in this manifest keeps it from a check command run under `verifier.mode: local`, or from any other process in the daemon's container. Under `remote` the check runs in a verifier pod, which does not mount it. Give the run a database role with no more privileges than the run needs, and let only commands you trust with that role run in the daemon's container.
 
@@ -228,7 +228,7 @@ The init container `clone` clones `REPO_URL` into `/data/repo`. The daemon conta
 
 `orchestrator --repo` reads `<repo>/orchestrator.yaml`, so the ConfigMap's `orchestrator.yaml` is mounted into the clone with `subPath` and listed in the clone's `.git/info/exclude`. It takes precedence over a file of the same name in the project. The configuration is:
 
-- `runner.mode: pull`: workers claim launches; the daemon spawns nothing.
+- The remote overlays select `runner.destination: remote-pool`. The base retains `runner.mode: pull` for legacy workers that use local worktrees. See the [migration table](../docs/worker-destination-migration.md) for upgrades of existing runs.
 - `daemon.idleExitMs: 0`: the daemon never exits on its own.
 - `apiBind: 0.0.0.0` and `apiPort: 8080`: the API listens where the Service sends traffic.
 - `apiBaseUrl: http://orchestrator.orch.svc:8080`: the URL advertised to agents.

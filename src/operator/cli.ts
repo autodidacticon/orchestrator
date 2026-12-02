@@ -33,6 +33,7 @@ import { foldRunnerArgs, NAMESPACE_OF, type Overrides, parseSetFlags } from '../
 import { isRunnerKind, OPENCODE_DATA_DIRS, type RunnerKind } from '../runner/selection.js';
 import { repoOfWorktree, remoteRunError, resolveRepoPath, runPaths, runStoreKind } from '../runs/runDir.js';
 import { createRunWorkflow, savedRunRepo } from './run.js';
+import { LEGACY_RUNNER_MODES } from '../config.js';
 import { destinations } from '../runs/destination.js';
 import { SqliteStore } from '../state/sqlite.js';
 import { isEntrypoint } from '../entry.js';
@@ -90,7 +91,8 @@ export async function call(base: string, method: 'GET' | 'POST' | 'PUT', route: 
 
 export const USAGE = `orchestrator-ctl: operate a running orchestrator.
 
-  orchestrator-ctl start [--repo <path>] [--set key=value]...   start the daemon for a repository (idempotent);
+  orchestrator-ctl run [--repo <path> | --run-id <id>] [--destination this-session|headless|remote-pool] [--path <graph> | --content <yaml> | --nodes <json>] [--fallback headless]
+  orchestrator-ctl start [--repo <path>] [--set key=value]...   legacy daemon control: start the daemon for a repository (idempotent);
                                                --set checkCommand=..., integrationBranch=..., capacity=..., allowedTools=..., runnerCommand=...,
                                                runnerKind=claude-code|codex|opencode, model=..., effort=..., claude.{model,effort,commit}=...,
                                                codex.{model,effort,sandbox,commit,command,networkAccess}=... (codex.networkAccess is true or false),
@@ -99,7 +101,6 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
                                                profileEquivalence='{...}' (the complete policy as one JSON object; it replaces
                                                runner.profileEquivalence whole; --clear profileEquivalence restores the file or off)
   orchestrator-ctl stop [--reap] [--repo <path>]
-  orchestrator-ctl run [--repo <path> | --run-id <id>] [--destination this-session|headless|remote-pool] [--path <graph> | --content <yaml> | --nodes <json>] [--fallback headless]
   orchestrator-ctl runs                         list runs under ORCH_HOME
   orchestrator-ctl status
   orchestrator-ctl config                       the resolved configuration: every key with its value and source, the toolchain, needsConfig
@@ -138,7 +139,7 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
                                                an index by default; --task: one task's whole report; --full: the
                                                whole bundle; the other two override the index cuts for this call
   orchestrator-ctl pause | resume [--override-budget]   resume is refused over the cost ceiling without the flag
-  orchestrator-ctl mode <spawn|pull|mixed>         who executes launches: the daemon, workers, or both
+  orchestrator-ctl mode <spawn|pull|mixed>         deprecated scheduler control for legacy runs
   orchestrator-ctl claim <workerId> [--task <id>]  hand a parked launch to a worker (prints its brief, token, worktree)
   orchestrator-ctl release <launchId> --reason <text> [--keep]   keep: preserve the work on the branch at no attempt cost
                                                                  (remote launch: --head-sha <pushed tip> [--wip-commit <sha>])
@@ -249,7 +250,7 @@ export async function runCli(argv: string[]): Promise<CliResult> {
     allowPositionals: true,
     options: {
       url: { type: 'string' },
-      destination: { type: 'string' }, fallback: { type: 'string' }, 'run-id': { type: 'string' },
+      mode: { type: 'string' }, destination: { type: 'string' }, fallback: { type: 'string' }, 'run-id': { type: 'string' },
       path: { type: 'string' }, content: { type: 'string' }, nodes: { type: 'string' },
       'data-dir': { type: 'string' },
       repo: { type: 'string' },
@@ -300,12 +301,14 @@ export async function runCli(argv: string[]): Promise<CliResult> {
     const env = process.env;
     const repo = await repoOfWorktree(values.repo ?? (id ? savedRunRepo(id, env) : await resolveRepoPath()));
     const baseUrl = values.url ?? env['ORCH_URL'];
+    const mode = LEGACY_RUNNER_MODES.find(m => m === values.mode);
+    if (values.mode && !mode) return { status: 400, body: { error: 'Unknown legacy mode: ' + values.mode } };
     const destination = destinations.find(d => d === values.destination);
     if (values.destination && !destination) return { status: 400, body: { error: 'Unknown destination: ' + values.destination } };
     if (values.fallback && values.fallback !== 'headless') return { status: 400, body: { error: 'The supported fallback is headless.' } };
     let url = baseUrl;
     const run = createRunWorkflow(env, false);
-    return run({ destination, fallback: values.fallback as 'headless' | undefined, runId: id, path: values.path, content: values.content,
+    return run({ mode, destination, fallback: values.fallback as 'headless' | undefined, runId: id, path: values.path, content: values.content,
       nodes: values.nodes === undefined ? undefined : JSON.parse(values.nodes) }, {
       repo: async () => repo,
       call: async (method, route, body) => {
@@ -315,6 +318,7 @@ export async function runCli(argv: string[]): Promise<CliResult> {
       },
     }, baseUrl);
   }
+  if (values.mode || values.destination || values.fallback) return { status: 400, body: { error: 'Pass --mode, --destination or --fallback to run.' } };
   if (cmd === 'start') {
     const r = await startDaemon({ repo: values.repo, ...(values.set?.length ? { overrides: parseSetFlags(values.set) } : {}) });
     return { status: 200, body: r };

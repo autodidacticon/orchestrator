@@ -1,5 +1,7 @@
 # Running the orchestrator on Kubernetes
 
+With its default remote access, the chart selects `runner.destination: remote-pool`. A standalone daemon applies this selection before scheduling. Use the host or CLI `run` command to resume a graph. For existing deployments, see the [worker destination migration table](worker-destination-migration.md).
+
 This is the runbook for a cluster deployment made with the Helm chart in `deploy/chart/orchestrator`. It covers each step in order: build and push the images, create the Secrets, install, scale the worker and verifier pools, operate the run through a port-forward with the operator token, and check the deployment with the smoke script.
 
 `deploy/README.md` explains each piece the chart renders: the daemon, the workers and the verifiers, probes, resources, the disruption budget, network policies, store and git credentials, and GitHub branch protection. This page links to it rather than repeating it. The specification is `openspec/specs/cluster-runtime/spec.md`.

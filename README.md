@@ -17,9 +17,9 @@ claude plugin install orchestrator@orchestrator
 
 From a checkout instead, run `npm install && npm run build` once, then `claude --plugin-dir /path/to/orchestrator/hosts/claude-code`.
 
-Then use the skills: `import` turns a Linear or Jira epic, or a GitHub issue or milestone with its sub-issues, into the graph with the session's own tracker connector, `run` starts the daemon, has the session's own subagents execute the launches through a bundled workflow, and monitors (questions, reviews, stuck tasks, proposals, tracker mirroring), `work` adds workers from another session or switches the mode, and `review` judges a milestone's pinned commit. On `start` the daemon detects the repository's check command, integration branch, and the tools agents may run, and the skill reports them with their sources; when nothing supplies a check command, the skill looks in `CLAUDE.md`, the README, and the root manifests and sets it through `configure`, or asks. No `orchestrator.yaml` is needed; the terminal section below describes the resolution order and the overrides. The plugin's launcher (`hosts/claude-code/bin/orchestrator.mjs`) runs the package from the plugin's own `node_modules` after a marketplace install (Claude Code installs the published package `@autodidacticon/orchestrator` pinned in `hosts/claude-code/package.json`), from the checkout when loaded with `--plugin-dir`, and through `npx` as a fallback.
+Use `import` to turn a tracker epic or milestone into a graph, `run` to start or resume it, and `review` to inspect a gated milestone.
 
-Who executes launches is `runner.mode`: `pull` parks each prepared launch until a worker claims it, and is what a run started from the plugin defaults to, with the `run` skill's workflow claiming launches for visible session subagents; `spawn` has the daemon run headless Claude Code or Codex agents, and is the default for `orchestrator-ctl start` from a terminal, where no session is attached, and for a plugin-started run whose runner kind is `codex` (the `start` tool's `runnerKind` argument, or already in force for the run), because the plugin's pull-mode workers are the session's Claude subagents, which claim only `claude-code` launches; codex launches in `pull` are worked by the Codex work loop (`orchestrator-work`, [hosts/codex/README.md](hosts/codex/README.md) section 4), started from a shell, which claims with `runner: "codex"`, runs `codex exec` per claim with the spawned launch's command, and posts the usage back; `mixed` parks for `runner.claimWindowMs` (default 60 s) and then spawns. `runner.mode` in `orchestrator.yaml`, `orchestrator-ctl mode <mode>`, or `start` with `mode` are explicit choices that the plugin default never overrides. A claimed launch has no process: its lease is renewed by the worker's API calls and by progress in the worktree, and `release` hands it back (untouched: no attempt spent; with `--keep`, or `keep: true` on the tool, uncommitted work is committed on the launch branch, the branch is kept, and the task returns to unstarted at no cost with an `interrupted` context in its next brief, up to `daemon.maxKeptReleases` times, default 3).
+Use the host’s `run` tool or `orchestrator-ctl run` to start or resume a graph. Select `this-session` for native workers in a supported host, `headless` for daemon processes, or `remote-pool` for a worker pool. The [migration table](docs/worker-destination-migration.md) shows how stored modes, older clients and mixed claim windows carry forward.
 
 ### From a Codex session
 
@@ -32,7 +32,7 @@ codex plugin add orchestrator-codex@orchestrator
 - To update, run `codex plugin marketplace upgrade orchestrator`, then `codex plugin add` again.
 - Codex runs the plugin's session hooks only after you trust them in an interactive session.
 - Codex has no `/orchestrator:*` commands. Type `$` and pick a skill, or name it in plain text, for example "use orchestrator-import to import the GitHub milestone M5 Verifier pool". `/skills` lists the loaded skills; start Codex in the target repository.
-- The skills `orchestrator-codex:orchestrator-import`, `-run`, and `-review` pass the session's directory as `repo` on every operator call. They start fresh runs in `spawn` mode and read the test command from `AGENTS.md`.
+- The run skill passes the repository and this chat’s thread ID. A new run with a verified native attachment defaults to this session. An explicit destination or repository configuration can select headless workers or a pool.
 - Under `codex exec`, grant the operator tools' approvals in advance.
 
 For the manual install, the approvals, and the pull-mode work loop, see [hosts/codex/README.md](hosts/codex/README.md).
@@ -91,14 +91,14 @@ npm link            # puts orchestrator, orchestrator-ctl, orchestrator-mcp, orc
 
    Each kind has a commit policy, `runner.<kind>.commit`: `agent` (the agent commits before it submits) or `daemon` (when the agent submits, the daemon commits what it left as `orchestrator` with the report summary as the message, and `agent.report` records `committedByOrchestrator: true`). `runner.claude.commit` defaults to `agent`. `runner.codex.sandbox` defaults to `workspace-write`, and `runner.codex.commit`, when unset, is derived from the sandbox: `daemon`, or `agent` under `danger-full-access`. The reason is a known limitation of Codex's `workspace-write` sandbox: it cannot `git commit` in a linked worktree. The index lock under `<repo>/.git/worktrees/<wt>/` is refused, and `--add-dir` or `writable_roots` do not help, because Codex keeps the gitdir read-only. A clean worktree is never committed, so a no-op still needs `noChanges`. All three keys can be changed at runtime (`--set codex.sandbox=...`, `--set codex.commit=...`, `--set claude.commit=daemon`) and apply to launches prepared afterwards. `danger-full-access` gives Codex the same unsandboxed access the Claude runner has; whether `git commit` works under it has not been probed. `runner.codex.networkAccess` (unset by default) is the override leaf `codex.networkAccess`: `true` or `false` through `--set codex.networkAccess=...`, `orchestrator-ctl config --set` and `--clear codex.networkAccess`, the `start` and `configure` tools' `networkAccess` argument, or `PUT /v1/config { codex: { networkAccess } }`, where `null` clears it; a stored `false` wins over a file's `true`. It is read when a launch's command is composed, so a running launch keeps its command line. When true, the runner passes `-c sandbox_workspace_write.network_access=true` whatever the sandbox; whether that gives a sandboxed command registry access or lets a test open a port has not been shown by a real Codex run. Set it only when the user asks for it: it widens what a Codex worker can reach. The brief of a `codex` launch states whether the worker's commands have network access: yes under `danger-full-access`, yes under `workspace-write` with `runner.codex.networkAccess` true, no otherwise (`brief.json` `runner.networkAccess`). Without it, the Definition of done tells the worker to run the parts of the check that do run and, when the rest cannot run for lack of network or because an install writes to a package store outside the worktree, to submit and name each part that did not run and its error in the report summary, not to ask with `needsAccess`; the orchestrator runs the check itself outside the sandbox after the submit. A login, a credential or a token is still asked for with `needsAccess`. The cost: such a worker can submit untested work, and a failed check spends an attempt (`maxAttempts` defaults to 2).
 
-2. Start the daemon for that repository. It records run data under `~/.orchestrator/runs/<id>/` and prints the graph file path:
+2. From the repository, start a run or resume its saved selection.
 
    ```
    cd /path/to/your/repo
-   orchestrator-ctl start          # {"started": true, "url": "http://127.0.0.1:...", "graphPath": "~/.orchestrator/runs/<id>/graph.yaml", ...}
+   orchestrator-ctl run --destination headless
    ```
 
-3. Write the task graph to that `graphPath`. The daemon re-reads it on change. Every task needs a description and acceptance criteria, or it is blocked as under-specified:
+3. Save the task graph as `graph.yaml` in the repository, then run `orchestrator-ctl run --path graph.yaml`. Each task needs a description and acceptance criteria.
 
    ```yaml
    nodes:
@@ -135,7 +135,7 @@ npm link            # puts orchestrator, orchestrator-ctl, orchestrator-mcp, orc
    orchestrator-ctl reopen T1 [--cascade]
    orchestrator-ctl proposals | accept-proposal <id> | reject-proposal <id> --note "..."
    orchestrator-ctl pause | resume [--override-budget]
-   orchestrator-ctl mode pull | claim w1 | release <launchId> --reason "..."
+   orchestrator-ctl claim w1 | release <launchId> --reason "..."  # legacy worker controls
    orchestrator-ctl stop [--reap]                  # graceful: agents keep running and are adopted on the next start
    orchestrator-ctl runs                           # every run under ~/.orchestrator
    ```

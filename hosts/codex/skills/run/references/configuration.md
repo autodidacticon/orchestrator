@@ -7,7 +7,7 @@ is refused. An interactive
 Codex session asks the user to approve each tool instead. If a call comes back refused for
 approval, tell the user which of the two applies and stop.
 
-`start` returns the run directory, graph path,
+For existing runs using the legacy daemon controls, `start` returns the run directory, graph path,
 URL, the runner `mode` in force, and the resolved configuration: `config` (every key as
 `{ value, source }`, the source being `argument`, `file`, `pinned`, `detected`, `default`, or
 `unresolved`), `toolchain` (what detection found in the repository root), `needsConfig` (keys

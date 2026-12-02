@@ -11,6 +11,10 @@ launches, do the work in the prepared worktree, and report through the operator 
 second session, to work a run that is in `spawn` mode, or to switch modes; then handle what
 the workflow hands back: questions, reviews, and the end.
 
+Use `run` to start or resume a graph. Follow the workflow below for an existing
+legacy run accepting this session’s workers. When status has an exclusive
+destination, report its owner and leave dispatch to that owner.
+
 ## 1. Prerequisites
 
 - A graph must be loaded: call `start` and then `status`; if no graph is loaded, use the

@@ -205,7 +205,7 @@ describe.skipIf(!hasKubectl)('reference manifests', () => {
     const baseCfg = cfgOf(base);
     const kindCfg = cfgOf(kind);
     expect(baseCfg.runner.access).toBeUndefined();
-    expect(kindCfg.runner.access).toBe('remote');
+    expect(kindCfg.runner).toEqual({ access: 'remote', destination: 'remote-pool' });
     expect(kindCfg.git.workerOriginUrl).toBe('git://git-origin.orch.svc:9418/fixture.git');
     expect(kindCfg.git.workerOriginUrl).toBe(env(find(kind, 'Deployment', 'orchestrator').spec.template.spec.initContainers[0], 'REPO_URL'));
     // Everything else is the base file: kustomize replaces the file whole, so the overlay repeats each base key.
@@ -214,7 +214,7 @@ describe.skipIf(!hasKubectl)('reference manifests', () => {
     // Remote verification in the overlay only: the base keeps verifier.mode local, the default.
     expect(kindCfg.verifier).toEqual({ mode: 'remote' });
     expect(baseCfg.verifier).toBeUndefined();
-    const strip = (c: Record<string, any>) => ({ ...c, capacity: undefined, verifier: undefined, runner: { ...c.runner, access: undefined }, git: { ...c.git, workerOriginUrl: undefined } });
+    const strip = (c: Record<string, any>) => ({ ...c, capacity: undefined, verifier: undefined, runner: undefined, git: { ...c.git, workerOriginUrl: undefined } });
     expect(JSON.parse(JSON.stringify(strip(kindCfg)))).toEqual(JSON.parse(JSON.stringify(strip(baseCfg))));
   });
 
@@ -413,10 +413,10 @@ describe.skipIf(!hasKubectl)('git over SSH: a separate deploy key per identity',
       // Origin re-points the clone's remote to git.originUrl, and the run id hashes it: the clone must start there.
       expect(cfg.git.originUrl).toBe(repoUrl);
       expect(cfg.git.workerOriginUrl).toBeUndefined();
-      expect(cfg.runner.access).toBe('remote');
+      expect(cfg.runner).toEqual({ access: 'remote', destination: 'remote-pool' });
       expect(cfg.verifier).toEqual({ mode: 'remote' });
       const baseCfg = cfgOf(render('deploy/base'));
-      const strip = (c: Record<string, any>) => ({ ...c, verifier: undefined, runner: { ...c.runner, access: undefined }, git: { ...c.git, originUrl: undefined } });
+      const strip = (c: Record<string, any>) => ({ ...c, verifier: undefined, runner: undefined, git: { ...c.git, originUrl: undefined } });
       expect(JSON.parse(JSON.stringify(strip(cfg)))).toEqual(JSON.parse(JSON.stringify(strip(baseCfg))));
     });
 

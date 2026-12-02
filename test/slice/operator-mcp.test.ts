@@ -100,6 +100,41 @@ describe('operator MCP server', () => {
     expect((history['events'] as { kind: string }[]).filter((e) => e.kind === 'graph.imported')).toHaveLength(1);
   }, 60_000);
 
+  it('resumes old mixed state after daemon restart while a legacy HTTP worker holds a launch', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'orch-legacy-home-'));
+    const base = mkdtempSync(path.join(tmpdir(), 'orch-legacy-repo-'));
+    dirs.push(home, base);
+    const repo = realpathSync(makeRepo(base));
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), [
+      'runner: { mode: mixed, claimWindowMs: 3600000, confirmProfile: false }',
+      'checkCommand: "true"', 'tickIntervalMs: 100', 'leaseTtlMs: 60000', 'capacity: 2',
+    ].join('\n'));
+    env = { ...process.env as Record<string, string>, ORCH_HOME: home, ORCH_REPO: repo };
+    const daemon = await startDaemon({ repo, env, mode: 'mixed' });
+    const post = (route: string, body: unknown) => fetch(daemon.url + route, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    client = new Client({ name: 'migration-test', version: '0' });
+    await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, entry], env, stderr: 'pipe' }));
+    await importAdopted('import_graph', { nodes: ['A', 'B'].map(id => ({ id, deps: [], description: id, acceptanceCriteria: ['done'] })) });
+    const worker = { workerId: 'legacy-shell', taskId: 'A' };
+    await expect.poll(async () => (await post('/v1/claims', worker)).status, { timeout: 10_000 }).toBe(200);
+    const held = await (await post('/v1/claims', worker)).json() as { launchId: string; token: string; worktree: string };
+    await stopDaemon({ repo, env });
+    // The first caller after restart asks for an incompatible destination. Existing
+    // workers must still be recovered, before a second client accepts the legacy policy.
+    expect(await tool('run', { repo, destination: 'remote-pool' })).toMatchObject({ status: 409, code: 'destinationConflict' });
+    expect((await post('/v1/claims', worker)).status).toBe(200);
+    const expected = { status: 200, graph: 'resumed', legacyRouting: { mode: 'mixed', claimWindowMs: 3600000, fallback: 'headless' } };
+    expect(await tool('run', { repo })).toMatchObject(expected);
+    expect(await tool('run', { repo })).toMatchObject(expected);
+    expect(await tool('run', { repo, destination: 'remote-pool' })).toMatchObject({ status: 409, code: 'destinationConflict' });
+    const replay = await post('/v1/claims', worker);
+    expect(replay.status).toBe(200);
+    expect(await replay.json()).toMatchObject({ launchId: held.launchId, token: held.token, worktree: held.worktree });
+    expect((await post('/v1/claims', { workerId: 'second-old-shell', taskId: 'B' })).status).toBe(200);
+  }, 60_000);
+
   it('fences native ownership across MCP clients, CLI resume and a daemon restart', async () => {
     const home = mkdtempSync(path.join(tmpdir(), 'orch-destination-home-'));
     const base = mkdtempSync(path.join(tmpdir(), 'orch-destination-repo-'));

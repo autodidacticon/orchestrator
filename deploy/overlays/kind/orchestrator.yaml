@@ -3,7 +3,7 @@
 # so a verifier pod (deploy/base/verifier.yaml) checks each submission. kustomize cannot merge
 # inside a file, so this replaces the base file whole; keep the two in step.
 runner:
-  mode: pull
+  destination: remote-pool
   # Every launch is remote: a worker claims with access remote, clones origin, and pushes the launch branch.
   access: remote
 # Every check runs in a verifier pod (deploy/base/verifier.yaml, one replica here): the daemon offers each verify job

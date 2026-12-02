@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { selectDestination } from '../../src/runs/destination.js';
+import { setRunId } from '../../src/state/store.js';
 import type { Config, ConfigInput } from '../../src/config.js';
 import { makeHarness, type Harness } from './harness.js';
 
@@ -126,6 +128,11 @@ describe('runner modes', () => {
 
     const tick = h.orch.tick();
     const heldId = await enteredP;
+    setRunId(h.store, 'legacy');
+    const identity = { repo: h.orch.config.repoPath, runId: 'legacy' };
+    expect(selectDestination(h.store, h.orch.config, identity)).toMatchObject({ status: 200,
+      body: { legacyRouting: { mode: 'mixed', claimWindowMs: 2000, fallback: 'headless' } } });
+    expect(selectDestination(h.store, h.orch.config, { ...identity, destination: 'headless' }).status).toBe(409);
     const other = h.store.listLaunches({ status: 'claimable' }).find((l) => l.launchId !== heldId)!;
     expect(other).toBeDefined();
     const briefBefore = h.workspace.briefs.get(other.launchId);

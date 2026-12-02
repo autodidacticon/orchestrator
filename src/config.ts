@@ -22,7 +22,9 @@ export const DEFAULT_GAP_AFTER_MS = 60_000;
 /** `health.gapHoldMs` when unset: how long nothing starts after a gap. See specs/health-monitoring "Hold after a gap". */
 export const DEFAULT_GAP_HOLD_MS = 60_000;
 
-/** One model's token rates in USD per million tokens; the optional rates fall back as `priceUsage` states. */
+export const LEGACY_RUNNER_MODES = ['spawn', 'pull', 'mixed'] as const;
+export const modeForDestination = (value: 'headless' | 'remote-pool' | 'this-session') => value === 'headless' ? 'spawn' : 'pull';
+
 /** Where a run's workers run. See specs/pull-runner "Access modes". */
 export const RUNNER_ACCESSES = ['local', 'remote'] as const;
 export type RunnerAccess = (typeof RUNNER_ACCESSES)[number];
@@ -36,6 +38,7 @@ function envListSchema(key: string) {
   return z.array(z.string().regex(ENV_PATTERN, { message: `${key}: an entry must be a variable name or a pattern of letters, digits, _ and *` })).default([]);
 }
 
+/** Token rates in USD per million tokens. Optional rates use the fallbacks in `priceUsage`. */
 const rate = z.number().nonnegative();
 export const priceSchema = z
   .object({
@@ -101,7 +104,7 @@ export const configSchema = z.object({
   runner: z
     .object({
       /** spawn: the daemon spawns a process; pull: launches wait for a worker; mixed: parked for claimWindowMs, then spawned. */
-      mode: z.enum(['spawn', 'pull', 'mixed']).default('spawn'),
+      mode: z.enum(LEGACY_RUNNER_MODES).optional(),
       destination: z.enum(['this-session', 'headless', 'remote-pool']).optional(),
       /**
        * Where workers run: `local` workers use a worktree the daemon prepares; `remote` workers get the brief from the
@@ -182,6 +185,12 @@ export const configSchema = z.object({
        */
       profileEquivalence: profileEquivalenceConfigSchema.default({}),
     })
+    .superRefine((runner, ctx) => {
+      if (runner.destination && runner.mode && modeForDestination(runner.destination) !== runner.mode) {
+        ctx.addIssue({ code: 'custom', path: ['mode'], message: 'runner.mode conflicts with runner.destination. Remove the deprecated mode or choose a compatible destination.' });
+      }
+    })
+    .transform(runner => ({ ...runner, mode: runner.mode ?? modeForDestination(runner.destination ?? 'headless') }))
     .default({}),
   /** Who checks verify jobs. Read from the file at start only, never an override. See specs/verifier-pool "Verifier mode". */
   verifier: z

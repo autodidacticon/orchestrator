@@ -30,10 +30,10 @@ import { chooseRunId, CONFIG_FILE, DAEMON_PID, ensureRunDir, repoRunId, type Run
 import { databaseVariablesIn, postgresInputsWithoutKind, setEnvPolicy, setStoreWithholding,storeWithholding, storeWithholdingFor, withholdStoreUrl } from './runs/childEnv.js';
 import { applyOverridePatch, configSummary, type Overrides, parseSetFlags, readOverrides, reportOf, type Resolved, resolveLayers, stuckPairProblem } from './runs/resolve.js';
 import { digestOf } from './operator/routes.js';
-import { readDestination, modeForDestination } from './runs/destination.js';
+import { readDestination, selectDestination, modeForDestination } from './runs/destination.js';
 import { runIdOf, setRunId } from './state/store.js';
 import { randomUUID } from 'node:crypto';
-import { revParse } from './workspace/git.js';
+import { git, revParse } from './workspace/git.js';
 import { GitWorkspace } from './workspace/git-workspace.js';
 import { isEntrypoint } from './entry.js';
 import { logFormatOf, makeStderrLogger } from './log.js';
@@ -97,8 +97,9 @@ unresolved, submitted work is held until it is set (orchestrator-ctl config).
 Runs one orchestration for one repository: loads the graph file, launches
 agents up to capacity, verifies and publishes their work, and serves the agent
 and operator APIs on loopback. SIGTERM stops it gracefully; agents keep running
-and are adopted on the next start unless --reap-on-exit is set. --mode sets the
-run's runner mode; --default-mode applies only when neither the store nor
+and are adopted on the next start unless --reap-on-exit is set. Start or resume
+with orchestrator-ctl run and runner.destination. The deprecated --mode selects
+a legacy scheduler policy. --default-mode applies only when neither the store nor
 orchestrator.yaml chose one. --default-confirm-profile on|off sets the run's
 profile hold (runner.confirmProfile) only when the store holds no choice and
 orchestrator.yaml states none; a value in the file overwrites the stored choice
@@ -241,15 +242,26 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (runId) setRunId(store, runId);
   else if (!runIdOf(store)) setRunId(store, randomUUID().slice(0, 16));
   const destination = readDestination(store);
+  const heldAtBoot = store.listLaunches({ status: ['preparing', 'claimable', 'launching', 'live'] }).length > 0;
+  // Existing workers need recovery and their lease endpoints even if the caller
+  // requesting a restart chooses a conflicting destination or abandons setup.
+  const deferScheduler = values['await-destination'] && !heldAtBoot;
+  if (early.runner.destination && values.mode && modeForDestination(early.runner.destination) !== values.mode) throw new Error('runner mode conflicts with the configured destination');
   if (destination && values.mode && modeForDestination(destination.value) !== values.mode) throw new Error('runner mode conflicts with the persisted run destination');
   if (values.mode) {
     if (!['spawn', 'pull', 'mixed'].includes(values.mode)) throw new Error(`--mode must be spawn, pull, or mixed, not ${values.mode}`);
+    const priorMode = store.getKv('runner.mode') ?? early.runner.mode;
+    if ((early.runner.access === 'remote' && values.mode !== 'pull') ||
+        (values.mode !== priorMode && heldAtBoot)) {
+      await opened.close();
+      throw new Error('Cannot switch this run to the requested mode at startup. Resume its existing workers or choose a separate run.');
+    }
     store.setKv('runner.mode', values.mode);
   } else if (values['default-mode']) {
     // The plugin's default: adopted only when nothing chose a mode before. See specs/operator-control "Daemon lifecycle and discovery".
     const mode = values['default-mode'];
     if (!['spawn', 'pull', 'mixed'].includes(mode)) throw new Error(`--default-mode must be spawn, pull, or mixed, not ${mode}`);
-    if (!store.getKv('runner.mode') && !fileSetsMode) store.setKv('runner.mode', mode);
+    if (!store.getKv('runner.mode') && !fileSetsMode && !early.runner.destination && !heldAtBoot && !store.getSnapshot()) store.setKv('runner.mode', mode);
   }
   // The profile hold belongs to the run: a value in the file overwrites the stored choice at every start; the default is adopted only when nothing chose. See specs/operator-control "Profile hold default for a spawned daemon".
   const fileConfirmProfile = (fileRaw?.['runner'] as { confirmProfile?: unknown } | undefined)?.confirmProfile;
@@ -279,7 +291,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   stderrLogger.info('child environment allowlists', { runner: config.runner.env, verifier: config.verifier.env, git: config.git.env, sshKeyFile: config.git.sshKeyFile ?? null });
 
   // Remote access needs a pull run with origin as the source of truth and no prepare command; refused before anything listens. See specs/pull-runner "Access modes".
-  const accessError = remoteAccessError(config, values['await-destination'] && config.runner.access === 'remote' ? 'pull' : store.getKv('runner.mode') || config.runner.mode);
+  const accessError = remoteAccessError(config, deferScheduler && config.runner.access === 'remote' ? 'pull' : store.getKv('runner.mode') || config.runner.mode);
   if (accessError) {
     stderrLogger.error(accessError, { access: config.runner.access, mode: store.getKv('runner.mode') || config.runner.mode, pushIntegration: config.git.pushIntegration, prepareCommand: config.prepareCommand !== undefined });
     await opened.close();
@@ -291,6 +303,18 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     stderrLogger.error(verifierError, { mode: config.verifier.mode, access: config.runner.access });
     await opened.close();
     throw new Error(verifierError);
+  }
+
+  // Direct daemon deployments have no client handshake. Apply their configured destination
+  // before a scheduler can prepare or spawn its first launch.
+  if (!deferScheduler && config.runner.destination) {
+    const hasOrigin = config.runner.access !== 'remote' || Boolean(config.git.originUrl) ||
+      (await git(config.repoPath, ['remote', 'get-url', 'origin'], { allowFail: true })).code === 0;
+    const selection = selectDestination(store, config, { repo: config.repoPath, runId: runIdOf(store)! }, undefined, hasOrigin, fileSetsMode);
+    if (selection.status !== 200) {
+      await opened.close();
+      throw new Error('Run destination refused: ' + JSON.stringify(selection.body));
+    }
   }
 
   // The branch the run first used is pinned; only an explicit layer can name another one, and only on an untouched run. See specs/toolchain-discovery "Integration branch detection and pinning".
@@ -399,7 +423,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const server = new ApiServer(orch, { tokens });
   let starting: Promise<void> | undefined;
   const startScheduler = () => starting ??= orch.start();
-  registerOperatorRoutes(server, orch, values['await-destination'] ? startScheduler : undefined);
+  registerOperatorRoutes(server, orch, deferScheduler ? startScheduler : undefined);
   // Reuse the recorded port when the config does not pin one, so agents launched before a restart reconnect.
   const recorded = Number(store.getKv('apiPort') ?? 0);
   // The advertised URL is apiBaseUrl when set (a cluster Service), else the bind address. See specs/cluster-runtime.
@@ -487,7 +511,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     void shutdown(reason === 'idle' ? 'idle' : 'route', by);
   };
 
-  if (values['await-destination']) {
+  if (deferScheduler) {
     // The initiating client can disappear between daemon discovery and destination selection.
     // Leave the scheduler stopped and release the run lock once that handshake is abandoned.
     setTimeout(() => { if (!starting && !stopping) void shutdown('idle'); }, 60_000).unref();

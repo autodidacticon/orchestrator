@@ -74,11 +74,12 @@ describe('daemon destination dispatch', () => {
     expect(first.portable).toBeUndefined();
     h.orch.setMode('pull');
     setRunId(h.store, 'test');
-    expect(selectDestination(h.store, selectionConfig(h.orch.config, 'remote-pool'), { destination: 'remote-pool', repo: h.orch.config.repoPath, runId: 'test' }).status).toBe(200);
-    expect(poll({ runner: 'codex', executionProfile: profile })).toEqual([]);
-    const exact = poll()[0]!;
-    expect(exact.launchId).toBe(first.launchId);
-    expect((await claim(exact, 'matched')).body.model).toBe(first.model);
+    const resume = { repo: h.orch.config.repoPath, runId: 'test' };
+    expect(selectDestination(h.store, h.orch.config, { ...resume, destination: 'remote-pool' }).status).toBe(409);
+    expect(selectDestination(h.store, h.orch.config, resume)).toMatchObject({ status: 200, body: { legacyRouting: { mode: 'pull' } } });
+    const claimed = await h.orch.claim({ workerId: 'matched', taskId: 'A' });
+    expect(claimed.body.launchId).toBe(first.launchId);
+    expect(claimed.body.model).toBe(first.model);
     expect(h.launchOf('A').binding).toBeUndefined();
   });
 

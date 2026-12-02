@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { z } from 'zod';
 import { MAX_BODY_BYTES } from '../agent/server.js';
+import { LEGACY_RUNNER_MODES } from '../config.js';
 import { destinations } from '../runs/destination.js';
 import { remoteDaemonUrl, startDaemon } from '../runs/lifecycle.js';
 import type { ConfigReport } from '../runs/resolve.js';
@@ -55,7 +56,8 @@ function runConfig(config: ConfigReport['config']) {
 export const graphInput = { path: z.string().min(1).optional(), content: z.string().optional(), nodes: z.array(z.record(z.unknown())).optional() };
 
 export const runInput = {
-  ...graphInput, destination: z.enum(destinations).optional(), runId: z.string().regex(RUN_ID_PATTERN).optional(),
+  ...graphInput, mode: z.enum(LEGACY_RUNNER_MODES).optional().describe('Deprecated scheduler mode alias'),
+  destination: z.enum(destinations).optional(), runId: z.string().regex(RUN_ID_PATTERN).optional(),
   threadId: z.union([threadIdSchema, z.string().regex(/^ses_[A-Za-z0-9]{1,124}$/)]).optional(), fallback: z.literal('headless').optional(),
 };
 const runSchema = z.object(runInput);
@@ -74,7 +76,7 @@ export function createRunWorkflow(env: NodeJS.ProcessEnv, plugin: boolean) {
   return async (request: RunInput, c: RunClient, baseUrl?: string): Promise<Reply> => {
     const parsed = runSchema.safeParse(request);
     if (!parsed.success) return { status: 400, body: { error: parsed.error.message } };
-    const { destination, fallback, threadId, runId: requestedId, ...input } = parsed.data;
+    const { destination, mode: modeAlias, fallback, threadId, runId: requestedId, ...input } = parsed.data;
     const repo = await c.repo();
     const runId = repoRunId(repo, env).runId;
     if (requestedId && requestedId !== runId) return { status: 409, body: { code: 'runIdentityMismatch', error: 'The supplied repository and run ID differ.' } };
@@ -88,8 +90,11 @@ export function createRunWorkflow(env: NodeJS.ProcessEnv, plugin: boolean) {
     // A shell invocation can reuse an already verified live attachment for its host-provided
     // thread identity. It cannot establish a native attachment or grant capability to itself.
     const shellThread = !plugin && !remote ? threadIdSchema.safeParse(env['CODEX_THREAD_ID']) : undefined;
-    const selection = await c.call('POST', '/v1/run', { repo, runId, destination, fallback,
+    const selection = await c.call('POST', '/v1/run', { repo, runId, destination, fallback, ...(modeAlias ? { mode: modeAlias } : {}),
       ...(shellThread?.success ? { existingThreadId: shellThread.data } : {}) });
+    if (selection.status === 404 || selection.status === 405) return { status: 409, body: {
+      code: 'destinationProtocolUnsupported', error: 'This daemon does not support run destinations. Continue with its existing workers, then upgrade the daemon before selecting a destination.',
+    } };
     if (selection.status !== 200) return selection;
     let snapshot = await c.call('GET', '/v1/status');
     if (snapshot.status !== 200) return snapshot;

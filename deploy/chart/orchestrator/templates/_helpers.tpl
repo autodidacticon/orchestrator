@@ -113,7 +113,12 @@ ssh -i {{ .Values.git.ssh.mountPath }}/ssh-privatekey -o IdentitiesOnly=yes -o U
 {{- fail (printf "config.store.%s: the chart owns it; the store URL comes only from the mounted Secret (postgres.cnpg or postgres.existingSecret), never from the ConfigMap" $k) -}}
 {{- end -}}
 {{- end -}}
-{{- $runner := dict "mode" "pull" "access" .Values.runner.access -}}
+{{- $runner := dict "access" .Values.runner.access -}}
+{{- if eq .Values.runner.access "remote" -}}
+{{- $_ := set $runner "destination" "remote-pool" -}}
+{{- else -}}
+{{- $_ := set $runner "mode" "pull" -}}
+{{- end -}}
 {{- with .Values.runner.env }}{{- $_ := set $runner "env" . -}}{{- end -}}
 {{- $verifier := dict "mode" .Values.verifierMode -}}
 {{- with .Values.verifier.env }}{{- $_ := set $verifier "env" . -}}{{- end -}}

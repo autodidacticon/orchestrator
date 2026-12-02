@@ -262,7 +262,9 @@ async function startLocked(opts: StartOptions, repo: string, paths: RunPaths, en
       const res = await fetch(`${state.url}/v1/runner`, { method: 'PUT', headers: { 'content-type': 'application/json', ...clientAuthHeaders('/v1/runner', env) }, body: JSON.stringify({ mode: opts.mode }), signal: AbortSignal.timeout(3000) });
       if (!res.ok) modeRefused = refusalOf(res.status, await res.json().catch(() => undefined));
     }
-    const outcome = await applyOverrides(state.url, overrides, env);
+    const outcome = modeRefused === undefined ? await applyOverrides(state.url, overrides, env) : {
+      applied: [], rejected: Object.keys(overrides).map(key => ({ key: key as OverridableKey, reason: modeRefused })),
+    };
     // The probe is made in every case: confirmProfile is reported also when a mode was passed.
     const status = await health(state.url, undefined, env);
     const mode = modeRefused === undefined ? (opts.mode ?? modeOf(status)) : modeOf(status);

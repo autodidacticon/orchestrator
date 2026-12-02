@@ -132,7 +132,7 @@ describe.skipIf(!hasHelm)('Helm chart', () => {
     expect(cfg.git).toEqual({ pushIntegration: true, originUrl: 'https://git.example.com/set-owner/set-repo.git', workerOriginUrl: 'git://git-origin:9418/r.git' });
     expect(cfg.integrationBranch).toBe('orchestrator/integration');
     expect(cfg.apiBaseUrl).toBe('http://ci-orchestrator.agents.svc:8080');
-    expect(cfg.runner).toEqual({ mode: 'pull', access: 'remote' });
+    expect(cfg.runner).toEqual({ destination: 'remote-pool', access: 'remote' });
     expect(cfg.verifier).toEqual({ mode: 'remote' });
     for (const [name, c] of [['ci-orchestrator-worker', 'worker'], ['ci-orchestrator-verifier', 'verifier']] as const) {
       expect(envOf(container(find(rs, 'Deployment', name), c))['ORCH_API']).toBe('http://ci-orchestrator.agents.svc:8080');
