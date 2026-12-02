@@ -1,0 +1,73 @@
+{
+  "observedThroughUtc": "2026-12-02T04:13:11.237954+00:00",
+  "desktopBundleVersion": "26.1120.50957 (30866)",
+  "pluginVersion": "0.8.0",
+  "threads": {
+    "01a234ee-ddd7-7f21-8dd7-4029d6c5488e": {
+      "originator": "Codex Desktop",
+      "cliVersion": "0.171.0-alpha.13.2",
+      "parentThreadId": "01a22b35-eee7-7e00-9168-462fca9cb1a2",
+      "taskPath": "/root/gh265_batch_probe_dfac2d52"
+    },
+    "01a234f1-1a24-7c50-b272-19e99ff10dc4": {
+      "originator": "Codex Desktop",
+      "cliVersion": "0.171.0-alpha.13.2",
+      "parentThreadId": "01a234ee-ddd7-7f21-8dd7-4029d6c5488e",
+      "taskPath": "/root/gh265_batch_probe_dfac2d52/idle_batch_fixture",
+      "events": [
+        {
+          "time": "2026-12-02T04:09:05.908Z",
+          "event": "task_started",
+          "turnId": "01a234f1-1a6d-7cf1-84b0-df495da2f7f9"
+        },
+        {
+          "time": "2026-12-02T04:09:14.503Z",
+          "event": "task_complete",
+          "turnId": "01a234f1-1a6d-7cf1-84b0-df495da2f7f9"
+        },
+        {
+          "time": "2026-12-02T04:10:32.408Z",
+          "event": "task_started",
+          "turnId": "01a234f2-6c50-7c63-9cdd-1f80926e0cd1"
+        },
+        {
+          "time": "2026-12-02T04:10:47.409Z",
+          "event": "SubAgentActivity",
+          "kind": "started",
+          "child": "01a234f2-a6aa-7c10-ac33-440f9231bfd4",
+          "turnId": "01a234f2-6c50-7c63-9cdd-1f80926e0cd1"
+        },
+        {
+          "time": "2026-12-02T04:10:50.138Z",
+          "event": "task_complete",
+          "turnId": "01a234f2-6c50-7c63-9cdd-1f80926e0cd1"
+        },
+        {
+          "time": "2026-12-02T04:11:17.303Z",
+          "event": "SubAgentActivity",
+          "kind": "completed",
+          "child": "01a234f2-a6aa-7c10-ac33-440f9231bfd4",
+          "turnId": "01a234f2-6c50-7c63-9cdd-1f80926e0cd1"
+        }
+      ]
+    },
+    "01a234f2-a6aa-7c10-ac33-440f9231bfd4": {
+      "originator": "Codex Desktop",
+      "cliVersion": "0.171.0-alpha.13.2",
+      "parentThreadId": "01a234f1-1a24-7c50-b272-19e99ff10dc4",
+      "taskPath": "/root/gh265_batch_probe_dfac2d52/idle_batch_fixture/completion_signal",
+      "events": [
+        {
+          "time": "2026-12-02T04:10:47.415Z",
+          "event": "task_started",
+          "turnId": "01a234f2-a6f1-7c82-8869-ef44ea14be83"
+        },
+        {
+          "time": "2026-12-02T04:11:17.302Z",
+          "event": "task_complete",
+          "turnId": "01a234f2-a6f1-7c82-8869-ef44ea14be83"
+        }
+      ]
+    }
+  }
+}
