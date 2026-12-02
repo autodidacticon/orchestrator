@@ -2,7 +2,8 @@
  * Operator HTTP routes. Every action is an event (recorded by the orchestrator).
  */
 import type { ApiServer } from '../agent/server.js';
-import { bearerOf } from '../agent/auth.js';
+import { readyDispatch } from '../launch/dispatch.js';
+import { bearerOf, secretEquals } from '../agent/auth.js';
 import { type ApiResponse, type Orchestrator, workerUsageError } from '../loop/orchestrator.js';
 import { constants as fsc } from 'node:fs';
 import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
@@ -349,9 +350,28 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   });
   server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/nudge$/, async (_req, body, [id]) => result(orch.nudge(id as string, String(body['message'] ?? ''))));
   registerVerifyRoutes(server, orch);
+  const dispatchOwner = (id: string, headers: import('node:http').IncomingHttpHeaders): boolean => {
+    if (!orch.store.getKv('dispatch.owner.' + id)) return true;
+    const launch = orch.store.getLaunch(id);
+    const token = headers['x-orch-launch-token'];
+    if (typeof token === 'string' && secretEquals(token, launch?.token)) return true;
+    const attachment = headers['x-orch-attachment'];
+    return !!launch?.worker?.native && typeof attachment === 'string' && attachment === launch.worker.attachment && orch.isLiveAttachment(attachment);
+  };
   // Pull runner: claims, releases, worker usage, and the mode override. See specs/operator-control "Claims and releases".
+  server.addRoute('POST', /^\/v1\/dispatch\/ready$/, async (req, body) => {
+    if (!orch.hasGraph()) return { status: 409, body: { error: 'graph not loaded' } };
+    const header = req.headers['x-orch-attachment'];
+    const attachment = typeof header === 'string' ? header : typeof body.attachment === 'string' ? body.attachment : undefined;
+    return readyDispatch(orch, { attachment, native: body.native === true, runner: body.runner,
+      access: typeof body.access === 'string' ? body.access : undefined, executionProfile: body.executionProfile,
+      workerId: typeof body.workerId === 'string' ? body.workerId : undefined }, body.capacity, body.after);
+  }, 'worker');
   server.addRoute('POST', /^\/v1\/claims$/, async (req, body) => {
     if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
+    if (body.native && req.headers['x-orch-attachment'] && req.headers['x-orch-attachment'] !== body.attachment) {
+      return { status: 409, body: { code: 'destinationConflict', error: 'The request and transport name different attachments.' } };
+    }
     const args = {
       workerId: String(body['workerId'] ?? ''),
       taskId: typeof body['taskId'] === 'string' ? body['taskId'] : undefined,
@@ -375,7 +395,9 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     orch.store.appendEvent({ kind: 'operator.claim', taskId: args.taskId, payload: { ...args, ...(negotiating ? { negotiated: true } : {}) } }, orch.now());
     // The presented bearer credential binds a negotiated claim (3.2): its hash is recorded on the binding and a repeat
     // must present the same one. It travels beside args, never in the event above.
-    return orch.claim(negotiating ? { ...args, negotiation, credential: bearerOf(req) } : args);
+    return orch.claim({ ...args, ...(negotiating ? { negotiation } : {}), credential: bearerOf(req),
+      ...(typeof body.offerId === 'string' ? { offerId: body.offerId } : {}),
+      ...(typeof body.receiptKey === 'string' ? { receiptKey: body.receiptKey } : {}) });
   }, 'worker');
   // The claims preview (provider-profile-equivalence 2.3): the worker token, like a claim, and read-only. It writes no
   // event and takes no claim key; it reports what this worker could claim and its own work verdict. See docs/claims-preview.md.
@@ -392,9 +414,11 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
       attachment,
       runner: body['runner'],
       executionProfile: body['executionProfile'],
+      native: body['native'] === true,
     });
   }, 'worker');
-  server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/release$/, async (_req, body, [id]) => {
+  server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/release$/, async (req, body, [id]) => {
+    if (!dispatchOwner(id!, req.headers)) return { status: 403, body: { code: 'claimNotOwned' } };
     const reason = String(body['reason'] ?? 'released by worker');
     const keep = body['keep'] === true || body['keep'] === 'true';
     // A remote launch names the tip it pushed (and its work-in-progress commit); a local release ignores both. See specs/pull-runner "Release".
@@ -405,16 +429,19 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   }, 'worker');
   // The work loop renews a claimed launch's lease while its agent process lives; authenticated by the launch token like an agent call,
   // but not a progress signal. See specs/pull-runner "Lease renewal by the work loop".
+  server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/dispatch-receipt$/, async (req, body, [id]) =>
+    orch.dispatchReceipt(id!, bearerOf(req), body.operation, body.workerRef), 'agent');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/renew$/, async (req, _body, [id]) => {
     const h = req.headers.authorization ?? '';
     return orch.renewClaim(id as string, h.startsWith('Bearer ') ? h.slice(7).trim() : '');
   }, 'agent');
   // A claimed launch has no log: its worker posts the usage it read after the agent exited. See specs/pull-runner "Worker usage".
-  server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/usage$/, async (_req, body, [id]) => {
+  server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/usage$/, async (req, body, [id]) => {
+    if (!dispatchOwner(id!, req.headers)) return { status: 403, body: { code: 'claimNotOwned' } };
     // A malformed body (a token count that is not a safe integer) is refused before anything is written. See specs/agent-protocol "Integer fields".
     const bad = workerUsageError(body);
     if (bad) return bad;
-    orch.store.appendEvent({ kind: 'operator.usage', launchId: id as string, payload: { ...body } }, orch.now());
+    orch.store.appendEvent({ kind: 'operator.usage', launchId: id as string, payload: { workerId: body.workerId, usage: body.usage } }, orch.now());
     return orch.recordWorkerUsage(id as string, body);
   }, 'worker');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/child$/, async (req, body, [id]) => {

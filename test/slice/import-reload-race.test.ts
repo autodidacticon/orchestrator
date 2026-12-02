@@ -1,17 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { makeSlice, single, type SliceHarness } from './harness.js';
 
-/**
- * The import route writes the graph file and reloads, then answers `accepted` by comparing the active rev with the
- * written one. A reload that runs alongside (the tick's `loadGraph`) can take the file's new mtime first:
- * `FileGraphSource.poll` (src/graph/source.ts 43-52) stores `lastMtime` before it reads the file, so the route's own
- * poll sees an unchanged mtime and `lastRev === knownRev` and returns nothing. The route then answers
- * `accepted: false` with no reasons, and the other reload makes the graph active a moment later. Seen once in the
- * ORC-102 measurement (operator-mcp.test.ts "records the tracker at import ...", ORCH_TEST_PG=off run 10).
- *
- * ORCH_TEST_REPRO=import-reload-race starts that other reload just before the route's poll, and the test fails on
- * demand. Product defect, reported as a proposal in openspec/changes/suite-flake-causes; no fix under src/ here.
- */
+/** A concurrent reload must not expose a new file timestamp paired with the previous revision. */
 let h: SliceHarness | undefined;
 afterEach(async () => {
   await h?.cleanup();
@@ -24,12 +14,12 @@ describe('graph import with a reload alongside', () => {
     await h.orch.tick();
     const src = h.orch.graphSource;
     const poll = src.poll.bind(src);
-    let armed = process.env['ORCH_TEST_REPRO'] === 'import-reload-race';
+    let armed = true;
     let other: Promise<void> | undefined;
     src.poll = async (known) => {
       if (!armed) return poll(known);
       armed = false;
-      // A tick's reload starts first and records the file's new mtime before the route's poll reads it.
+      // Let a tick observe the new file timestamp before the route polls the same file.
       const seen = (src as unknown as { lastMtime: number }).lastMtime;
       other = h!.orch.loadGraph();
       for (let i = 0; i < 1000 && (src as unknown as { lastMtime: number }).lastMtime === seen; i++) await new Promise((r) => setImmediate(r));

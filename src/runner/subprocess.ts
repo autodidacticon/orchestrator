@@ -89,8 +89,12 @@ export class SubprocessRunner implements AgentRunner {
   }
 
   async killByLaunchId(launchId: string): Promise<void> {
-    const pids = await pgrep(launchId);
+    // MultiRunner can inspect the same UUID concurrently. Bracket one character so a
+    // lookup matches the literal UUID in a worker's argv but never a sibling pgrep.
+    const pattern = launchId.replace(/[a-z0-9]/i, '[$&]');
+    const pids = await pgrep(pattern);
     await Promise.all(pids.map((p) => killTree(p, this.opts.graceMs ?? 2000)));
+    if (pids.length && (await pgrep(pattern)).length) throw new Error('Launch processes still exist after termination');
   }
 }
 
@@ -110,8 +114,10 @@ async function pgrep(pattern: string): Promise<number[]> {
       .split('\n')
       .map((s) => Number(s.trim()))
       .filter((n) => Number.isInteger(n) && n > 0 && n !== process.pid);
-  } catch {
-    return [];
+  } catch (err) {
+    const failure = err as { code?: number; stderr?: string };
+    if (failure.code === 1 && !failure.stderr?.trim()) return [];
+    throw err;
   }
 }
 

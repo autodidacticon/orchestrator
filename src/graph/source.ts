@@ -43,9 +43,11 @@ export class FileGraphSource implements GraphSource {
   async poll(knownRev: string | undefined) {
     const st = await stat(this.path);
     if (st.mtimeMs === this.lastMtime && this.lastRev === knownRev) return undefined;
-    this.lastMtime = st.mtimeMs;
     const content = await readFile(this.path, 'utf8');
     const graph = parseGraph(content);
+    // Publish the completed read as a pair. A concurrent import must not see the
+    // new timestamp paired with the revision from a previous read.
+    this.lastMtime = st.mtimeMs;
     this.lastRev = graph.rev;
     if (graph.rev === knownRev) return undefined;
     return { content, graph };

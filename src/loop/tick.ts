@@ -9,6 +9,8 @@
 import { existsSync } from 'node:fs';
 import { crashPoint } from '../crash.js';
 import * as q from '../graph/query.js';
+import { readDestination } from '../runs/destination.js';
+import { destinationCapacity, dispatchSlots } from '../launch/dispatch.js';
 import { spawnLaunch, startLaunch } from '../launch/launch.js';
 import { activeBinding, undelivered } from '../launch/negotiation.js';
 import { prepareRetryDue, settlePrepareJobs, spawnPreparedLaunches } from '../launch/prepare.js';
@@ -20,7 +22,7 @@ import type { Orchestrator } from './orchestrator.js';
 import { admit } from './schedule.js';
 import { clearPushRetry, PUSH_REFUSED } from '../verify/push-retry.js';
 import { expireVerifyLeases } from '../verify/claims.js';
-import { ceilingUsd, checkTimeBudget, runCostUsd } from '../health/budgets.js';
+import { checkTimeBudget } from '../health/budgets.js';
 import { observeFingerprint, recordSignal } from '../health/progress.js';
 import { checkStuck } from '../health/stuck.js';
 import { ensureOwnership, reconcileOwnership } from '../tracker/ownership.js';
@@ -421,24 +423,26 @@ export function recordTagPush(o: Orchestrator, id: Id, version: number, sha: str
 
 /** Phase 4. */
 export async function admitAndLaunch(o: Orchestrator): Promise<void> {
-  if (!o.isPaused()) {
-    const ceiling = ceilingUsd(o.config, o.store);
-    if (ceiling !== undefined) {
-      const cost = runCostUsd(o.store);
-      if (cost >= ceiling) o.pauseForBudget(cost, ceiling);
-    }
-  }
-  if (o.isPaused()) {
-    o.setDeferred([]);
+  if (o.dispatchHeld()) {
+    if (o.isPaused()) o.setDeferred([]);
     return;
   }
-  // Nothing starts during the hold after a gap; each start below tests it again, so a sleep in the pass stops the rest.
-  // See specs/health-monitoring "Hold after a gap".
-  if (o.inHold()) return;
   // Spawn-runner availability: a bounded, non-executing check, cached briefly. Only spawn and mixed spawn agents here.
   // See openspec/changes/provider-profile-equivalence (task 2.4) and docs/spawn-runner-availability.md.
   if (o.effectiveMode() !== 'pull') await o.checkRunnerAvailability();
   await spawnDueLaunches(o);
+  if (o.store.getKv('dispatch.profile')) {
+    for (const launch of o.store.listLaunches({ status: 'claimable' })) {
+      if (launch.pendingBinding || o.destinationAccepts(launch.taskId)) continue;
+      const entry = o.entry(launch.taskId);
+      if (entry.status.kind !== 'running' || entry.lease?.launchId !== launch.launchId) continue;
+      o.store.transaction(() => {
+        o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+        o.endLaunch(launch, 'destinationProfileUnavailable');
+      });
+      await removeOrRetryLater(o, launch);
+    }
+  }
   const g = o.graph();
   const overlay = o.overlay();
   let running = 0;
@@ -464,7 +468,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
   const retryNow = o.now();
   const candidates = q
     .ready(g, overlay)
-    .filter((id) => !o.hasHeldProfile(id, profileCtx))
+    .filter((id) => o.destinationAccepts(id) && !o.hasHeldProfile(id, profileCtx))
     // A spawn task whose requested runner is confirmed missing is held the same way: no launch, no attempt, no
     // substitution; a warning proposes alternatives. Unknown availability never holds. See specs/model-selection
     // "Spawn and mixed preserve requested profiles".
@@ -478,7 +482,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
     graph: g,
     overlay,
     // Capacity is read at each admission pass so an override applies on the next tick. See specs/toolchain-discovery "Runtime overrides and start-only keys".
-    capacity: o.effective().config.capacity,
+    capacity: destinationCapacity(o.store, o.effective().config.capacity),
     maxWaiting: o.config.maxWaiting,
     runningCount: running,
     waitingCount: waiting,
@@ -508,7 +512,12 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
   }
 
   for (const id of admission.launches) {
-    if (o.inHold()) return;
+    if (o.dispatchHeld()) return;
+    if (readDestination(o.store)) {
+      const current = [...o.overlay().values()].filter(e => e.status.kind === 'running').length;
+      if (current >= destinationCapacity(o.store, o.effective().config.capacity)) return;
+      if (!o.destinationAccepts(id)) continue;
+    }
     // A remote worker commits and pushes its own work, so a kind whose commit policy is daemon cannot run on a remote run; no launch is created. See specs/pull-runner "Remote run requirements".
     if (o.config.runner.access === 'remote') {
       const kind = o.selectionFor(id).runner;
@@ -571,7 +580,7 @@ export async function spawnDueLaunches(o: Orchestrator): Promise<void> {
   if (mode === 'pull') return;
   const window = mode === 'mixed' ? o.config.runner.claimWindowMs : 0;
   for (const listed of o.store.listLaunches({ status: 'claimable' })) {
-    if (o.inHold()) return;
+    if (o.inHold() || (readDestination(o.store) && (o.dispatchHeld() || !dispatchSlots(o)))) return;
     if (o.now() - (listed.claimableAt ?? listed.createdAt) < window) continue;
     // A parked launch whose runner is confirmed missing stays claimable: the daemon's spawn would fail and spend an
     // attempt, while a worker that claims it runs its own CLI. See docs/spawn-runner-availability.md.
@@ -624,6 +633,11 @@ export async function spawnDueLaunches(o: Orchestrator): Promise<void> {
 export async function abandonSpawn(o: Orchestrator, launch: Launch, stage: 'remove' | 'prepare' | 'spawn', err: unknown): Promise<void> {
   const error = err instanceof Error ? err.message : String(err);
   const message = `launch ${launch.launchId} could not be started: ${stage} failed: ${error}`;
+  if (stage === 'spawn' && readDestination(o.store)) {
+    // An adapter may have spawned before returning an error. Leave the launching
+    // record intact if its process cannot be located or terminated.
+    await o.runner.killByLaunchId(launch.launchId);
+  }
   o.store.transaction(() => {
     const current = o.store.getLaunch(launch.launchId);
     if (current) o.endLaunch(current, 'spawnFailed', { stage, error });

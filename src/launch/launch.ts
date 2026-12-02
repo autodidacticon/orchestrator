@@ -7,6 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { composeBrief, type ComposeOptions } from '../brief/compose.js';
+import { readDestination } from '../runs/destination.js';
 import { crashPoint } from '../crash.js';
 import type { Id } from '../graph/model.js';
 import type { Lease } from '../state/status.js';
@@ -124,8 +125,18 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
   const { store, runner } = core;
   const { launchId, taskId } = launch;
   store.updateLaunch(launchId, { status: 'launching' });
+  await store.durable();
   crashPoint('launch.afterWorktree');
 
+  // Durability may have awaited a journal flush while the operator cancelled, paused
+  // or reduced capacity. Park an exact headless launch for the next scheduler pass.
+  if (readDestination(store)) {
+    const current = store.getLaunch(launchId)!;
+    const entry = core.entry(taskId);
+    if (current.status !== 'launching' || entry.status.kind !== 'running' || entry.lease?.launchId !== launchId) return current;
+    const occupied = store.listLaunches({ status: ['live', 'launching'] }).filter(l => l.launchId !== launchId).length;
+    if (core.dispatchHeld() || occupied >= core.effective().config.capacity) return parkLaunch(core, current, 'spawn');
+  }
   const { pid } = await runner.spawn(launch, core.agentEnv(launch));
   crashPoint('launch.afterSpawn');
 

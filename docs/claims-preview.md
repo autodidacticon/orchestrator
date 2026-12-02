@@ -191,3 +191,42 @@ Equivalence off (the default), the same profile:
   leaves such tasks unprepared. When one does reach a parked launch, it is listed under `incompatible` with that reason.
   Tasks still being prepared are counted, not listed.
 - The three host loops and the remote worker call the preview (tasks 4.1 and 4.2) and honor `recovery` (task 7.2).
+
+
+## Destination dispatch
+
+A selected session or pool can post its total simultaneous worker capacity to
+`POST /v1/dispatch/ready` using worker authentication. The body accepts
+`capacity`, an optional integer `after` cursor (default zero), and the preview
+fields `runner`, `access`, `executionProfile`, and `workerId`. The owning
+session supplies its attachment and `native: true`. Capacity zero suspends
+new grants. The daemon supplies headless capacity directly.
+
+Persist each returned wave and its cursor together before acting on it.
+Each offer includes an opaque `offerId`, `launchId`, `taskId`, `destination`,
+`effective`, `claim`, and `cursor`. A poll from the same cursor replays
+still-eligible offers. A poll with no offers gives a `retryAfterMs` delay.
+Changing the advertised inventory or graph can supersede an offer.
+
+Use the existing claims route and name the offer. Persist a unique worker id
+and a random secret before sending the claim. Exact offers use `receiptKey`
+(16–256 characters). Negotiated offers use the same execution profile and
+`claimKey` as negotiated claims elsewhere. A 202 receipt supplies the delay
+for the next retry. An identical successful claim recovers the private
+launch token and handoff, including after a lost response. Once the
+destination starts polling, new claims require a ticket.
+
+Before spawning, send `{"operation":"begin"}` to
+`POST /v1/launches/:id/dispatch-receipt` with the launch bearer. Only a
+`spawn` response authorizes starting the process. Use the launch id to find
+it after a disconnect. A `reconcile` response requires a host lookup. For
+a located worker, send `{"operation":"confirm","workerRef":"<stable id>"}`
+to the same route. The confirmed worker is returned with `observe` on
+subsequent calls. If the host establishes that the worker is gone, release
+the launch with the existing keep policy. While the host is uncertain, it
+must retain the handoff and avoid starting another process.
+
+Use the launch bearer on renew and agent report. On worker-authenticated
+release and usage requests, send the launch token in `x-orch-launch-token`.
+A native owner may use its registered attachment. Keep private handoffs and
+ticket ids out of operator messages and traces.

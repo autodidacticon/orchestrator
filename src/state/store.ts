@@ -127,6 +127,7 @@ export interface Launch {
   tokens?: TokenUsage;
   usageSource?: UsageSource;
   /** `reported` when the runner gave the cost, `priced` when it was computed from `tokens` and `budgets.prices`. */
+  usageUnavailableReason?: string;
   costSource?: 'reported' | 'priced';
   /**
    * The route accounting of a negotiated launch's usage (provider-profile-equivalence 5.2), written with its first

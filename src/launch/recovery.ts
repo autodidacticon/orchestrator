@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import type { Orchestrator } from '../loop/orchestrator.js';
 import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
+import { readDestination } from '../runs/destination.js';
 import { startLaunch } from './launch.js';
 import type { Launch, VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
@@ -122,6 +123,27 @@ export async function recover(o: Orchestrator): Promise<void> {
   for (const launch of store.listLaunches({ status: ['preparing', 'launching'] })) {
     const entry = o.entry(launch.taskId);
     const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
+    if (readDestination(store)) {
+      // Keep the row recoverable until the uncertain process is positively gone. A second
+      // startup can repeat both the process lookup and worktree preservation after a crash.
+      await runner.killByLaunchId(launch.launchId);
+      const saved = owns && launch.status === 'launching' && await workspace.exists(launch)
+        ? await workspace.preserve(launch, { untracked: false }) : undefined;
+      store.transaction(() => {
+        if (owns) {
+          const interruptions = (entry.interruptions ?? 0) + 1;
+          const interrupted = saved && saved.headSha !== launch.baseSha
+            ? { priorLaunchId: launch.launchId, priorBranch: launch.branch, ...saved, reason: 'recovered uncertain spawn', interruptions } : undefined;
+          o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released',
+            interrupted ? { carry: { ...entry.carry, interrupted }, interruptions } : {});
+        }
+        store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: o.now(), endReason: 'recovered uncertain launch' });
+        store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, o.now());
+      });
+      await store.durable();
+      await workspace.remove(launch);
+      continue;
+    }
     // Unknown spawn status: revoke, kill by launch id, remove worktree, relaunch same attempt.
     store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: o.now(), endReason: `recovered from ${launch.status}` });
     store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, o.now());

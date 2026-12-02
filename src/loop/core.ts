@@ -32,6 +32,8 @@ export interface OrchestratorCore {
   now(): number;
   /** The runner mode in force: the durable override, else the configured mode. */
   effectiveMode(): RunnerMode;
+  dispatchHeld(): boolean;
+  effective(): { config: Config };
   graph(): Graph;
   graphRev(): string;
   requireNode(id: Id): GraphNode;

@@ -4,7 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { secretEquals } from '../agent/auth.js';
+import { secretEquals, secretHash } from '../agent/auth.js';
 import { alwaysValid, type BriefValidator, noRemediation, type Remediator } from '../brief/validate.js';
 import { composeBrief, renewEveryMsOf } from '../brief/compose.js';
 import { remoteBrief } from '../launch/launch.js';
@@ -33,6 +33,7 @@ import {
   type InterruptedContext,
 } from '../state/status.js';
 import { git } from '../workspace/git.js';
+import { destinationConflict, dispatchSlots, exactInventoryMatch, readTicket, type Consumer } from '../launch/dispatch.js';
 import { readDestination } from '../runs/destination.js';
 import { accessOf, type Attachment, commitPolicyOf, type Launch, type RunnerMode, runIdOf, runnerOf, setRunId, type Store, type TrackerRecord, trackerOf, type VerifierJob } from '../state/store.js';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -249,6 +250,20 @@ export const failBodySchema = z.object({
 });
 
 export type AgentOp = 'heartbeat' | 'report' | 'block' | 'inbox' | 'log';
+
+interface ClaimRequest {
+  workerId: string;
+  taskId?: Id;
+  offerId?: string;
+  receiptKey?: string;
+  access?: string;
+  attachment?: string;
+  runner?: unknown;
+  native?: boolean;
+  negotiation?: NegotiationFields;
+  /** The bearer credential the request presented (empty or absent in laptop mode); a negotiated binding records its hash. Never logged. */
+  credential?: string;
+}
 
 export interface ApiResponse {
   status: number;
@@ -1397,7 +1412,9 @@ export class Orchestrator implements OrchestratorCore {
 
   endLaunch(launch: Launch, endReason: string, extra: Record<string, unknown> = {}): void {
     if (launch.status === 'ended' || launch.status === 'revoked') return;
-    this.store.updateLaunch(launch.launchId, { status: 'ended', endedAt: this.now(), endReason });
+    const cur = this.store.getLaunch(launch.launchId) ?? launch;
+    const usageUnavailableReason = !hasUsage(cur) && (cur.worker || cur.spawnedAt !== undefined) ? 'No final worker usage received' : undefined;
+    this.store.updateLaunch(launch.launchId, { status: 'ended', endedAt: this.now(), endReason, ...(usageUnavailableReason ? { usageUnavailableReason } : {}) });
     this.store.appendEvent({ kind: 'launch.ended', taskId: launch.taskId, launchId: launch.launchId, payload: { endReason, ...extra } }, this.now());
     this.resolveWaiters(launch.launchId, { status: 200, body: { timeout: true, reason: endReason } });
     // A tick's read of the launch branch tip is never used again: the branch is this launch's own.
@@ -1494,7 +1511,39 @@ export class Orchestrator implements OrchestratorCore {
     // Constant time: the answer must not tell how much of a guessed launch token was right. See specs/operator-control "API authentication".
     if (!launch || !secretEquals(token, launch.token)) return undefined;
     if (launch.status !== 'live' && launch.status !== 'launching') return undefined;
+    if (launch.worker && readDestination(this.store)) {
+      const entry = this.entry(launch.taskId);
+      if (entry.status.kind === 'running' && entry.lease && entry.lease.expiresAt <= this.now()) return undefined;
+    }
     return launch;
+  }
+
+  dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown): ApiResponse {
+    const launch = this.authenticate(launchId, token);
+    if (!launch || !this.ownsLaunch(launch) || !launch.worker || launch.status !== 'live') return { status: 401, body: { error: 'unauthorized' } };
+    if (operation !== 'begin' && operation !== 'confirm') return { status: 400, body: { error: 'Expected begin or confirm.' } };
+    if (operation === 'confirm' && (typeof workerRef !== 'string' || !/^[A-Za-z0-9._:-]{1,200}$/.test(workerRef))) {
+      return { status: 400, body: { error: 'A stable workerRef is required.' } };
+    }
+    const key = 'dispatch.spawn.' + launchId;
+    return this.store.transaction(() => {
+      const raw = this.store.getKv(key);
+      const receipt = raw ? JSON.parse(raw) as { workerRef?: string } : undefined;
+      if (receipt?.workerRef) {
+        if (operation === 'confirm' && receipt.workerRef !== workerRef) return { status: 409, body: { error: 'A different worker is already bound.' } };
+        return { status: 200, body: { launchId, action: 'observe', workerRef: receipt.workerRef } };
+      }
+      if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: 'reconcile' } };
+      if (operation === 'confirm' && !receipt) return { status: 409, body: { error: 'Begin the spawn before confirming it.' } };
+      if (operation === 'confirm' && launch.worker!.native) {
+        if (!z.string().uuid().safeParse(workerRef).success) return { status: 400, body: { error: 'A native workerRef must be a child thread UUID.' } };
+        const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string);
+        if (bound.status !== 200) return bound;
+      }
+      this.store.setKv(key, JSON.stringify(operation === 'begin' ? {} : { workerRef }));
+      this.store.appendEvent({ kind: operation === 'begin' ? 'dispatch.spawning' : 'dispatch.confirmed', taskId: launch.taskId, launchId, payload: {} }, this.now());
+      return { status: 200, body: { launchId, action: operation === 'begin' ? 'spawn' : 'observe', ...(operation === 'confirm' ? { workerRef } : {}) } };
+    });
   }
 
   /** Extend the lease by the TTL. Called on every agent call and, for observed-alive processes, every tick. */
@@ -1683,6 +1732,7 @@ export class Orchestrator implements OrchestratorCore {
       recordSignal(this, cur, 'heartbeatText', text);
       return;
     }
+    if (op === 'heartbeat' && readDestination(this.store)) return;
     recordSignal(this, cur, op);
   }
 
@@ -1821,7 +1871,7 @@ export class Orchestrator implements OrchestratorCore {
       }
     }
     this.store.transaction(() => {
-      this.store.updateLaunch(cur.launchId, { costUsd: u.costUsd, turns: u.turns, durationMs: u.durationMs, tokens: u.tokens, usageSource: u.source, costSource });
+      this.store.updateLaunch(cur.launchId, { costUsd: u.costUsd, turns: u.turns, durationMs: u.durationMs, tokens: u.tokens, usageSource: u.source, usageUnavailableReason: undefined, costSource });
       this.store.appendEvent({ kind: 'launch.usage', taskId: cur.taskId, launchId: cur.launchId, payload: { ...u, ...(costSource ? { costSource } : {}), ...(postedModel ? { model: postedModel } : {}) } }, this.now());
     });
     return u;
@@ -1846,7 +1896,7 @@ export class Orchestrator implements OrchestratorCore {
       }
     }
     this.store.transaction(() => {
-      this.store.updateLaunch(cur.launchId, { costUsd: stored.costUsd, turns: stored.turns, durationMs: stored.durationMs, tokens: stored.tokens, usageSource: stored.source, costSource, accounting });
+      this.store.updateLaunch(cur.launchId, { costUsd: stored.costUsd, turns: stored.turns, durationMs: stored.durationMs, tokens: stored.tokens, usageSource: stored.source, usageUnavailableReason: undefined, costSource, accounting });
       this.store.appendEvent({ kind: 'launch.usage', taskId: cur.taskId, launchId: cur.launchId, payload: { ...stored, ...(costSource ? { costSource } : {}), ...(postedModel ? { model: postedModel } : {}), accounting } }, this.now());
       if (accounting.discrepancies) this.store.appendEvent({ kind: 'launch.usageDiscrepancy', taskId: cur.taskId, launchId: cur.launchId, payload: { model: accounting.model, ...(accounting.reportedModel !== undefined ? { reportedModel: accounting.reportedModel } : {}), ...(accounting.reportedBackend ? { reportedBackend: accounting.reportedBackend } : {}), modelMatch: accounting.modelMatch, backendMatch: accounting.backendMatch, discrepancies: accounting.discrepancies } }, this.now());
     });
@@ -2378,17 +2428,16 @@ export class Orchestrator implements OrchestratorCore {
    * Hand a parked launch to a worker. Idempotent per worker id. See specs/pull-runner
    * "Claim", "Worker identity", and "Access modes".
    */
-  async claim(opts: {
-    workerId: string;
-    taskId?: Id;
-    access?: string;
-    attachment?: string;
-    runner?: unknown;
-    native?: boolean;
-    negotiation?: NegotiationFields;
-    /** The bearer credential the request presented (empty or absent in laptop mode); a negotiated binding records its hash. Never logged. */
-    credential?: string;
-  }): Promise<ApiResponse> {
+  async claim(opts: ClaimRequest): Promise<ApiResponse> {
+    const result = await this.grantClaim(opts);
+    if (result.status === 200) {
+      const current = this.store.getLaunch(String(result.body.launchId));
+      if (!current || !this.authenticate(current.launchId, current.token) || current.status !== 'live' || this.heldBy(opts.workerId.trim())?.launchId !== current.launchId) return refusal(409, 'notClaimable', 'The launch was revoked during handoff.');
+    }
+    return result;
+  }
+
+  private async grantClaim(opts: ClaimRequest): Promise<ApiResponse> {
     const access = opts.access ?? 'local';
     if (!(RUNNER_ACCESSES as readonly string[]).includes(access)) return { status: 400, body: { error: `unknown access ${access}` } };
     // A worker of the other access cannot work this run's launches: refused before anything changes. See specs/pull-runner "Access modes".
@@ -2398,16 +2447,39 @@ export class Orchestrator implements OrchestratorCore {
     }
     const attachment = this.store.listAttachments().find((a) => a.id === opts.attachment && !a.ended);
     if (opts.attachment && !attachment) return { status: 409, body: { error: 'attachment is missing or ended; register before claiming' } };
-    const destination = readDestination(this.store);
-    if (destination?.value === 'this-session' && (!opts.native || attachment?.session?.id !== destination.session?.id) ||
-        destination?.value === 'remote-pool' && opts.native) {
-      return { status: 409, body: { code: 'destinationConflict', error: 'This worker does not own the selected destination.' } };
+    const destinationError = destinationConflict(this.store, opts);
+    if (destinationError) return destinationError;
+    const ticket = opts.offerId !== undefined ? readTicket(this.store, opts.offerId) : undefined;
+    if (opts.offerId !== undefined) {
+      const row = ticket && this.store.getLaunch(ticket.launchId);
+      if (!ticket || !row || !(this.ownsLaunch(row) || (row.status === 'live' && this.heldBy(opts.workerId.trim())?.launchId === row.launchId)) || (opts.taskId && opts.taskId !== row.taskId) ||
+          ticket.destination !== readDestination(this.store)?.value) {
+        return refusal(409, 'notClaimable', 'The dispatch offer is stale.');
+      }
+      const negotiating = opts.negotiation?.executionProfile !== undefined;
+      if (negotiating !== (ticket.claim === 'negotiated')) return refusal(409, 'profileChanged', 'Use the claim protocol of the dispatch offer.');
+      if (negotiating) {
+        const profile = parseProfileField(opts.negotiation!.executionProfile);
+        if (!profile.ok) return profile.refusal;
+        if (profile.value.digest !== ticket.profileDigest) return refusal(409, 'profileChanged', 'The offer was issued for another profile.');
+      } else if (!opts.receiptKey || opts.receiptKey.length < 16 || opts.receiptKey.length > 256) {
+        return refusal(400, 'invalidNegotiation', 'An exact offer requires a private receiptKey of 16 to 256 characters.');
+      }
+      if (row.status === 'claimable' && !activeBinding(row, this.now()) &&
+          (ticket.graphRev !== this.graphRev() || ticket.policyDigest !== this.effective().profileEquivalence.digest ||
+           ticket.capabilityDigest !== secretHash(this.store.getKv('dispatch.profile') ?? ''))) {
+        return refusal(409, 'notClaimable', 'The dispatch offer changed. Poll for a current offer.');
+      }
+      opts = { ...opts, taskId: row.taskId };
     }
     if (opts.native && (access !== 'local' || opts.runner !== 'codex' || !attachment?.session)) {
       return { status: 409, body: { error: 'native claims require a live Codex session attachment, local access and runner codex' } };
     }
     const workerId = String(opts.workerId ?? '').trim();
     if (!workerId) return { status: 400, body: { error: 'workerId is required' } };
+    if (!ticket && this.store.getKv('dispatch.capacity') !== undefined && !this.heldBy(workerId) && !this.reservedBy(workerId, this.now())) {
+      return refusal(409, 'notClaimable', 'Poll the destination for a current dispatch offer.');
+    }
     // The kinds this worker can run; absent means any. A worker never takes a launch prepared for a CLI it does not run. See specs/pull-runner "Claim".
     const kinds = opts.runner === undefined ? undefined : Array.isArray(opts.runner) ? opts.runner : [opts.runner];
     const badKind = kinds?.find((k) => !isRunnerKind(k));
@@ -2436,6 +2508,10 @@ export class Orchestrator implements OrchestratorCore {
       });
     }
     if (held) {
+      const receipt = this.store.getKv('dispatch.owner.' + held.launchId);
+      if (receipt && (!ticket || !opts.receiptKey || !secretEquals(receipt, secretHash(JSON.stringify([ticket.offerId, opts.receiptKey, opts.credential]))))) {
+        return refusal(409, 'claimNotOwned', 'Repeat the claim with its original offer and private receipt.');
+      }
       if ((held.worker?.native || opts.native) && (held.worker?.attachment !== opts.attachment || !held.worker?.native || !opts.native)) {
         return { status: 409, body: { error: 'worker id is held by a different coordinator or execution mode' } };
       }
@@ -2444,7 +2520,8 @@ export class Orchestrator implements OrchestratorCore {
       }
       return { status: 200, body: await this.claimResponse(held, true) };
     }
-    if (this.isPaused()) return { status: 404, body: { error: 'the run is paused; nothing can be claimed', paused: true } };
+    if (readDestination(this.store) ? this.dispatchHeld() : this.isPaused()) return { status: 404, body: { error: 'dispatch is held', paused: this.isPaused() } };
+    if (readDestination(this.store) && !dispatchSlots(this)) return refusal(409, 'nothingEligible', 'No destination slots are free.');
     let launch: Launch | undefined;
     if (opts.taskId) {
       const launches = [...this.store.listLaunches({ taskId: opts.taskId })].sort((a, b) => a.launchNo - b.launchNo);
@@ -2483,6 +2560,7 @@ export class Orchestrator implements OrchestratorCore {
           now,
         );
       }
+      if (ticket && opts.receiptKey) this.store.setKv('dispatch.owner.' + cur.launchId, secretHash(JSON.stringify([ticket.offerId, opts.receiptKey, opts.credential])));
       this.store.updateLaunch(launch!.launchId, { status: 'live', ...(cur.pendingBinding ? { pendingBinding: undefined } : {}), worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}), ...(opts.native ? { native: { coordinator: attachment!.session!.id } } : {}) }, progressAt: now, lastSignal: 'claimed' });
       this.store.setEntry(launch!.taskId, { ...entry, lease: { ...lease, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
       this.store.appendEvent({ kind: 'launch.claimed', taskId: launch!.taskId, launchId: launch!.launchId, payload: { workerId, access } }, now);
@@ -2524,7 +2602,7 @@ export class Orchestrator implements OrchestratorCore {
    * brief for its answer, and it writes nothing.
    */
   private async negotiatedClaim(
-    opts: { workerId: string; taskId?: Id; attachment?: string; nativeCoordinator?: string },
+    opts: { workerId: string; taskId?: Id; attachment?: string; nativeCoordinator?: string; offerId?: string },
     req: NegotiationRequest,
     kinds: RunnerKind[] | undefined,
     access: 'local' | 'remote',
@@ -2571,7 +2649,8 @@ export class Orchestrator implements OrchestratorCore {
     if (bad) return bad;
     if (held) return refusal(409, 'workerHoldsLaunch', `worker ${workerId} already holds launch ${held.launchId} for ${held.taskId}`, { launchId: held.launchId, taskId: held.taskId });
     const claimable = this.store.listLaunches({ status: 'claimable' });
-    if (this.isPaused()) return { status: 404, body: { ok: false, code: 'nothingEligible', error: 'the run is paused; nothing can be claimed', paused: true } };
+    if (readDestination(this.store) ? this.dispatchHeld() : this.isPaused()) return { status: 404, body: { ok: false, code: 'nothingEligible', error: 'dispatch is held', paused: this.isPaused() } };
+    if (readDestination(this.store) && !dispatchSlots(this)) return refusal(409, 'nothingEligible', 'No destination slots are free.');
     const facts = { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '', graphRev };
     const owns = (l: Launch): boolean => this.ownsLaunch(l);
     let chosen: { launch: Launch; binding: PendingBinding } | undefined;
@@ -2623,6 +2702,7 @@ export class Orchestrator implements OrchestratorCore {
       const stale = this.reservationRecheck(launch.launchId, binding, req, kinds, workerId, facts);
       if (stale) return { refused: stale };
       const cur = this.store.getLaunch(launch.launchId)!;
+      if (opts.offerId) this.store.setKv('dispatch.owner.' + cur.launchId, req.keyHash);
       this.store.updateLaunch(cur.launchId, { pendingBinding: binding });
       this.store.appendEvent({ kind: 'launch.bindingReserved', taskId: cur.taskId, launchId: cur.launchId, payload: { ...publicBinding(binding) } }, now);
       return { launch: { ...cur, pendingBinding: binding } };
@@ -2721,6 +2801,24 @@ export class Orchestrator implements OrchestratorCore {
     return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
   }
 
+  /** Test the advertised worker capability before a launch occupies a preparation slot. */
+  destinationAccepts(taskId: Id): boolean {
+    const raw = this.store.getKv('dispatch.profile');
+    if (!raw) return true;
+    const { runner, executionProfile: profile } = JSON.parse(raw) as { runner?: RunnerKind | RunnerKind[]; executionProfile?: ExecutionProfile };
+    const selected = this.selectionFor(taskId);
+    const kinds = runner === undefined ? undefined : Array.isArray(runner) ? runner : [runner];
+    if (!profile) return !kinds || kinds.includes(selected.runner);
+    const eq = this.effective().profileEquivalence;
+    if (this.parksPortable()) {
+      const result = this.resolveForWorker(taskId, taskId, profile, { policy: eq.value, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' });
+      const bound = bindingOf(result, profile, kind => this.commitPolicyFor(kind));
+      if (bound) return !executionConstraintRefusal({ launchAccess: this.config.runner.access, target: bound.target, ...this.opencodeCommandFact() });
+      if (result.outcome !== 'exact') return false;
+    }
+    return (!kinds || kinds.includes(selected.runner)) && exactInventoryMatch(profile, selected);
+  }
+
   /** The resolver's answer for one task (on the launch `bindingKey`) and a negotiating worker, under the policy in force. */
   private resolveForWorker(bindingKey: string, taskId: Id, profile: ExecutionProfile, facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string }): ResolutionResult {
     const eff = this.effective();
@@ -2772,7 +2870,9 @@ export class Orchestrator implements OrchestratorCore {
    * its exact meaning. See the pull-runner delta "Worker-specific claim preview" and "Alternate worker discovery" and
    * docs/claims-preview.md.
    */
-  previewClaims(opts: { workerId?: string; access?: string; attachment?: string; runner?: unknown; executionProfile?: unknown }): ApiResponse {
+  previewClaims(opts: Consumer): ApiResponse {
+    const destinationError = destinationConflict(this.store, opts);
+    if (destinationError) return destinationError;
     const access = opts.access ?? 'local';
     if (!(RUNNER_ACCESSES as readonly string[]).includes(access)) return { status: 400, body: { error: `unknown access ${access}` } };
     const runAccess = this.config.runner.access;
@@ -3364,6 +3464,7 @@ export class Orchestrator implements OrchestratorCore {
       if (cur?.status !== 'claimable' || cb?.bindingId !== bindingId) return false;
       const now = this.now();
       const key = targetKeyOf(cb.target);
+      if (this.store.getKv('dispatch.capacity') !== undefined) this.store.setKv('dispatch.retry.' + launchId, bindingId);
       const backoff = reason === 'preparationFailed' ? { bindingBackoff: [...(cur.bindingBackoff ?? []).filter((x) => x.until > now && x.target !== key), { target: key, reason: cb.failures?.last ?? reason, at: now, until: now + this.config.leaseTtlMs }] } : {};
       this.store.updateLaunch(launchId, { pendingBinding: undefined, ...backoff });
       this.store.appendEvent(
@@ -3483,7 +3584,7 @@ export class Orchestrator implements OrchestratorCore {
       }
     }
     // Like both claim paths and the spawn pass: nothing is handed over while the run is paused or held.
-    if (this.effectiveMode() !== 'pull' || this.isPaused() || this.inHold()) return;
+    if (this.effectiveMode() !== 'pull' || this.dispatchHeld()) return;
     const now = this.now();
     for (const l of this.store.listLaunches({ status: 'claimable' })) {
       const b = unexpiredBinding(l, now);
@@ -3625,6 +3726,11 @@ export class Orchestrator implements OrchestratorCore {
     } else if (wantsKeep) {
       keepError = `kept releases exhausted (${interruptions} of ${bound})`;
     }
+    const currentEntry = this.entry(launch.taskId);
+    if (this.store.getLaunch(launchId)?.status !== 'live' || currentEntry.lease?.launchId !== launchId ||
+        currentEntry.status.kind !== entry.status.kind) {
+      return { status: 409, body: { ok: false, reason: 'The launch changed while its worktree was inspected.' } };
+    }
     const kept = preserved !== undefined;
     const interrupted: InterruptedContext | undefined = kept
       ? { priorLaunchId: launchId, priorBranch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}), reason: opts.reasonCode ?? reason, interruptions: interruptions + 1 }
@@ -3764,6 +3870,16 @@ export class Orchestrator implements OrchestratorCore {
     });
     this.wake();
     return { ok: true };
+  }
+
+  dispatchHeld(): boolean {
+    if (this.isPaused() || this.inHold()) return true;
+    const ceiling = ceilingUsd(this.config, this.store);
+    if (ceiling === undefined) return false;
+    const cost = runCostUsd(this.store);
+    if (cost < ceiling) return false;
+    this.pauseForBudget(cost, ceiling);
+    return true;
   }
 
   isPaused(): boolean {
