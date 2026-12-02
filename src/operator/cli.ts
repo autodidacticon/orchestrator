@@ -31,7 +31,9 @@ import { parseArgs } from 'node:util';
 import { daemonState, listRuns, reviveDaemon, startDaemon, stopDaemon } from '../runs/lifecycle.js';
 import { foldRunnerArgs, NAMESPACE_OF, type Overrides, parseSetFlags } from '../runs/resolve.js';
 import { isRunnerKind, OPENCODE_DATA_DIRS, type RunnerKind } from '../runner/selection.js';
-import { remoteRunError, resolveRepoPath, runPaths, runStoreKind } from '../runs/runDir.js';
+import { repoOfWorktree, remoteRunError, resolveRepoPath, runPaths, runStoreKind } from '../runs/runDir.js';
+import { createRunWorkflow, savedRunRepo } from './run.js';
+import { destinations } from '../runs/destination.js';
 import { SqliteStore } from '../state/sqlite.js';
 import { isEntrypoint } from '../entry.js';
 
@@ -97,6 +99,7 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
                                                profileEquivalence='{...}' (the complete policy as one JSON object; it replaces
                                                runner.profileEquivalence whole; --clear profileEquivalence restores the file or off)
   orchestrator-ctl stop [--reap] [--repo <path>]
+  orchestrator-ctl run [--repo <path> | --run-id <id>] [--destination this-session|headless|remote-pool] [--path <graph> | --content <yaml> | --nodes <json>] [--fallback headless]
   orchestrator-ctl runs                         list runs under ORCH_HOME
   orchestrator-ctl status
   orchestrator-ctl config                       the resolved configuration: every key with its value and source, the toolchain, needsConfig
@@ -246,6 +249,8 @@ export async function runCli(argv: string[]): Promise<CliResult> {
     allowPositionals: true,
     options: {
       url: { type: 'string' },
+      destination: { type: 'string' }, fallback: { type: 'string' }, 'run-id': { type: 'string' },
+      path: { type: 'string' }, content: { type: 'string' }, nodes: { type: 'string' },
       'data-dir': { type: 'string' },
       repo: { type: 'string' },
       reap: { type: 'boolean', default: false },
@@ -290,6 +295,26 @@ export async function runCli(argv: string[]): Promise<CliResult> {
     },
   });
   const [cmd, a, ...rest] = positionals;
+  if (cmd === 'run') {
+    const id = values['run-id'];
+    const env = process.env;
+    const repo = await repoOfWorktree(values.repo ?? (id ? savedRunRepo(id, env) : await resolveRepoPath()));
+    const baseUrl = values.url ?? env['ORCH_URL'];
+    const destination = destinations.find(d => d === values.destination);
+    if (values.destination && !destination) return { status: 400, body: { error: 'Unknown destination: ' + values.destination } };
+    if (values.fallback && values.fallback !== 'headless') return { status: 400, body: { error: 'The supported fallback is headless.' } };
+    let url = baseUrl;
+    const run = createRunWorkflow(env, false);
+    return run({ destination, fallback: values.fallback as 'headless' | undefined, runId: id, path: values.path, content: values.content,
+      nodes: values.nodes === undefined ? undefined : JSON.parse(values.nodes) }, {
+      repo: async () => repo,
+      call: async (method, route, body) => {
+        url ??= await resolveUrl({ repo });
+        const reply = await call(url, method, route, body);
+        return { status: reply.status, body: reply.body as Record<string, unknown> };
+      },
+    }, baseUrl);
+  }
   if (cmd === 'start') {
     const r = await startDaemon({ repo: values.repo, ...(values.set?.length ? { overrides: parseSetFlags(values.set) } : {}) });
     return { status: 200, body: r };

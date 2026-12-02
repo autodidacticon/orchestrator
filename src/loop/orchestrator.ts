@@ -33,6 +33,7 @@ import {
   type InterruptedContext,
 } from '../state/status.js';
 import { git } from '../workspace/git.js';
+import { readDestination } from '../runs/destination.js';
 import { accessOf, type Attachment, commitPolicyOf, type Launch, type RunnerMode, runIdOf, runnerOf, setRunId, type Store, type TrackerRecord, trackerOf, type VerifierJob } from '../state/store.js';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
@@ -2397,6 +2398,11 @@ export class Orchestrator implements OrchestratorCore {
     }
     const attachment = this.store.listAttachments().find((a) => a.id === opts.attachment && !a.ended);
     if (opts.attachment && !attachment) return { status: 409, body: { error: 'attachment is missing or ended; register before claiming' } };
+    const destination = readDestination(this.store);
+    if (destination?.value === 'this-session' && (!opts.native || attachment?.session?.id !== destination.session?.id) ||
+        destination?.value === 'remote-pool' && opts.native) {
+      return { status: 409, body: { code: 'destinationConflict', error: 'This worker does not own the selected destination.' } };
+    }
     if (opts.native && (access !== 'local' || opts.runner !== 'codex' || !attachment?.session)) {
       return { status: 409, body: { error: 'native claims require a live Codex session attachment, local access and runner codex' } };
     }

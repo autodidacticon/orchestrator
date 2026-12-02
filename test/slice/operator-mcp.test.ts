@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { clampWait, defaultModeFor, digestSatisfies, kindOfRun, modeNoteFor, REPO_ARG_TEXT, TOOL_NAMES, WAIT_CAP_MS, WAIT_DEFAULT_MS } from '../../src/operator/mcp-server.js';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { listRuns, startDaemon, stopDaemon } from '../../src/runs/lifecycle.js';
 import { runPaths } from '../../src/runs/runDir.js';
 import { pidAlive } from '../../src/runner/subprocess.js';
@@ -75,6 +77,10 @@ describe('operator MCP server', () => {
     await client.connect(new StdioClientTransport({ command: 'node', args: [launcher, 'mcp'], env, stderr: 'pipe' }));
     const first = await tool('run', { repo, path: 'input.yaml' });
     expect(first, JSON.stringify(first)).toMatchObject({ status: 200, graph: 'imported', mode: 'spawn', config: { checkCommand: { value: 'true' } } });
+    expect(first['destination']).toMatchObject({ value: 'headless', source: 'default', repo });
+    const id = (first['destination'] as { runId: string }).runId;
+    expect(await tool('run', { runId: id, destination: 'headless' })).toMatchObject({ status: 200, graph: 'resumed' });
+    expect(await tool('run', { repo, destination: 'remote-pool' })).toMatchObject({ status: 409, code: 'destinationConflict' });
     expect(first['config']).not.toHaveProperty('profileEquivalence');
     const again = await tool('run', { repo, path: 'missing-file' });
     expect(again).toMatchObject({ status: 200, graph: 'resumed' });
@@ -92,6 +98,64 @@ describe('operator MCP server', () => {
     expect(status['config']).toHaveProperty('profileEquivalence');
     const history = await tool('wait', { repo, until: 'any', afterSeq: 0, timeoutMs: 0 });
     expect((history['events'] as { kind: string }[]).filter((e) => e.kind === 'graph.imported')).toHaveLength(1);
+  }, 60_000);
+
+  it('fences native ownership across MCP clients, CLI resume and a daemon restart', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'orch-destination-home-'));
+    const base = mkdtempSync(path.join(tmpdir(), 'orch-destination-repo-'));
+    dirs.push(home, base);
+    const repo = realpathSync(makeRepo(base));
+    env = { ...process.env as Record<string, string>, ORCH_HOME: home, ORCH_REPO: repo };
+    const launcher = path.resolve(here, '../../hosts/codex/bin/orchestrator.mjs');
+    const connect = async () => {
+      const c = new Client({ name: 'destination-test', version: '0' });
+      await c.connect(new StdioClientTransport({ command: 'node', args: [launcher, 'mcp'], env, stderr: 'pipe' }));
+      return c;
+    };
+    client = await connect();
+    const threadId = '11111111-1111-4111-8111-111111111111';
+    expect(await tool('run', { destination: 'this-session', nodes: [] })).toMatchObject({ status: 409, code: 'destinationUnavailable' });
+    const first = await tool('run', { threadId });
+    expect(first).toMatchObject({ status: 200, graph: 'missing', mode: 'pull', observing: false,
+      destination: { value: 'this-session', source: 'session', repo, session: { host: 'codex', id: threadId } } });
+    const runId = (first['destination'] as { runId: string }).runId;
+    const observer = await connect();
+    try {
+      const observed = parse(await observer.callTool({ name: 'run', arguments: { runId, threadId: '22222222-2222-4222-8222-222222222222', nodes: [] } }));
+      expect(observed).toMatchObject({ status: 200, observing: true, graph: 'missing', destination: { session: { id: threadId } } });
+      expect(await tool('run', { destination: 'this-session', nodes: [] })).toMatchObject({ status: 200, graph: 'imported' });
+      expect(await tool('run', { destination: 'headless' })).toMatchObject({ status: 409, code: 'destinationConflict' });
+      expect(parse(await observer.callTool({ name: 'claim', arguments: { repo, native: true, runner: 'codex', workerId: 'observer' } })))
+        .toMatchObject({ status: 409, code: 'destinationConflict' });
+      const shellArgs = [launcher, 'ctl', 'run', '--run-id', runId, '--destination', 'this-session'];
+      const attachedCli = await promisify(execFile)(process.execPath, shellArgs, { env: { ...env, CODEX_THREAD_ID: threadId } });
+      expect(JSON.parse(attachedCli.stdout)).toMatchObject({ graph: 'resumed', observing: false });
+      await stopDaemon({ repo, env });
+      const cli = await promisify(execFile)(process.execPath, shellArgs, { env: { ...env, CODEX_THREAD_ID: '' } });
+      expect(JSON.parse(cli.stdout)).toMatchObject({ graph: 'resumed', mode: 'pull', observing: true, destination: { session: { id: threadId } } });
+    } finally {
+      await observer.close();
+    }
+  }, 60_000);
+
+  it('selects a configured pool through the CLI and imports a file only once', async () => {
+    const home = mkdtempSync(path.join(tmpdir(), 'orch-cli-home-'));
+    const base = mkdtempSync(path.join(tmpdir(), 'orch-cli-repo-'));
+    dirs.push(home, base);
+    const repo = realpathSync(makeRepo(base));
+    env = { ...process.env as Record<string, string>, ORCH_HOME: home, ORCH_REPO: repo };
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), 'runner: { destination: remote-pool }\n');
+    writeFileSync(path.join(repo, 'tasks.yaml'), 'nodes: []\n');
+    const launcher = path.resolve(here, '../../hosts/codex/bin/orchestrator.mjs');
+    const cli = async (...args: string[]) => {
+      const { stdout } = await promisify(execFile)(process.execPath, [launcher, 'ctl', 'run', ...args], { env });
+      return JSON.parse(stdout);
+    };
+    await expect(cli('--destination', 'this-session', '--nodes', '[]')).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('destinationUnavailable') });
+    expect(await cli('--path', 'tasks.yaml')).toMatchObject({ mode: 'pull', graph: 'imported', destination: { value: 'remote-pool', source: 'file', pool: expect.any(String) },
+      workspaceAccess: 'local', verificationPlacement: 'local', concurrency: 2 });
+    expect(await cli('--destination', 'remote-pool', '--path', 'missing')).toMatchObject({ graph: 'resumed' });
+    await expect(cli('--destination', 'headless')).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('destinationConflict') });
   }, 60_000);
 
   it('drives a run end to end over stdio: start, import, wait for a question, answer, review, accept, stop', async () => {

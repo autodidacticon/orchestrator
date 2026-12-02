@@ -11,14 +11,23 @@ never raw event lists.
 
 ## 1. Start
 
-Call `start`. It returns the run directory, graph path, URL, the runner `mode` in force, and
-the resolved configuration: `config` (every key as `{ value, source }`, the source being
-`argument`, `file`, `pinned`, `detected`, `default`, or `unresolved`), `toolchain` (what
-detection found in the repository root), and `needsConfig` (keys no layer supplied). It is safe
-to repeat. A run started from this plugin defaults to `pull`: the daemon prepares each launch
-and this session's own subagents do the work (section 1a), so the user sees every agent here.
-`spawn` (the daemon runs headless agents, for unattended runs) and `mixed` are explicit
-choices: `start` with `mode`, or `runner.mode` in `orchestrator.yaml`, which wins.
+Call `run` once. Pass the requested `destination` (`this-session`, `headless`, or `remote-pool`).
+This host currently has no verified native destination attachment. Omit `threadId`. A verified native attachment defaults to
+itself and a standalone client defaults to headless. An explicit destination or
+`runner.destination` in orchestrator.yaml takes precedence on a new run.
+
+Pass a supplied graph as its repository-relative `path`, or pass `content` or `nodes`.
+To resume, give just the repository or `runId`. Report the destination, its source and
+any unavailable reason. When `observing` is true, monitor the owning session's run.
+A destination conflict or capability refusal requires an operator choice. Supply
+`fallback: "headless"` only when the operator explicitly chooses it. Use `import_graph`
+for graph updates. If the graph is missing, ask for its source.
+
+Use legacy scheduler-mode controls only for runs whose status has no destination.
+For a session destination, the owning chat drives its native workers. For a pool
+destination, monitor the pool. For headless, monitor the daemon.
+
+The following mode controls describe legacy runs managed through `start`.
 
 The runner kind (`config.runnerKind`, from `runner.kind` in `orchestrator.yaml`, `start` or
 `configure` with `runnerKind`, or `--set runnerKind=codex`) is `claude-code` by default,

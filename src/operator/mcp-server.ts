@@ -6,18 +6,16 @@ import { clientAuthHeaders } from '../agent/auth.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
-import { execFile } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
-import { MAX_BODY_BYTES } from '../agent/server.js';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { createRunWorkflow, importGraph, graphInput, runInput, savedRunRepo, type Reply, type RunClient } from './run.js';
+export { importGraph } from './run.js';
 import { readCodexUsage, threadIdSchema } from './codex-usage.js';
 import type { CodexSession } from '../state/store.js';
 import { ancestorPids } from '../runs/ancestry.js';
 import { daemonState, listRuns, remoteDaemonUrl, reviveDaemon, startDaemon, stopDaemon } from '../runs/lifecycle.js';
 import { CODEX_SANDBOXES, COMMIT_POLICIES, EFFORT_LEVELS_ALL, EFFORT_LEVELS_BY_KIND, isRunnerKind, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS, type RunnerKind } from '../runner/selection.js';
-import { foldRunnerArgs, type ConfigReport, type Overrides } from '../runs/resolve.js';
+import { foldRunnerArgs, type Overrides } from '../runs/resolve.js';
 import { readConfigJson, readRepoConfigRaw, repoOfWorktree, resolveRepoPath, runPaths } from '../runs/runDir.js';
 
 /**
@@ -154,54 +152,14 @@ export interface OperatorContext {
   env: NodeJS.ProcessEnv;
 }
 
-type Reply = { status: number; body: Record<string, unknown> };
 
 /** One call's view of the client: every request goes to the daemon of the repository the call was bound to. */
-export interface RepoClient {
-  repo(): Promise<string>;
-  call(method: 'GET' | 'POST' | 'PUT', route: string, body?: Record<string, unknown>, timeoutMs?: number, headers?: Record<string, string>): Promise<Reply>;
+export interface RepoClient extends RunClient {
   wait(opts: { compact?: boolean; afterSeq?: number; timeoutMs?: number; until?: Until }): Promise<Reply>;
   register(): Promise<void>;
   attachSession(threadId: string): Promise<Reply>;
   renewNative(claim: Record<string, unknown>): Promise<void>;
 }
-
-export async function importGraph(
-  { path: file, ...args }: { path?: string; nodes?: Record<string, unknown>[]; content?: string },
-  c: Pick<RepoClient, 'call' | 'repo'>,
-  onlyIfEmpty = false,
-): Promise<Reply> {
-  const condition = onlyIfEmpty ? { onlyIfEmpty: true } : {};
-  if (file === undefined) return c.call('PUT', '/v1/graph', { ...args, ...condition });
-  if (args.content !== undefined || args.nodes !== undefined || file === '.' || path.isAbsolute(file) || file.split(path.sep).includes('..')) {
-    return { status: 400, body: { error: 'pass path alone, relative to the repository and without parent traversal' } };
-  }
-  const repo = await c.repo();
-  let content: string;
-  try {
-    const source = import.meta.url.endsWith('.ts');
-    const reader = fileURLToPath(new URL(source ? './read-graph.ts' : './read-graph.js', import.meta.url));
-    const target = path.join(repo, file);
-    const result = await promisify(execFile)(process.execPath, [
-      ...(source ? ['--experimental-strip-types'] : []), reader, repo, path.basename(target), String(MAX_BODY_BYTES),
-    ], { cwd: path.dirname(target), encoding: 'buffer', maxBuffer: MAX_BODY_BYTES, env: {} });
-    content = result.stdout.toString('utf8');
-  } catch (err) {
-    if (err instanceof Error && 'code' in err && err.code === 2) return { status: 413, body: { error: 'graph file exceeds request body limit' } };
-    return { status: 400, body: { error: 'path must name a readable regular file inside the repository (final symlinks are refused)' } };
-  }
-  return c.call('PUT', '/v1/graph', { content, ...condition });
-}
-
-/** The setup reply includes the effective worker settings a coordinator must report. */
-function runConfig(config: ConfigReport['config']) {
-  const { checkCommand, integrationBranch, runnerKind, model, effort } = config;
-  return { checkCommand, integrationBranch, runnerKind, model, effort,
-    ...(runnerKind.value === 'codex' ? { sandbox: config.codex.sandbox, commit: config.codex.commit } : {}),
-    ...(runnerKind.value === 'claude-code' ? { allowedTools: config.allowedTools.value } : {}) };
-}
-
-const graphInput = { path: z.string().min(1).optional(), content: z.string().optional(), nodes: z.array(z.record(z.unknown())).optional() };
 
 export class OperatorClient {
   /** This session's attachment: registered with the daemon on first contact, carried on claims, ended on close. See specs/operator-mcp "Operator MCP server". */
@@ -462,7 +420,8 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
       const { repo, ...rest } = args;
       let bound: string | undefined;
       try {
-        bound = await client.useRepo(repo as string | undefined, { remember: !WORKER_TOOL_NAMES.has(name) });
+        const saved = name === 'run' && repo === undefined && typeof rest['runId'] === 'string' ? savedRunRepo(rest['runId'], env) : undefined;
+        bound = await client.useRepo((repo as string | undefined) ?? saved, { remember: !WORKER_TOOL_NAMES.has(name) });
       } catch (err) {
         return failure(err);
       }
@@ -471,39 +430,11 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   const task = { task: z.string().describe('Task id as it appears in the graph, e.g. ENG-123') };
   const milestone = { milestone: z.string().describe('Milestone id') };
 
-  let previousSetup: { repo: string; pid: number; config: ConfigReport['config'] } | undefined;
+  const run = createRunWorkflow(env, true);
   tool('run', {
-    description: 'Start or resume an ordinary run, defaulting a new daemon to spawn. Import the supplied graph only if none is loaded. Returns compact setup, profiles and a cursor for actionable wait. Use status for full details.',
-    inputSchema: graphInput,
-  }, async (args, c) => guarded(async () => {
-    const repo = await c.repo();
-    const started = await startDaemon({ repo, env, defaultMode: 'spawn', defaultConfirmProfile: true });
-    let snapshot = await c.call('GET', '/v1/status');
-    if (snapshot.status !== 200) return snapshot;
-    const seq = snapshot.body['latestSeq'];
-    let graph = snapshot.body['graphRev'] ? 'resumed' : 'missing';
-    if (graph === 'missing' && Object.keys(args).length) {
-      const result = await importGraph(args, c, true);
-      if (result.status !== 200) return result;
-      snapshot = await c.call('GET', '/v1/status');
-      if (snapshot.status !== 200) return snapshot;
-      if (!result.body['accepted'] && snapshot.body['graphRev'] !== result.body['rev']) {
-        return { status: 409, body: { error: 'graph was not adopted', ...result.body } };
-      }
-      graph = result.body['resumed'] ? 'resumed' : 'imported';
-    }
-    const state = snapshot.body;
-    const config = state['config'] as ConfigReport['config'];
-    const previous = previousSetup?.repo === repo && previousSetup.pid === started.pid ? previousSetup.config : undefined;
-    const changed = previous && Object.fromEntries((Object.keys(config) as (keyof typeof config)[])
-      .filter((key) => JSON.stringify(config[key]) !== JSON.stringify(previous[key]))
-      .map((key) => [key, config[key]]));
-    previousSetup = { repo, pid: started.pid, config };
-    return { status: 200, body: { mode: started.mode, graph, seq, ...(!previous ? { config: runConfig(config) } : {}),
-      ...(changed && Object.keys(changed).length ? { configChanges: changed } : {}),
-      profiles: state['profiles'], needsConfig: state['needsConfig'], ...(state['graphRejected'] ? { graphRejected: state['graphRejected'] } : {}),
-      ...(started.mode !== 'spawn' ? { attachments: state['attachments'] } : {}) } };
-  }));
+    description: 'Start or resume a graph by repository or run ID. Select this-session, headless or remote-pool. A native Codex coordinator passes its own threadId. Other sessions may observe an existing owner.',
+    inputSchema: runInput,
+  }, async (args, c) => guarded(() => run(args, c)));
   tool(
     'start',
     {

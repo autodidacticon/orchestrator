@@ -21,6 +21,7 @@ import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
 import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
+import { selectionSchema, destinationFacts, selectDestination, readDestination, modeForDestination } from '../runs/destination.js';
 import { codexSessionSchema } from '../runs/session.js';
 import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
@@ -243,7 +244,19 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
  * takes either, since a worker loop reads it; `renew` is an agent route (the launch token); the probes are open.
  * See specs/operator-control "API authentication".
  */
-export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): void {
+export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, startScheduler?: () => Promise<void>): void {
+  server.addRoute('POST', /^\/v1\/run$/, async (req, body) => {
+    const parsed = selectionSchema.safeParse(body);
+    if (!parsed.success) return { status: 400, body: { error: parsed.error.message } };
+    const header = req.headers['x-orch-attachment'];
+    const threadId = parsed.data.existingThreadId;
+    const attachment = orch.store.listAttachments().find(a => !a.ended && (header
+      ? a.id === header
+      : threadId !== undefined && a.session?.host === 'codex' && a.session.id === threadId));
+    const result = selectDestination(orch.store, orch.effective().config, parsed.data, attachment);
+    if (result.status === 200) await startScheduler?.();
+    return result;
+  });
   // Probes: unauthenticated, and never activity for the idle exit (the dispatch exempts them). See specs/cluster-runtime "Probes".
   server.addRoute('GET', /^\/healthz$/, async () => ({ status: 200, body: { ok: true } }), 'open');
   server.addRoute('GET', /^\/readyz$/, async () => {
@@ -253,9 +266,10 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
   server.addRoute('GET', /^\/v1\/status$/, async () => ({
     status: 200,
     body: orch.hasGraph()
-      ? (orch.status() as unknown as Record<string, unknown>)
+      ? { ...orch.status(), ...destinationFacts(orch.store, orch.effective().config) }
       : {
           ...configFacts(orch),
+          ...destinationFacts(orch.store, orch.effective().config),
           graphRev: undefined,
           graphRejected: orch.graphRejected(),
           finished: false,
@@ -445,6 +459,8 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator): v
     // A remote run has no worktree to spawn an agent in: it stays in pull mode. See specs/pull-runner "Access modes".
     if (orch.config.runner.access === 'remote' && mode !== 'pull') return { status: 409, body: { ok: false, reason: `runner.access is remote, so runner.mode must stay pull, not ${mode}`, access: 'remote', mode } };
     // A pending negotiated binding refuses a change to spawn or mixed, writing nothing (provider-profile-equivalence 3.5).
+    const selected = readDestination(orch.store);
+    if (selected && mode !== modeForDestination(selected.value)) return { status: 409, body: { code: 'destinationConflict', reason: 'Mode conflicts with the persisted destination', destination: selected.value } };
     const changed = orch.setMode(mode);
     if (!changed.ok) {
       const ids = changed.bindings.map((b) => `${b.taskId} (launch ${b.launchId}, ${b.state})`).join(', ');

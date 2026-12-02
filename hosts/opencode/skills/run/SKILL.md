@@ -31,12 +31,22 @@ headless and you only monitor; `spawn` is the OpenCode host's default. In pull m
 loop (`orchestrator-work --runner opencode`, below) works `opencode` launches from a shell. An
 explicit `mode` on `start` overrides the configured or running mode.
 
-Call `run` once. Pass a supplied repository graph as its repository-relative `path`, or pass supplied
-`content` or `nodes`. It starts or attaches, keeps the configured mode and existing graph,
-and returns the effective setup and event cursor. If the user requested startup overrides
-absent from the repository, apply them with `start` before `run`. Use `import_graph` for
-an explicit graph update and `orchestrator-import` for tracker imports. If the graph is
-missing, ask for its source. Surface graph rejection reasons.
+Call `run` once. Pass the requested `destination` (`this-session`, `headless`, or `remote-pool`).
+In an interactive Codex chat with native child tools, read this chat's `CODEX_THREAD_ID` and
+pass it as `threadId`. Other hosts omit that field. A verified native attachment defaults to
+itself and a standalone client defaults to headless. An explicit destination or
+`runner.destination` in orchestrator.yaml takes precedence on a new run.
+
+Pass a supplied graph as its repository-relative `path`, or pass `content` or `nodes`.
+To resume, give just the repository or `runId`. Report the destination, its source and
+any unavailable reason. When `observing` is true, monitor the owning session's run.
+A destination conflict or capability refusal requires an operator choice. Supply
+`fallback: "headless"` only when the operator explicitly chooses it. Use `import_graph`
+for graph updates. If the graph is missing, ask for its source.
+
+Use legacy scheduler-mode controls only for runs whose status has no destination.
+For a session destination, the owning chat drives its native workers. For a pool
+destination, monitor the pool. For headless, monitor the daemon.
 
 `start` returns the run directory, graph path,
 URL, the runner `mode` in force, and the resolved configuration: `config` (every key as

@@ -3,6 +3,7 @@
  * signal, run listing. See specs/operator-control "Daemon lifecycle and discovery".
  */
 import { clientAuthHeaders } from '../agent/auth.js';
+import { DatabaseSync } from 'node:sqlite';
 import { spawn } from 'node:child_process';
 import { existsSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -131,6 +132,7 @@ export interface StartOptions {
   /** Extra environment for the daemon (and therefore its agents). */
   extraEnv?: Record<string, string>;
   timeoutMs?: number;
+  awaitDestination?: boolean;
   /** Runner mode for the run: passed to a daemon this call spawns, set through the runner route on one already running. */
   mode?: 'spawn' | 'pull' | 'mixed';
   /** The mode a spawned daemon adopts when neither the store nor orchestrator.yaml chose one; ignored for a running daemon. */
@@ -219,6 +221,27 @@ export async function startDaemon(opts: StartOptions = {}): Promise<StartResult>
   const env = opts.env ?? process.env;
   const repo = await resolveRepoPath({ repo: opts.repo, cwd: opts.cwd, env });
   const paths: RunPaths = ensureRunDir(repo, env);
+  // Serialize discovery and spawn across independent CLIs and plugin servers. SQLite releases
+  // this local run-directory lock on a crash, including for a Postgres-backed daemon.
+  const lock = new DatabaseSync(path.join(paths.runDir, 'startup.lock'));
+  const deadline = Date.now() + (opts.timeoutMs ?? 20_000);
+  try {
+    for (;;) {
+      try {
+        lock.exec('BEGIN IMMEDIATE');
+        break;
+      } catch (err) {
+        if ((err as { errcode?: number }).errcode !== 5 || Date.now() >= deadline) throw err;
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+    }
+    return await startLocked(opts, repo, paths, env);
+  } finally {
+    lock.close();
+  }
+}
+
+async function startLocked(opts: StartOptions, repo: string, paths: RunPaths, env: NodeJS.ProcessEnv): Promise<StartResult> {
   const checked = overridesSchema.safeParse(opts.overrides ?? {});
   if (!checked.success) {
     const issue = checked.error.issues[0];
@@ -271,7 +294,7 @@ export async function startDaemon(opts: StartOptions = {}): Promise<StartResult>
     if (v === null) clears[k] = null;
     else setArgs.push('--set', `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`);
   }
-  const child = spawn(command, [...args, '--repo', repo, ...modeArgs, ...confirmArgs, ...setArgs], {
+  const child = spawn(command, [...args, '--repo', repo, ...modeArgs, ...confirmArgs, ...setArgs, ...(opts.awaitDestination ? ['--await-destination'] : [])], {
     cwd: repo,
     env: { ...env, ...opts.extraEnv },
     detached: true,

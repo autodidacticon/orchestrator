@@ -102,6 +102,7 @@ export const configSchema = z.object({
     .object({
       /** spawn: the daemon spawns a process; pull: launches wait for a worker; mixed: parked for claimWindowMs, then spawned. */
       mode: z.enum(['spawn', 'pull', 'mixed']).default('spawn'),
+      destination: z.enum(['this-session', 'headless', 'remote-pool']).optional(),
       /**
        * Where workers run: `local` workers use a worktree the daemon prepares; `remote` workers get the brief from the
        * launch row and clone for themselves. Read at start only, never an override. See specs/pull-runner "Access modes".

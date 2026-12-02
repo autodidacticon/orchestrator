@@ -30,6 +30,7 @@ import { chooseRunId, CONFIG_FILE, DAEMON_PID, ensureRunDir, repoRunId, type Run
 import { databaseVariablesIn, postgresInputsWithoutKind, setEnvPolicy, setStoreWithholding,storeWithholding, storeWithholdingFor, withholdStoreUrl } from './runs/childEnv.js';
 import { applyOverridePatch, configSummary, type Overrides, parseSetFlags, readOverrides, reportOf, type Resolved, resolveLayers, stuckPairProblem } from './runs/resolve.js';
 import { digestOf } from './operator/routes.js';
+import { readDestination, modeForDestination } from './runs/destination.js';
 import { runIdOf, setRunId } from './state/store.js';
 import { randomUUID } from 'node:crypto';
 import { revParse } from './workspace/git.js';
@@ -113,6 +114,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       repo: { type: 'string' },
       'reap-on-exit': { type: 'boolean', default: false },
       mode: { type: 'string' },
+      'await-destination': { type: 'boolean' },
       'default-mode': { type: 'string' },
       'default-confirm-profile': { type: 'string' },
       set: { type: 'string', multiple: true },
@@ -238,6 +240,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   // The run id names this run in tracker comments; by repository under a run directory, otherwise once per store.
   if (runId) setRunId(store, runId);
   else if (!runIdOf(store)) setRunId(store, randomUUID().slice(0, 16));
+  const destination = readDestination(store);
+  if (destination && values.mode && modeForDestination(destination.value) !== values.mode) throw new Error('runner mode conflicts with the persisted run destination');
   if (values.mode) {
     if (!['spawn', 'pull', 'mixed'].includes(values.mode)) throw new Error(`--mode must be spawn, pull, or mixed, not ${values.mode}`);
     store.setKv('runner.mode', values.mode);
@@ -275,7 +279,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   stderrLogger.info('child environment allowlists', { runner: config.runner.env, verifier: config.verifier.env, git: config.git.env, sshKeyFile: config.git.sshKeyFile ?? null });
 
   // Remote access needs a pull run with origin as the source of truth and no prepare command; refused before anything listens. See specs/pull-runner "Access modes".
-  const accessError = remoteAccessError(config, store.getKv('runner.mode') || config.runner.mode);
+  const accessError = remoteAccessError(config, values['await-destination'] && config.runner.access === 'remote' ? 'pull' : store.getKv('runner.mode') || config.runner.mode);
   if (accessError) {
     stderrLogger.error(accessError, { access: config.runner.access, mode: store.getKv('runner.mode') || config.runner.mode, pushIntegration: config.git.pushIntegration, prepareCommand: config.prepareCommand !== undefined });
     await opened.close();
@@ -393,7 +397,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     stderrLogger.warn('only one API token is set: the routes of the other class refuse every request', { operatorToken: Boolean(tokens.operator), workerToken: Boolean(tokens.worker), metricsToken: Boolean(tokens.metrics) });
   }
   const server = new ApiServer(orch, { tokens });
-  registerOperatorRoutes(server, orch);
+  let starting: Promise<void> | undefined;
+  const startScheduler = () => starting ??= orch.start();
+  registerOperatorRoutes(server, orch, values['await-destination'] ? startScheduler : undefined);
   // Reuse the recorded port when the config does not pin one, so agents launched before a restart reconnect.
   const recorded = Number(store.getKv('apiPort') ?? 0);
   // The advertised URL is apiBaseUrl when set (a cluster Service), else the bind address. See specs/cluster-runtime.
@@ -481,7 +487,13 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     void shutdown(reason === 'idle' ? 'idle' : 'route', by);
   };
 
-  await orch.start();
+  if (values['await-destination']) {
+    // The initiating client can disappear between daemon discovery and destination selection.
+    // Leave the scheduler stopped and release the run lock once that handshake is abandoned.
+    setTimeout(() => { if (!starting && !stopping) void shutdown('idle'); }, 60_000).unref();
+  } else {
+    await startScheduler();
+  }
 }
 
 /** The startup warning of a SQLite store opened while a Postgres input is set and the config file leaves store.kind unwritten. */
