@@ -1799,7 +1799,10 @@ export class Orchestrator implements OrchestratorCore {
     if (!cur || cur.worker || hasUsage(cur)) return;
     const read = await this.runner.readUsage(cur).catch(() => undefined);
     if (!read || !hasUsage(read)) return;
-    this.storeUsage(cur, { ...read });
+    // Reading the adapter log yields. A report, reconciliation or shutdown may have
+    // settled this launch in the meantime. Publish only the first terminal record.
+    const latest = this.store.getLaunch(launch.launchId);
+    if (latest && !hasUsage(latest)) this.storeUsage(latest, { ...read });
   }
 
   /** Durable mapping for a single fresh native child. Identity is owned by the coordinator attachment. */

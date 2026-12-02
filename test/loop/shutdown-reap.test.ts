@@ -125,6 +125,34 @@ describe('reaping shutdown', () => {
     expect(stopped).toBe(true);
   });
 
+  it('settles a subprocess usage read that overlaps shutdown exactly once', async () => {
+    const h = harness();
+    await h.orch.tick();
+    const launch = h.launchOf('T1');
+    const runner = h.runners['claude-code'];
+    const original = runner.readUsage.bind(runner);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let first = true;
+    runner.readUsage = async l => {
+      if (l.launchId !== launch.launchId) return original(l);
+      if (first) {
+        first = false;
+        await gate;
+      }
+      return { costUsd: 0.25, source: 'claude-code' };
+    };
+    const reading = h.orch.recordUsage(launch);
+    try {
+      await h.orch.stop({ reap: true });
+    } finally {
+      release();
+      await reading;
+    }
+    expect(h.store.getLaunch(launch.launchId)).toMatchObject({ status: 'ended', costUsd: 0.25 });
+    expect(h.store.listEvents({ kind: 'launch.usage', launchId: launch.launchId })).toHaveLength(1);
+  });
+
   it('gates reapAll on durability like every other runner method', () => {
     expect(RUNNER_METHODS).toContain('reapAll');
   });
