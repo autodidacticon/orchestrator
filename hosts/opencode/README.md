@@ -87,8 +87,16 @@ instead of approvals, `opencode.json` and `timeout` instead of `config.toml` and
 line of an `opencode` run, and the pull-mode offer. `test/host/opencode-host.test.ts` holds
 the two editions to exactly those differences.
 
-An OpenCode session has no subagents the orchestrator can drive, so there is no work workflow
-and no `work` skill. A fresh run is started with `mode: "spawn"` (unless `orchestrator.yaml`
+In an open stock OpenCode 1.18.30 parent chat, `run --destination this-session` uses the
+session plugin tool `orchestrator_native_run`. Install the session plugin below and the
+host package dependencies. Each ready exact OpenCode launch gets a visible native child.
+Use the stock child-session shortcut (leader, Down) to inspect its transcript. The server
+plugin selects the assigned worktree, explicit provider/model and variant, and approved
+permissions before prompting. It dispatches subsequent waves without parent model turns.
+OpenCode 2.4.3 direct children can wake their parent. Quiet automation on that build
+inherits the parent directory. The plugin refuses this destination on unverified versions.
+
+With legacy `start`, a fresh run is started with `mode: "spawn"` (unless `orchestrator.yaml`
 sets `runner.mode`), and the daemon runs the agents headless while the session monitors. A
 running daemon is started without `mode`, which leaves its mode alone. A `pull` or `mixed`
 run's `opencode` launches are worked by the work loop (below). The test command is looked up
@@ -215,7 +223,7 @@ repository; OpenRouter and self-hosted details are in `docs/opencode-profile-ada
   None is applied. Install the runner and refresh (`status { refreshRunners: true }`), relabel and
   re-import, or switch to pull with `pull-equivalent` and run this loop with a profile.
 
-## 3. Session plugin (optional)
+## 3. Session plugin for native dispatch and start notices
 
 `plugins/orchestrator.js` gives an OpenCode session the start notice the Claude Code and Codex
 hosts get from their SessionStart hook. Link it into OpenCode's global plugin directory:
@@ -265,3 +273,5 @@ ORCH_E2E_OPENCODE_HOST=1 npx vitest run test/host/opencode-host.test.ts
 
 They use `opencode/big-pickle` unless `ORCH_E2E_OPENCODE_MODEL` names another model, and a
 scratch `XDG_CONFIG_HOME` so your own config and plugins stay out of the run.
+
+Run the installed stock TUI proof with `python3 test/fixtures/opencode/native/stock_tui.py`. It uses scratch worktrees, a disposable daemon, and a loopback mock provider.

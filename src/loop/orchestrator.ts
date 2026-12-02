@@ -112,7 +112,7 @@ import {
 } from '../launch/negotiation.js';
 import { codexNetworkAccess, type CommitPolicy, type Effort, isRunnerKind, type OpenCodePermission, RUNNER_KINDS, type RunnerKind, type Selection, zeroByKind } from '../runner/selection.js';
 import { allowedEnv, isolationEnv } from '../runs/childEnv.js';
-import { bashPatterns } from '../runner/opencode.js';
+import { bashPatterns, openCodePermission } from '../runner/opencode.js';
 import { composeAllowedTools } from '../toolchain/tools.js';
 import { sessionEndMatches } from '../runs/ancestry.js';
 import type { ShutdownCaller } from '../runs/runDir.js';
@@ -3099,7 +3099,9 @@ export class Orchestrator implements OrchestratorCore {
       ...(runnerOf(launch) === 'codex' ? { codex: { settings: this.effective().config.runner.codex, maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } } : {}),
       // An opencode loop likewise composes the same `opencode run` and per-launch config; `allowedTools` are the rules the derived permission ruleset comes from.
       ...(runnerOf(launch) === 'opencode'
-        ? { opencode: { settings: omissionSafeSettings(this.effective().config.runner.opencode, b), allowedTools: this.openCodeAllowedTools(), maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } }
+        ? { opencode: { settings: omissionSafeSettings(this.effective().config.runner.opencode, b), allowedTools: this.openCodeAllowedTools(),
+          ...(launch.worker?.native ? { permissionRules: openCodePermission(this.effective().config.runner.opencode.permission, this.openCodeAllowedTools(), checkCommandForTask(this.effective().config, launch.taskId)) } : {}),
+          maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } }
         : {}),
       ...(runnerOf(launch) === 'claude-code' && b ? { claudeCode: profile } : {}),
     };

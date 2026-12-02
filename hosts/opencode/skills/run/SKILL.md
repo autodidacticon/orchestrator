@@ -26,16 +26,9 @@ user instead. If a call comes back rejected, tell the user to set `"orchestrator
 
 ## 1. Start
 
-This session has no subagents to work launches, so by default the daemon spawns the agents
-headless and you only monitor; `spawn` is the OpenCode host's default. In pull mode the work
-loop (`orchestrator-work --runner opencode`, below) works `opencode` launches from a shell. An
-explicit `mode` on `start` overrides the configured or running mode.
+For `run --destination this-session`, invoke the session plugin tool `orchestrator_native_run` from the open parent chat. It binds the actual session ID, selects this-session and dispatches subsequent waves automatically. If the graph is missing, import it with `import_graph`. Surface the plugin's capability error for an unsupported build. If the tool is missing, check `opencode --version`. On 2.4.3 direct completion can wake the parent and quiet automation inherits its directory. Report the limitation and stop before dispatch.
 
-Call `run` once. Pass the requested `destination` (`this-session`, `headless`, or `remote-pool`).
-In an interactive Codex chat with native child tools, read this chat's `CODEX_THREAD_ID` and
-pass it as `threadId`. Other hosts omit that field. A verified native attachment defaults to
-itself and a standalone client defaults to headless. An explicit destination or
-`runner.destination` in orchestrator.yaml takes precedence on a new run.
+For other destinations call `run` once with the operator's requested destination. With legacy `start`, `spawn` is the OpenCode host's default. In pull mode the work loop (`orchestrator-work --runner opencode`, below) works launches from a shell.
 
 Pass a supplied graph as its repository-relative `path`, or pass `content` or `nodes`.
 To resume, give just the repository or `runId`. Report the destination, its source and

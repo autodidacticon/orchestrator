@@ -1,4 +1,4 @@
-// OpenCode plugin: the session start notice for an OpenCode operator session. See
+// OpenCode plugin: native this-session dispatch and the operator session start notice. See
 // specs/host-integration "OpenCode host" and "Session start hook".
 //
 // On session.created (root sessions only) it runs hooks/session-start.mjs, the Claude Code
@@ -17,13 +17,16 @@
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const HOOK_TIMEOUT_MS = 10_000;
 
+function hostDirectory() {
+  return process.env.ORCH_OPENCODE_HOST || path.dirname(path.dirname(realpathSync(fileURLToPath(import.meta.url))));
+}
+
 function startScript() {
-  const host = process.env.ORCH_OPENCODE_HOST || path.dirname(path.dirname(realpathSync(fileURLToPath(import.meta.url))));
-  return path.join(host, 'hooks', 'session-start.mjs');
+  return path.join(hostDirectory(), 'hooks', 'session-start.mjs');
 }
 
 /** Runs the start script with node and resolves to its trimmed stdout, or '' on any failure. */
@@ -52,10 +55,15 @@ function startLine() {
 }
 
 export const OrchestratorPlugin = async ({ client }) => {
+  const host = hostDirectory();
+  const { nativeSessionTools } = await import(pathToFileURL(path.join(host, 'lib/session.mjs')).href);
+  const native = nativeSessionTools({ client, host });
   // sessionID -> { line: Promise<string>, done: boolean }
   const sessions = new Map();
   return {
+    tool: native.tool,
     event: async ({ event }) => {
+      await native.event(event);
       if (event?.type !== 'session.created') return;
       const info = event.properties?.info;
       if (!info?.id || info.parentID || sessions.has(info.id)) return;
