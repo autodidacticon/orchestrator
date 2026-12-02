@@ -420,8 +420,8 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   const { StdioServerTransport } = await import('@modelcontextprotocol/sdk/server/stdio.js');
   const server = new McpServer({ name: 'orchestrator-operator', version: '0.8.0' });
   // Every tool takes the optional repo; it is recorded for the session and never forwarded. The call is bound to its repository once, here, so concurrent calls naming different repos each reach their own daemon. See specs/operator-mcp "Operator MCP server".
-  const tool = <S extends z.ZodRawShape>(name: string, config: { description: string; inputSchema: S }, cb: (a: z.objectOutputType<S, z.ZodTypeAny>, c: RepoClient) => Promise<ReturnType<typeof text>>) =>
-    server.registerTool(name, { ...config, inputSchema: { ...config.inputSchema, repo: z.string().optional().describe(REPO_ARG_TEXT) } }, (async (args: Record<string, unknown>) => {
+  const tool = <S extends z.ZodRawShape>(name: string, config: { description: string; inputSchema: S }, cb: (a: z.objectOutputType<S, z.ZodTypeAny>, c: RepoClient, hostThread: unknown) => Promise<ReturnType<typeof text>>) =>
+    server.registerTool(name, { ...config, inputSchema: { ...config.inputSchema, repo: z.string().optional().describe(REPO_ARG_TEXT) } }, (async (args: Record<string, unknown>, extra: { _meta?: Record<string, unknown> }) => {
       const { repo, ...rest } = args;
       let bound: string | undefined;
       try {
@@ -430,7 +430,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
       } catch (err) {
         return failure(err);
       }
-      return cb(rest as z.objectOutputType<S, z.ZodTypeAny>, client.at(bound));
+      return cb(rest as z.objectOutputType<S, z.ZodTypeAny>, client.at(bound), extra._meta?.['threadId'] ?? env['CODEX_THREAD_ID']);
     }) as never);
   const task = { task: z.string().describe('Task id as it appears in the graph, e.g. ENG-123') };
   const milestone = { milestone: z.string().describe('Milestone id') };
@@ -723,9 +723,9 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool('codex_ready_batch', {
     description: 'Receive one bounded wave of fresh native spawn instructions for this chat. After a completed turn, explicitly resume this same chat to receive queued work.',
     inputSchema: { capacity: z.number().int().min(1).max(16), executionProfile: z.record(z.unknown()).optional(), waitMs: z.number().int().min(0).max(WAIT_CAP_MS).optional() },
-  }, async ({ capacity, executionProfile, waitMs }, c) => guarded(async () => {
-    const thread = threadIdSchema.safeParse(env['CODEX_THREAD_ID']);
-    if (!thread.success) return { status: 409, body: { error: 'Ready batches require the host thread identity in the operator environment.' } };
+  }, async ({ capacity, executionProfile, waitMs }, c, hostThread) => guarded(async () => {
+    const thread = threadIdSchema.safeParse(hostThread);
+    if (!thread.success) return { status: 409, body: { error: 'Ready batches require the calling Codex thread identity.' } };
     const attached = await c.attachSession(thread.data);
     if (attached.status !== 200) return attached;
     const deadline = Date.now() + (waitMs ?? 0);
@@ -739,9 +739,9 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool('codex_bootstrap', {
     description: 'Fresh child only. Bind this host thread to its private launch reference before reading the brief, editing, or reporting. Repeat a pending response in this same first turn.',
     inputSchema: { launchId: z.string().uuid(), bootstrap: z.string().uuid() },
-  }, async (args, c) => guarded(async () => {
-    const child = threadIdSchema.safeParse(env['CODEX_THREAD_ID']);
-    if (!child.success) return { status: 409, body: { error: 'Missing child thread identity in the operator environment.' } };
+  }, async (args, c, hostThread) => guarded(async () => {
+    const child = threadIdSchema.safeParse(hostThread);
+    if (!child.success) return { status: 409, body: { error: 'Missing calling Codex child identity.' } };
     return c.call('POST', '/v1/dispatch/codex/bootstrap', { ...args, child: child.data });
   }));
   tool('launch_bind_child', {

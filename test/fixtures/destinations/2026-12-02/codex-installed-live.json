@@ -1,0 +1,545 @@
+{
+  "host": "codex-cli 0.171.0-alpha.13.2",
+  "plugin": "orchestrator-codex@orchestrator",
+  "parent": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e",
+  "graph": "imported",
+  "turn": "01a23575-f5ea-7cc1-8838-e3b6e90a1a34",
+  "jobs": [
+    {
+      "task": "A",
+      "status": "published",
+      "result": "2dac4986cbc5ecc001f5a3b1f28166374bc25391"
+    },
+    {
+      "task": "B",
+      "status": "published",
+      "result": "56b52084bf5dae020e647220462593a928062eae"
+    },
+    {
+      "task": "C",
+      "status": "published",
+      "result": "e3a963481422d3767d55fc28be8cbc3850d36fe3"
+    }
+  ],
+  "workers": [
+    {
+      "taskId": "A",
+      "launchId": "14b18ba4-dc06-4a4d-aad6-a4721eb60bef",
+      "worktree": "<tmp>/orch-codex-identity-anihj5j1/home/orchestrator/runs/e1fd61208fd81ec1/worktrees/14b18ba4-dc06-4a4d-aad6-a4721eb60bef",
+      "graphRev": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "baseSha": "4561bf357ebf708f261d38b1571d5d5a578bdf90",
+      "endReason": "reported",
+      "tokens": {
+        "input": 156423,
+        "cachedInput": 135296,
+        "cacheWriteInput": 0,
+        "output": 712,
+        "reasoningOutput": 0
+      },
+      "usageUnavailableReason": null,
+      "native": {
+        "coordinator": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e",
+        "child": "01a23576-3295-70a3-b8b2-73c13f0c623a"
+      }
+    },
+    {
+      "taskId": "B",
+      "launchId": "5d1621c6-c047-42dd-9925-f115fade48e9",
+      "worktree": "<tmp>/orch-codex-identity-anihj5j1/home/orchestrator/runs/e1fd61208fd81ec1/worktrees/5d1621c6-c047-42dd-9925-f115fade48e9",
+      "graphRev": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "baseSha": "4561bf357ebf708f261d38b1571d5d5a578bdf90",
+      "endReason": "reported",
+      "tokens": {
+        "input": 156197,
+        "cachedInput": 129664,
+        "cacheWriteInput": 0,
+        "output": 738,
+        "reasoningOutput": 0
+      },
+      "usageUnavailableReason": null,
+      "native": {
+        "coordinator": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e",
+        "child": "01a23576-4e9c-7db0-bd8a-7f23e5d8e303"
+      }
+    },
+    {
+      "taskId": "C",
+      "launchId": "08d18043-1849-4321-aafc-ae9ee787e1bf",
+      "worktree": "<tmp>/orch-codex-identity-anihj5j1/home/orchestrator/runs/e1fd61208fd81ec1/worktrees/08d18043-1849-4321-aafc-ae9ee787e1bf",
+      "graphRev": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "baseSha": "56b52084bf5dae020e647220462593a928062eae",
+      "endReason": "reported",
+      "tokens": {
+        "input": 132780,
+        "cachedInput": 120832,
+        "cacheWriteInput": 0,
+        "output": 664,
+        "reasoningOutput": 0
+      },
+      "usageUnavailableReason": null,
+      "native": {
+        "coordinator": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e",
+        "child": "01a23576-cb24-78a3-86ec-dd46820f7d27"
+      }
+    }
+  ],
+  "traces": [
+    {
+      "thread": "01a23576-3295-70a3-b8b2-73c13f0c623a",
+      "turns": [
+        {
+          "time": "2026-12-02T06:34:28.416Z",
+          "event": "task_started",
+          "turn": "01a23576-32aa-7721-9093-017995f1e7bf",
+          "trigger": null
+        },
+        {
+          "time": "2026-12-02T06:34:54.395Z",
+          "event": "task_complete",
+          "turn": "01a23576-32aa-7721-9093-017995f1e7bf",
+          "trigger": null
+        }
+      ],
+      "calls": [
+        {
+          "time": "2026-12-02T06:34:31.480Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:35.340Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:39.616Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:44.365Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:48.516Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:52.587Z",
+          "name": "exec"
+        }
+      ],
+      "notifications": [
+        {
+          "time": "2026-12-02T06:34:29.316Z",
+          "triggerTurn": true
+        }
+      ],
+      "activities": [],
+      "batches": [],
+      "responses": 7,
+      "tokens": {
+        "input_tokens": 156423,
+        "cached_input_tokens": 135296,
+        "output_tokens": 712,
+        "other_input_tokens": 21127
+      }
+    },
+    {
+      "thread": "01a23576-4e9c-7db0-bd8a-7f23e5d8e303",
+      "turns": [
+        {
+          "time": "2026-12-02T06:34:35.587Z",
+          "event": "task_started",
+          "turn": "01a23576-4eae-7da1-acf1-55f2d63669de",
+          "trigger": null
+        },
+        {
+          "time": "2026-12-02T06:35:03.044Z",
+          "event": "task_complete",
+          "turn": "01a23576-4eae-7da1-acf1-55f2d63669de",
+          "trigger": null
+        }
+      ],
+      "calls": [
+        {
+          "time": "2026-12-02T06:34:39.769Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:43.803Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:47.903Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:52.197Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:56.101Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:35:00.622Z",
+          "name": "exec"
+        }
+      ],
+      "notifications": [
+        {
+          "time": "2026-12-02T06:34:37.258Z",
+          "triggerTurn": true
+        }
+      ],
+      "activities": [],
+      "batches": [],
+      "responses": 7,
+      "tokens": {
+        "input_tokens": 156197,
+        "cached_input_tokens": 129664,
+        "output_tokens": 738,
+        "other_input_tokens": 26533
+      }
+    },
+    {
+      "thread": "01a23576-cb24-78a3-86ec-dd46820f7d27",
+      "turns": [
+        {
+          "time": "2026-12-02T06:35:07.470Z",
+          "event": "task_started",
+          "turn": "01a23576-cb38-7973-b1f6-0d9b3d89400b",
+          "trigger": null
+        },
+        {
+          "time": "2026-12-02T06:35:32.457Z",
+          "event": "task_complete",
+          "turn": "01a23576-cb38-7973-b1f6-0d9b3d89400b",
+          "trigger": null
+        }
+      ],
+      "calls": [
+        {
+          "time": "2026-12-02T06:35:11.196Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:35:15.321Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:35:19.543Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:35:25.229Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:35:30.215Z",
+          "name": "exec"
+        }
+      ],
+      "notifications": [
+        {
+          "time": "2026-12-02T06:35:09.077Z",
+          "triggerTurn": true
+        }
+      ],
+      "activities": [],
+      "batches": [],
+      "responses": 6,
+      "tokens": {
+        "input_tokens": 132780,
+        "cached_input_tokens": 120832,
+        "output_tokens": 664,
+        "other_input_tokens": 11948
+      }
+    },
+    {
+      "thread": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e",
+      "turns": [
+        {
+          "time": "2026-12-02T06:34:12.860Z",
+          "event": "task_started",
+          "turn": "01a23575-f5ea-7cc1-8838-e3b6e90a1a34",
+          "trigger": null
+        },
+        {
+          "time": "2026-12-02T06:35:09.955Z",
+          "event": "task_complete",
+          "turn": "01a23575-f5ea-7cc1-8838-e3b6e90a1a34",
+          "trigger": null
+        }
+      ],
+      "calls": [
+        {
+          "time": "2026-12-02T06:34:18.632Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:22.112Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:34:28.371Z",
+          "name": "spawn_agent"
+        },
+        {
+          "time": "2026-12-02T06:34:35.546Z",
+          "name": "spawn_agent"
+        },
+        {
+          "time": "2026-12-02T06:34:38.195Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:35:07.426Z",
+          "name": "spawn_agent"
+        }
+      ],
+      "notifications": [
+        {
+          "time": "2026-12-02T06:35:01.325Z",
+          "triggerTurn": false
+        },
+        {
+          "time": "2026-12-02T06:35:07.594Z",
+          "triggerTurn": false
+        }
+      ],
+      "activities": [
+        {
+          "time": "2026-12-02T06:34:28.394Z",
+          "kind": "started",
+          "child": "01a23576-3295-70a3-b8b2-73c13f0c623a"
+        },
+        {
+          "time": "2026-12-02T06:34:35.566Z",
+          "kind": "started",
+          "child": "01a23576-4e9c-7db0-bd8a-7f23e5d8e303"
+        },
+        {
+          "time": "2026-12-02T06:34:54.395Z",
+          "kind": "completed",
+          "child": "01a23576-3295-70a3-b8b2-73c13f0c623a"
+        },
+        {
+          "time": "2026-12-02T06:35:03.044Z",
+          "kind": "completed",
+          "child": "01a23576-4e9c-7db0-bd8a-7f23e5d8e303"
+        },
+        {
+          "time": "2026-12-02T06:35:07.448Z",
+          "kind": "started",
+          "child": "01a23576-cb24-78a3-86ec-dd46820f7d27"
+        },
+        {
+          "time": "2026-12-02T06:35:32.458Z",
+          "kind": "completed",
+          "child": "01a23576-cb24-78a3-86ec-dd46820f7d27"
+        }
+      ],
+      "batches": [
+        {
+          "time": "2026-12-02T06:34:22.203Z",
+          "status": 200,
+          "size": 2
+        },
+        {
+          "time": "2026-12-02T06:35:01.322Z",
+          "status": 200,
+          "size": 1
+        }
+      ],
+      "responses": 7,
+      "tokens": {
+        "input_tokens": 131927,
+        "cached_input_tokens": 115584,
+        "output_tokens": 970,
+        "other_input_tokens": 16343
+      }
+    }
+  ],
+  "requests": [
+    {
+      "tool": "run",
+      "env": null,
+      "metaKeys": [
+        "threadId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e"
+      }
+    },
+    {
+      "tool": "codex_ready_batch",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e"
+      }
+    },
+    {
+      "tool": "codex_bootstrap",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-3295-70a3-b8b2-73c13f0c623a"
+      }
+    },
+    {
+      "tool": "codex_ready_batch",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23575-f1c6-77f1-8ffd-8c9baf5eae9e"
+      }
+    },
+    {
+      "tool": "codex_bootstrap",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-4e9c-7db0-bd8a-7f23e5d8e303"
+      }
+    },
+    {
+      "tool": "launch_report",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-3295-70a3-b8b2-73c13f0c623a"
+      }
+    },
+    {
+      "tool": "launch_report",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-3295-70a3-b8b2-73c13f0c623a"
+      }
+    },
+    {
+      "tool": "launch_report",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-4e9c-7db0-bd8a-7f23e5d8e303"
+      }
+    },
+    {
+      "tool": "codex_bootstrap",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-cb24-78a3-86ec-dd46820f7d27"
+      }
+    },
+    {
+      "tool": "launch_report",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-cb24-78a3-86ec-dd46820f7d27"
+      }
+    },
+    {
+      "tool": "launch_report",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23576-cb24-78a3-86ec-dd46820f7d27"
+      }
+    }
+  ]
+}

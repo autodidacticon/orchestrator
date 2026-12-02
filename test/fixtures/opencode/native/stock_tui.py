@@ -9,6 +9,7 @@ import select
 import shutil
 import signal
 import socket
+import sqlite3
 import struct
 import subprocess
 import tempfile
@@ -38,15 +39,15 @@ def run(root):
     git("config", "user.name", "Fixture")
     git("config", "user.email", "fixture@invalid")
     (project / "orchestrator.yaml").write_text(json.dumps({
-        "integrationBranch": "fixture-base", "checkCommand": "true", "tickIntervalMs": 200, "capacity": 1,
+        "integrationBranch": "fixture-base", "checkCommand": "true", "tickIntervalMs": 200, "capacity": 2,
         "runner": {"kind": "opencode", "confirmProfile": False,
                    "opencode": {"model": "fixture/worker", "effort": "high", "commit": "daemon", "permission": "allow"}}}))
     (project / "graph.yaml").write_text(json.dumps({"nodes": [
         {"id": task, "deps": deps, "description": "Record native-cwd-" + task, "acceptanceCriteria": ["sentinel exists"]}
-        for task, deps in [("A", []), ("B", ["A"])] ]}))
+        for task, deps in [("A", []), ("B", []), ("C", ["A", "B"])] ]}))
     git("add", ".")
     git("commit", "-m", "fixture-config")
-    state = {"start": None, "calls": [], "claims": [], "bindings": [], "reports": [], "usage": [], "errors": []}
+    state = {"start": None, "selections": [], "calls": [], "claims": [], "bindings": [], "reports": [], "usage": [], "errors": []}
 
     class Mock(BaseHTTPRequestHandler):
         def log_message(self, *args): pass
@@ -77,7 +78,8 @@ def run(root):
             use_tool = not any(m["role"] == "tool" for m in body["messages"])
             delta = {"role": "assistant"}
             if use_tool:
-                command = "pwd > " + ("native-cwd-B" if "Record native-cwd-B" in str(body["messages"]) else "native-cwd-A")
+                task, = [t for t in "ABC" if "Record native-cwd-" + t in str(body["messages"])]
+                command = "pwd > native-cwd-" + task
                 delta["tool_calls"] = [{"index": 0, "id": "fixture_call", "type": "function", "function": {
                     "name": "bash", "arguments": json.dumps({"description": "Record worker cwd", "command": command})}}]
             else:
@@ -163,29 +165,39 @@ def run(root):
         os.close(slave)
         assert b"Already open parent" in screen(master, 4)
         state["start"] = parent
-        wait(lambda: len(state["reports"]) == 2)
+        wait(lambda: len(state["reports"]) == 3)
         assert all(r["kind"] == "submit" for r in state["reports"]), state["reports"]
         screen(master, .5)
         os.write(master, b"\x18")
         time.sleep(.1)
         os.write(master, b"\x1b[B")
         assert b"fixture-complete" in screen(master, 2), "stock child navigation"
-        assert [c["task"] for c in state["claims"]] == ["A", "B"]
-        assert len({c["tree"] for c in state["claims"]}) == 2
+        assert sorted(c["task"] for c in state["claims"][:2]) == ["A", "B"]
+        assert state["claims"][2]["task"] == "C"
+        assert len({c["tree"] for c in state["claims"]}) == 3
         for claim in state["claims"]:
             sentinel = project / ("native-cwd-" + claim["task"])
             wait(sentinel.exists)
             assert Path(sentinel.read_text().strip()).resolve() == Path(claim["tree"]).resolve()
         children = request("/session/" + parent + "/children")
         bindings = {r["launch"]: r["child"] for r in state["bindings"]}
-        assert len(bindings) == len(children) == 2
+        assert len(bindings) == len(children) == 3
         assert set(bindings.values()) == {c["id"] for c in children if c["parentID"] == parent}
         assert not request("/session/" + parent + "/message")
-        assert state["calls"] == [{"model": "worker", "effort": "high"}] * 4, state["calls"]
-        assert len(state["usage"]) == 2
+        assert state["calls"] == [{"model": "worker", "effort": "high"}] * 6, state["calls"]
+        assert len(state["usage"]) == 3
         assert all(r["tokens"]["input"] == 22 and r["child"] == bindings[r["launch"]] for r in state["usage"])
-        print("OpenCode 1.18.30: stock parent→child navigation, two daemon-integrated disjoint cwd sentinels, "
-              "two reports, two bound usage records, four high-variant worker requests, zero parent requests.")
+        assert state["selections"] == [{"destination": "this-session", "graph": "imported"}]
+        dbfile, = (root / "orch-home/runs").glob("*/store.sqlite")
+        with sqlite3.connect("file:" + str(dbfile) + "?mode=ro", uri=True) as db:
+            launches = [json.loads(row[0]) for row in db.execute("select doc from launches order by created_at")]
+            results = {t:json.loads(d)["publishedSha"] for t,d in db.execute(
+                "select task_id,doc from verifier_jobs where status='published'")}
+        assert sorted(results) == ["A", "B", "C"]
+        state["results"] = [{"task": l["taskId"], "graph": l["graphRev"], "base": l["baseSha"],
+                             "commit": results[l["taskId"]]} for l in launches]
+        print(json.dumps({"host": "OpenCode 1.18.30", "destination": "this-session", "parent": parent,
+                          "childNavigation": "stock TUI rendered child response", **state}, indent=2))
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="orch-opencode-tui-") as scratch:

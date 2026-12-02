@@ -1,0 +1,79 @@
+{
+  "host": "codex-cli 0.171.0-alpha.13.2",
+  "plugin": "orchestrator-codex@orchestrator",
+  "parent": "01a23574-cace-7a71-8b32-9acda9d89fc2",
+  "graph": "imported",
+  "turn": "01a23574-ced0-7ba1-b909-6facc16a6d9e",
+  "jobs": [],
+  "workers": [
+    {
+      "taskId": "A",
+      "launchId": "eada3d58-90e4-4432-a491-03977bc870ef",
+      "worktree": "<tmp>/orch-codex-identity-139t3oc3/home/orchestrator/runs/66bf3251cfa93b47/worktrees/eada3d58-90e4-4432-a491-03977bc870ef",
+      "graphRev": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "baseSha": "427f33656b25500c8371c11dbca5e4a9bb2e6d68",
+      "endReason": null,
+      "tokens": null,
+      "usageUnavailableReason": null,
+      "native": null
+    },
+    {
+      "taskId": "B",
+      "launchId": "0153763b-069c-405d-86f9-2e3c0c3d545b",
+      "worktree": "<tmp>/orch-codex-identity-139t3oc3/home/orchestrator/runs/66bf3251cfa93b47/worktrees/0153763b-069c-405d-86f9-2e3c0c3d545b",
+      "graphRev": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "baseSha": "427f33656b25500c8371c11dbca5e4a9bb2e6d68",
+      "endReason": null,
+      "tokens": null,
+      "usageUnavailableReason": null,
+      "native": null
+    }
+  ],
+  "traces": [
+    {
+      "thread": "01a23574-cace-7a71-8b32-9acda9d89fc2",
+      "turns": [
+        {
+          "time": "2026-12-02T06:32:57.315Z",
+          "event": "task_started",
+          "turn": "01a23574-ced0-7ba1-b909-6facc16a6d9e"
+        },
+        {
+          "time": "2026-12-02T06:33:09.790Z",
+          "event": "task_complete",
+          "turn": "01a23574-ced0-7ba1-b909-6facc16a6d9e"
+        }
+      ],
+      "calls": [
+        {
+          "time": "2026-12-02T06:33:03.836Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:33:07.080Z",
+          "name": "exec"
+        }
+      ],
+      "notifications": [],
+      "responses": 3,
+      "tokens": {
+        "input_tokens": 54169,
+        "cached_input_tokens": 41856,
+        "output_tokens": 262
+      }
+    }
+  ],
+  "requests": [
+    {
+      "tool": "run",
+      "env": null,
+      "metaKeys": [
+        "threadId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23574-cace-7a71-8b32-9acda9d89fc2"
+      }
+    }
+  ]
+}

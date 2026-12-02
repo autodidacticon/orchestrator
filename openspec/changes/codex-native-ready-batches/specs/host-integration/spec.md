@@ -38,7 +38,7 @@ The plugin SHALL preserve the host baseline and forward the allowlisted variable
 #### Scenario: Local child identity
 
 - **WHEN** a fresh native child redeems a private bootstrap
-- **THEN** the MCP server supplies its own CODEX_THREAD_ID and refuses startup when the host did not supply an identity
+- **THEN** the MCP server uses host-supplied MCP request metadata `_meta.threadId`, falls back to its per-chat CODEX_THREAD_ID when metadata is absent, and refuses startup when neither supplies an identity
 
 #### Scenario: No OpenAI key forwarded
 - **WHEN** the host tests read `env_vars` in `hosts/codex/.mcp.json`

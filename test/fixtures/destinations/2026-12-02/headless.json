@@ -1,0 +1,86 @@
+{
+  "destination": "headless",
+  "runs": [
+    {
+      "task": "A",
+      "launch": "0c9b0801-f645-45d8-872f-4bfc899f7aee",
+      "graph": "f35e546ac7b35b1daf7b39d248f6c76d99755f2e3a7f5ec0c3427761b253c80f",
+      "base": "386faa33b45655b83c63ad6f355267effec5211f",
+      "worker": 87634,
+      "workspace": "<tmp>/headless-run-OBwsgJ/runs/af0948bc3879597b/worktrees/0c9b0801-f645-45d8-872f-4bfc899f7aee",
+      "status": "recovered-dead",
+      "startedAt": 1796193188064,
+      "publication": [],
+      "unmeteredReason": "No final worker usage received"
+    },
+    {
+      "task": "B",
+      "launch": "dbd9ed11-ae1b-4677-9d04-0a34685ce45b",
+      "graph": "f35e546ac7b35b1daf7b39d248f6c76d99755f2e3a7f5ec0c3427761b253c80f",
+      "base": "386faa33b45655b83c63ad6f355267effec5211f",
+      "worker": 87771,
+      "workspace": "<tmp>/headless-run-OBwsgJ/runs/af0948bc3879597b/worktrees/dbd9ed11-ae1b-4677-9d04-0a34685ce45b",
+      "status": "reported",
+      "startedAt": 1796193188122,
+      "publication": [
+        {
+          "sha": "b8d8df319687b44bac92fa11089f85fa57dc3a60",
+          "at": 1796193190029
+        }
+      ],
+      "tokens": {
+        "input": 40361,
+        "output": 260,
+        "cachedInput": 32128,
+        "cacheWriteInput": 0,
+        "reasoningOutput": 0
+      },
+      "usageSource": "codex"
+    },
+    {
+      "task": "A",
+      "launch": "2de2aaaf-9665-42fb-9e5d-5b1e1e45798f",
+      "graph": "f35e546ac7b35b1daf7b39d248f6c76d99755f2e3a7f5ec0c3427761b253c80f",
+      "base": "386faa33b45655b83c63ad6f355267effec5211f",
+      "worker": 90045,
+      "workspace": "<tmp>/headless-run-OBwsgJ/runs/af0948bc3879597b/worktrees/2de2aaaf-9665-42fb-9e5d-5b1e1e45798f",
+      "status": "reported",
+      "startedAt": 1796193189041,
+      "publication": [
+        {
+          "sha": "02407dbb8c6e056c42d03cf852104c3f3ba5864c",
+          "at": 1796193189484
+        }
+      ],
+      "tokens": {
+        "input": 10,
+        "output": 2
+      },
+      "usageSource": "claude-code"
+    },
+    {
+      "task": "C",
+      "launch": "6ad71bb6-d42b-49a5-9762-3772a551720b",
+      "graph": "f35e546ac7b35b1daf7b39d248f6c76d99755f2e3a7f5ec0c3427761b253c80f",
+      "base": "b8d8df319687b44bac92fa11089f85fa57dc3a60",
+      "worker": 91818,
+      "workspace": "<tmp>/headless-run-OBwsgJ/runs/af0948bc3879597b/worktrees/6ad71bb6-d42b-49a5-9762-3772a551720b",
+      "status": "reported",
+      "startedAt": 1796193190101,
+      "publication": [
+        {
+          "sha": "d2b7010ce2d4098d8c5adc310836b7150d164a4a",
+          "at": 1796193190516
+        }
+      ],
+      "tokens": {
+        "input": 20,
+        "cachedInput": 0,
+        "cacheWriteInput": 0,
+        "output": 3,
+        "reasoningOutput": 0
+      },
+      "usageSource": "opencode"
+    }
+  ]
+}

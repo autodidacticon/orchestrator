@@ -1,0 +1,127 @@
+{
+  "host": "codex-cli 0.171.0-alpha.13.2",
+  "plugin": "orchestrator-codex@orchestrator",
+  "parent": "01a23578-131e-7493-aa29-1ca666f8a27c",
+  "graph": "imported",
+  "turn": "01a23578-1b81-77a2-a7c2-4c0e5622ee45",
+  "jobs": [],
+  "workers": [
+    {
+      "taskId": "A",
+      "launchId": "16285ea2-721b-4476-8120-94abc0f833b6",
+      "worktree": "<tmp>/orch-codex-identity-gauk9gej/home/orchestrator/runs/8e675467eba5ccfc/worktrees/16285ea2-721b-4476-8120-94abc0f833b6",
+      "graphRev": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "baseSha": "3791ad26febabfc6b4f3f28f8b62d0e12e004fc1",
+      "endReason": null,
+      "tokens": null,
+      "usageUnavailableReason": null,
+      "native": {
+        "coordinator": "01a23578-131e-7493-aa29-1ca666f8a27c"
+      }
+    },
+    {
+      "taskId": "B",
+      "launchId": "2a4b1c7a-1bd8-4c59-aa67-3deab7010798",
+      "worktree": "<tmp>/orch-codex-identity-gauk9gej/home/orchestrator/runs/8e675467eba5ccfc/worktrees/2a4b1c7a-1bd8-4c59-aa67-3deab7010798",
+      "graphRev": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "baseSha": "3791ad26febabfc6b4f3f28f8b62d0e12e004fc1",
+      "endReason": null,
+      "tokens": null,
+      "usageUnavailableReason": null,
+      "native": {
+        "coordinator": "01a23578-131e-7493-aa29-1ca666f8a27c"
+      }
+    }
+  ],
+  "traces": [
+    {
+      "thread": "01a23578-131e-7493-aa29-1ca666f8a27c",
+      "turns": [
+        {
+          "time": "2026-12-02T06:36:33.557Z",
+          "event": "task_started",
+          "turn": "01a23578-1b81-77a2-a7c2-4c0e5622ee45",
+          "trigger": null
+        },
+        {
+          "time": "2026-12-02T06:36:42.136Z",
+          "event": "task_complete",
+          "turn": "01a23578-1b81-77a2-a7c2-4c0e5622ee45",
+          "trigger": null
+        }
+      ],
+      "calls": [
+        {
+          "time": "2026-12-02T06:36:35.914Z",
+          "name": "exec"
+        },
+        {
+          "time": "2026-12-02T06:36:38.780Z",
+          "name": "exec"
+        }
+      ],
+      "notifications": [],
+      "activities": [],
+      "batches": [
+        {
+          "time": "2026-12-02T06:36:40.819Z",
+          "status": 200,
+          "size": 0
+        }
+      ],
+      "responses": 3,
+      "responseTimes": [
+        "2026-12-02T06:36:35.938Z",
+        "2026-12-02T06:36:38.791Z",
+        "2026-12-02T06:36:42.134Z"
+      ],
+      "tokens": {
+        "input_tokens": 52262,
+        "cached_input_tokens": 30976,
+        "output_tokens": 153,
+        "other_input_tokens": 21286
+      }
+    }
+  ],
+  "requests": [
+    {
+      "tool": "run",
+      "env": null,
+      "metaKeys": [
+        "threadId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23578-131e-7493-aa29-1ca666f8a27c"
+      }
+    },
+    {
+      "tool": "codex_ready_batch",
+      "env": null,
+      "metaKeys": [
+        "threadId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23578-131e-7493-aa29-1ca666f8a27c"
+      }
+    },
+    {
+      "tool": "codex_ready_batch",
+      "env": null,
+      "metaKeys": [
+        "callId",
+        "x-codex-turn-metadata",
+        "plugin_id",
+        "threadId",
+        "sessionId",
+        "windowId",
+        "itemId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23578-131e-7493-aa29-1ca666f8a27c"
+      }
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "host": "codex-cli 0.171.0-alpha.13.2",
+  "plugin": "orchestrator-codex@orchestrator",
+  "parent": "01a23573-4971-7953-847d-716c958d3125",
+  "graph": "imported",
+  "unboundThread": "01a23573-4b52-7333-8814-61eb52132e81",
+  "unrelatedBootstrapStatus": 403,
+  "batchSize": 2,
+  "requests": [
+    {
+      "tool": "run",
+      "env": null,
+      "metaKeys": [
+        "threadId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23573-4971-7953-847d-716c958d3125"
+      }
+    },
+    {
+      "tool": "codex_bootstrap",
+      "env": null,
+      "metaKeys": [
+        "threadId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23573-4b52-7333-8814-61eb52132e81"
+      }
+    },
+    {
+      "tool": "codex_ready_batch",
+      "env": null,
+      "metaKeys": [
+        "threadId",
+        "progressToken"
+      ],
+      "ids": {
+        "threadId": "01a23573-4971-7953-847d-716c958d3125"
+      }
+    }
+  ]
+}

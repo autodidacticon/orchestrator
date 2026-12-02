@@ -1,0 +1,56 @@
+{
+  "destination": "remote-pool",
+  "runs": [
+    {
+      "task": "A",
+      "launch": "caee7314-d3bd-4499-b8a6-0c9d45381711",
+      "graph": "96d45af4bdcec1cc4dbf60925d6ac96cf66f39700de01e63ce7568043a9b8de2",
+      "base": "0c23ebdcdf26ae46080f29fe2be003b8836a0933",
+      "worker": "pool-a",
+      "workspace": "<tmp>/orch-worker-loop-uz1avF/pool-a/origin-7013d080556c",
+      "status": "reported",
+      "startedAt": 1796193190325,
+      "publication": [
+        {
+          "sha": "79cfeef5dcdbba2a1d9bdbd67e6b2a288b9bc327",
+          "at": 1796193190820
+        }
+      ],
+      "unmeteredReason": "No final worker usage received"
+    },
+    {
+      "task": "B",
+      "launch": "aa56b07e-902f-4ce4-99f4-37bcbfd45a6a",
+      "graph": "96d45af4bdcec1cc4dbf60925d6ac96cf66f39700de01e63ce7568043a9b8de2",
+      "base": "0c23ebdcdf26ae46080f29fe2be003b8836a0933",
+      "worker": "pool-b",
+      "workspace": "<tmp>/orch-worker-loop-uz1avF/pool-b/origin-7013d080556c",
+      "status": "reported",
+      "startedAt": 1796193190446,
+      "publication": [
+        {
+          "sha": "65bf1506b978138d0b09f2446c5a714bc2447de5",
+          "at": 1796193191058
+        }
+      ],
+      "unmeteredReason": "No final worker usage received"
+    },
+    {
+      "task": "C",
+      "launch": "23e5e535-1550-4a3b-9ef8-3dbca4fe2c85",
+      "graph": "96d45af4bdcec1cc4dbf60925d6ac96cf66f39700de01e63ce7568043a9b8de2",
+      "base": "65bf1506b978138d0b09f2446c5a714bc2447de5",
+      "worker": "pool-b",
+      "workspace": "<tmp>/orch-worker-loop-uz1avF/pool-b/origin-7013d080556c",
+      "status": "reported",
+      "startedAt": 1796193191391,
+      "publication": [
+        {
+          "sha": "fed7f1c60a91662369763d2688cacae34478f081",
+          "at": 1796193191838
+        }
+      ],
+      "unmeteredReason": "No final worker usage received"
+    }
+  ]
+}

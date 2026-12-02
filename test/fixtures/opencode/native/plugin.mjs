@@ -11,8 +11,8 @@ export const Fixture = async ({ client, directory }) => {
   const native = nativeSessionTools({ client, host, connect: async () => {
     const operator = await connectOperator(host, directory);
     return { close: operator.close, async call(name, args) {
-      const result = await operator.call(name, args);
-      if (name === 'run' && result.graph === 'missing') await operator.call('import_graph', { path: 'graph.yaml' });
+      const result = await operator.call(name, name === 'run' ? { ...args, path: 'graph.yaml' } : args);
+      if (name === 'run') await record('selections', { destination: result.destination?.value, graph: result.graph });
       if (name === 'claim') await record('claims', { task: result.taskId, launch: result.launchId, tree: result.worktree });
       if (name === 'dispatch_receipt' && args.operation === 'confirm') await record('bindings', { launch: args.launchId, child: result.workerRef });
       if (name === 'native_child_usage') await record('usage', { launch: args.launchId, child: args.childId, tokens: args.usage.tokens });

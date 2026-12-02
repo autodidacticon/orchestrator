@@ -4,13 +4,14 @@
  * agent. See specs/worker-pool.
  */
 import { type ChildProcess, execFile, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
+import { recordDestination } from '../fixtures/destinations/evidence.js';
 import { repoRunId } from '../../src/runs/runDir.js';
 import { setRunId } from '../../src/state/store.js';
 import { cloneDirFor, gitOut } from '../../src/worker/clone.js';
@@ -155,6 +156,46 @@ describe('slice: the remote worker loop', () => {
       expect(lines(w.stdout(), id === 'w-1' ? 'max-launches' : 'finished')).toHaveLength(1);
       expect(existsSync(cloneDirFor(cache(id === 'w-1' ? 1 : 2), f.bare))).toBe(true);
     }
+  }, 120_000);
+
+  it('runs independent A and B on remote replicas and publishes C after both', async () => {
+    const f = fixture();
+    // The scripted agents each append their own line. Retain both independent results.
+    writeFileSync(path.join(f.repo, '.gitattributes'), 'README.md merge=union\n');
+    gitIn(f.repo, 'add', '.gitattributes');
+    gitIn(f.repo, 'commit', '-qm', 'Merge concurrent fixture records');
+    gitIn(f.repo, 'push', f.bare, 'main');
+    const tokens = { operator: randomUUID(), worker: randomUUID() };
+    const h = await makeSlice({ graph: `nodes:\n${node('A')}\n${node('B')}\n${node('C', ['A', 'B'])}`,
+      dir: f.dir, repo: f.repo, realVerifier: true, tokens, config: { ...remoteRun(f.bare), capacity: 2 } });
+    harnesses.push(h);
+    setRunId(h.store, repoRunId(f.repo).runId);
+    const { stdout } = await promisify(execFile)(process.execPath, ['--import', tsxLoader,
+      path.resolve(here, '../../src/operator/cli.ts'), 'run', '--url', h.orch.apiBaseUrl,
+      '--repo', f.repo, '--destination', 'remote-pool'], { env: { ...process.env, ORCH_OPERATOR_TOKEN: tokens.operator } });
+    expect(JSON.parse(stdout)).toMatchObject({ destination: { value: 'remote-pool' }, workspaceAccess: 'remote' });
+    // The issuing CLI has exited. Give one replica a single A and let the other take B and C.
+    const loop = (id: string, extra = {}) => startLoop(h, { ORCH_WORKER_TOKEN: tokens.worker, POD_NAME: id,
+      ORCH_WORKER_AGENT: 'scripted', ORCH_WORKER_CACHE: path.join(f.dir, id), ...extra });
+    const a = loop('pool-a', { ORCH_WORKER_TASK: 'A', ORCH_WORKER_MAX_LAUNCHES: '1' });
+    await h.orch.tick();
+    await expect.poll(() => lines(a.stdout(), 'claimed').length, { timeout: 10000 }).toBe(1);
+    const b = loop('pool-b');
+    await tickUntilExited(h, [a, b]);
+    expect(await a.exited, a.stderr()).toBe(0);
+    expect(await b.exited, b.stderr()).toBe(0);
+    const publications = trailers(f.bare);
+    expect(publications[0]).toBe('C');
+    expect(publications.sort()).toEqual(['A', 'B', 'C']);
+    const workspace = (_task: string, worker: string) => cloneDirFor(path.join(f.dir, worker), f.bare);
+    for (const id of ['A', 'B', 'C']) {
+      expect(h.orch.entry(id).status.kind).toBe('done');
+      const [l] = h.store.listLaunches({ taskId: id });
+      expect(h.store.listEvents({ kind: 'launch.claimed', taskId: id })).toHaveLength(1);
+      expect(existsSync(workspace(id, l!.worker!.id))).toBe(true);
+      expect(l!.usageUnavailableReason).toBe('No final worker usage received');
+    }
+    recordDestination('remote-pool', h.store, workspace);
   }, 120_000);
 
   it('delivers private pool origins and launch credentials only with the owning receipt', async () => {

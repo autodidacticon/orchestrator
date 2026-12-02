@@ -10,6 +10,7 @@ import { pidAlive } from '../../src/runner/subprocess.js';
 import { stopDaemon } from '../../src/runs/lifecycle.js';
 import { runPaths } from '../../src/runs/runDir.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
+import { recordDestination } from '../fixtures/destinations/evidence.js';
 import { fakeCodexCommand, gitIn, makeRepo, tsxLoader } from '../slice/harness.js';
 
 const cli = fileURLToPath(new URL('../../src/operator/cli.ts', import.meta.url));
@@ -89,6 +90,7 @@ it('runs an unattended headless graph through all three adapters and resumes the
     expect(db.listAttachments()).toEqual([]);
     expect(db.listLaunches().every(l => l.worker === undefined)).toBe(true);
     expect(gitIn(repo, 'rev-list', '--count', 'HEAD')).toBe('4');
+    recordDestination('headless', db, () => '');
   } finally {
     // Unblock fixtures even if an assertion failed during a daemon outage.
     for (const id of ['A', 'B']) writeFileSync(path.join(dir, 'release' + id), 'go');

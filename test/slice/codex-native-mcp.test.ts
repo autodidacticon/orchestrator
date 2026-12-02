@@ -10,8 +10,8 @@ import { runPaths } from '../../src/runs/runDir.js';
 import { makeSlice, type SliceHarness, tsxLoader } from './harness.js';
 let h: SliceHarness; let client: Client;
 afterEach(async () => { await client?.close(); await h?.cleanup(); vi.restoreAllMocks(); });
-async function tool(name: string, args = {}, caller = client) {
-  const r = await caller.callTool({ name, arguments: { repo: h.repo, ...args } });
+async function tool(name: string, args = {}, caller = client, threadId?: string) {
+  const r = await caller.callTool({ name, arguments: { repo: h.repo, ...args }, ...(threadId ? { _meta: { threadId } } : {}) });
   const text = (r.content as Array<{ text: string }>)[0]!.text;
   if (!text.startsWith('{')) throw new Error(text);
   return JSON.parse(text) as Record<string, any>;
@@ -32,14 +32,14 @@ describe('native Codex through the real stdio MCP server', () => {
     const env = { ...process.env as Record<string, string>, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex'), CODEX_THREAD_ID: parent };
     vi.stubEnv('CODEX_HOME', env.CODEX_HOME);
     client = await connect(env);
-    const leaf = await connect({ ...env, CODEX_THREAD_ID: child });
+    const leaf = await connect({ ...env, CODEX_THREAD_ID: '' });
     try {
       const attached = await tool('attach_session', { threadId: parent });
       setRunId(h.store, 'test');
       const owner = h.store.listAttachments().find(a => a.id === attached.attachment)!;
       expect(selectDestination(h.store, h.config, { destination: 'this-session', runId: 'test', repo: h.repo }, owner).status).toBe(200);
       await h.orch.tick();
-      expect(await tool('codex_ready_batch', { capacity: 1 }, leaf)).toMatchObject({ status: 409 });
+      expect(await tool('codex_ready_batch', { capacity: 1 }, leaf, child)).toMatchObject({ status: 409 });
       const { batch } = await tool('codex_ready_batch', { capacity: 1 });
       expect(batch).toHaveLength(1);
       const offer = batch[0];
@@ -52,7 +52,7 @@ describe('native Codex through the real stdio MCP server', () => {
       ];
       writeFileSync(path.join(dir, 'rollout-test-' + child + '.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
       const args = { launchId: offer.launchId, bootstrap: offer.bootstrap };
-      expect(await tool('codex_bootstrap', args, leaf)).toMatchObject({ status: 200, worktree: h.store.getLaunch(offer.launchId)?.worktree });
+      expect(await tool('codex_bootstrap', args, leaf, child)).toMatchObject({ status: 200, worktree: h.store.getLaunch(offer.launchId)?.worktree });
       expect(await tool('codex_bootstrap', args, client)).toMatchObject({ status: 403 });
     } finally { vi.unstubAllEnvs(); await leaf.close(); }
   });

@@ -299,7 +299,8 @@ For a selected `this-session` run, the owning chat receives a bounded batch with
 and effort. Each fresh child redeems its private reference using `codex_bootstrap`.
 The local daemon verifies the direct parent, unique spawn name, actual child UUID and
 active first-turn profile from Codex runtime history before handing over the worktree.
-The host must forward `CODEX_THREAD_ID` to each chat's own MCP server. Keep daemon,
+The installed host supplies the issuing chat UUID on each MCP request as `_meta.threadId`.
+Older hosts can supply `CODEX_THREAD_ID` in a per-chat server environment. Keep daemon,
 plugin and session hooks at compatible versions.
 
 The daemon reconciles missing start acknowledgements, supervises leases and records
