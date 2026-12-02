@@ -300,7 +300,7 @@ describe('package entrypoints', () => {
     expect(hooks.hooks.SessionStart[0]).toMatchObject({ matcher: 'startup|resume|clear' });
     expect(hooks.hooks.SessionStart[0]!.hooks[0]!.command).toBe('node "${CLAUDE_PLUGIN_ROOT}/hooks/session-start.mjs"');
     expect(hooks.hooks.SessionStart[0]!.hooks[0]!.timeout).toBe(10);
-    expect(hooks.hooks.SessionEnd[0]!.hooks[0]!.command).toBe('node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.mjs"');
+    expect(hooks.hooks.SessionEnd[0]!.hooks[0]!.command).toBe('node "${CLAUDE_PLUGIN_ROOT}/hooks/session-end.mjs" claude-code');
   });
 
   it('the session start hook names runs that need attention and stays silent otherwise', async () => {
@@ -354,16 +354,22 @@ describe('package entrypoints', () => {
       expect(start.stdout).toContain(`${h.repo} (daemon alive`);
       expect(start.stdout).toContain('running T1, T2');
       expect(start.stdout).toContain('2 sessions attached');
+      const sessionId = '01457185-84eb-4674-b551-06d833add0e0';
+      for (const host of ['claude-code', 'codex']) {
+        await post('/v1/attachments', { id: host, pids: [process.pid], session: { host, id: sessionId } });
+      }
       const t0 = Date.now();
       const end = await new Promise<{ code: number | null; stdout: string }>((resolve) => {
-        const child = spawn('node', [path.join(plugin, 'hooks/session-end.mjs')], { env: { ...process.env, ORCH_HOME: home } });
+        const child = spawn('node', [path.join(plugin, 'hooks/session-end.mjs'), 'claude-code'], { env: { ...process.env, ORCH_HOME: home } });
         let stdout = '';
         child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
         child.on('exit', (code) => resolve({ code, stdout }));
-        child.stdin.end(JSON.stringify({ reason: 'prompt_input_exit' }));
+        child.stdin.end(JSON.stringify({ reason: 'prompt_input_exit', session_id: sessionId }));
       });
       expect(Date.now() - t0).toBeLessThan(1000);
       expect(end).toEqual({ code: 0, stdout: '' });
+      expect(h.orch.isLiveAttachment('claude-code')).toBe(false);
+      expect(h.orch.isLiveAttachment('codex')).toBe(true);
       expect(h.orch.isLiveAttachment('mine')).toBe(false);
       expect(h.orch.isLiveAttachment('theirs')).toBe(true);
       await h.orch.tick();

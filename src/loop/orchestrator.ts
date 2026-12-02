@@ -1536,7 +1536,6 @@ export class Orchestrator implements OrchestratorCore {
       if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: 'reconcile' } };
       if (operation === 'confirm' && !receipt) return { status: 409, body: { error: 'Begin the spawn before confirming it.' } };
       if (operation === 'confirm' && launch.worker!.native) {
-        if (!z.string().uuid().safeParse(workerRef).success) return { status: 400, body: { error: 'A native workerRef must be a child thread UUID.' } };
         const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string);
         if (bound.status !== 200) return bound;
       }
@@ -1819,6 +1818,9 @@ export class Orchestrator implements OrchestratorCore {
   bindNativeChild(launchId: string, attachment: string, workerId: string, child: string): ApiResponse {
     const owned = this.nativeLaunch(launchId, attachment, workerId);
     if (owned.status !== 200) return owned;
+    const host = this.store.listAttachments().find(a => a.id === attachment)?.session?.host;
+    const validChild = host === 'opencode' ? /^ses_[A-Za-z0-9]{1,124}$/ : host === 'claude-code' ? /^[a-zA-Z0-9_-]{1,128}$/ : /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+    if (!validChild.test(child)) return { status: 400, body: { error: 'Invalid childId for the attached host' } };
     const launch = this.store.getLaunch(launchId)!;
     const native = launch.worker!.native!;
     if (native.child === child) return { status: 200, body: { ...owned.body, repeated: true } };
@@ -2475,8 +2477,8 @@ export class Orchestrator implements OrchestratorCore {
       }
       opts = { ...opts, taskId: row.taskId };
     }
-    if (opts.native && (access !== 'local' || opts.runner !== 'codex' || !attachment?.session)) {
-      return { status: 409, body: { error: 'native claims require a live Codex session attachment, local access and runner codex' } };
+    if (opts.native && (access !== 'local' || !attachment?.session || opts.runner !== attachment.session.host)) {
+      return { status: 409, body: { error: 'native claims require a live session attachment, local access and its host runner' } };
     }
     const workerId = String(opts.workerId ?? '').trim();
     if (!workerId) return { status: 400, body: { error: 'workerId is required' } };

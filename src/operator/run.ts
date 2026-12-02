@@ -56,7 +56,7 @@ export const graphInput = { path: z.string().min(1).optional(), content: z.strin
 
 export const runInput = {
   ...graphInput, destination: z.enum(destinations).optional(), runId: z.string().regex(RUN_ID_PATTERN).optional(),
-  threadId: threadIdSchema.optional(), fallback: z.literal('headless').optional(),
+  threadId: z.union([threadIdSchema, z.string().regex(/^ses_[A-Za-z0-9]{1,124}$/)]).optional(), fallback: z.literal('headless').optional(),
 };
 const runSchema = z.object(runInput);
 export type RunInput = z.infer<typeof runSchema>;

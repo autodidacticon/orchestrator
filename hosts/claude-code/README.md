@@ -7,6 +7,12 @@ server. Installation and the run's configuration are in the repository's root `R
 profile equivalence. The full guide, whose examples the test suite runs, is
 `docs/provider-profile-equivalence.md` in the repository.
 
+## Native workers in this session
+
+Run `/orchestrator:run --destination this-session graph.yaml` from the repository. Omit the graph path to resume. On Claude Code 2.1.333 or later with function hooks and background agents enabled, the plugin claims work over its operator connection. Open `/tasks` to view workers. Each receives the prepared worktree, inherits the session's permissions and runs with the claimed model and effort. Stop pauses further dispatch until the command is invoked again.
+
+The command also accepts a JSON object after `--destination this-session` with the run's `path`, `content` or `nodes`, and an optional `executionProfile` for the host's advertised models and effort levels. The default inventory uses the session's current model. A host that disables function hooks requires an explicit choice of another destination.
+
 ## Provider profile equivalence
 
 Profile equivalence is off by default (`runner.profileEquivalence.mode: off`). Leave it off unless

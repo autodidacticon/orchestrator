@@ -73,7 +73,7 @@ export function selectDestination(store: Store, config: Config, request: z.infer
     const reason = old.value === 'remote-pool' && remotePoolProblem(config, hasDaemonOrigin);
     if (reason) return unavailable(reason);
     return { status: 200, body: { ...destinationFacts(store, config), resumed: true,
-      observing: old.value === 'this-session' && attachment?.session?.id !== old.session?.id } };
+      observing: old.value === 'this-session' && (attachment?.session?.id !== old.session?.id || attachment?.session?.host !== old.session?.host) } };
   }
   const source = request.destination ? 'argument' : file ? 'file' : attachment?.session ? 'session' : 'default';
   const requested = request.destination ?? file ?? (attachment?.session ? 'this-session' : 'headless');

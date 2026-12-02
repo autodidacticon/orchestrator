@@ -34,7 +34,7 @@ export function exactInventoryMatch(profile: ExecutionProfile, effective: { runn
 export function destinationCapacity(store: Store, config: Config): number {
   const selected = readDestination(store);
   if (!selected || selected.value === 'headless' || (selected.value === 'remote-pool' && config.runner.access === 'remote')) return config.capacity;
-  if (selected.value === 'this-session' && !store.listAttachments().some(a => !a.ended && a.session?.id === selected.session?.id)) return 0;
+  if (selected.value === 'this-session' && !store.listAttachments().some(a => !a.ended && a.session?.host === selected.session?.host && a.session?.id === selected.session?.id)) return 0;
   const advertised = store.getKv('dispatch.capacity');
   return advertised === undefined ? config.capacity : Math.min(config.capacity, Number(advertised));
 }
@@ -73,8 +73,9 @@ export function readyDispatch(o: Orchestrator, consumer: Consumer, capacity: unk
   if (!destination) return { status: 409, body: { code: 'destinationRequired' } };
   const conflict = destinationConflict(o.store, consumer);
   if (conflict) return conflict;
-  if (consumer.native && (consumer.runner !== 'codex' || (consumer.access ?? 'local') !== 'local')) {
-    return { status: 409, body: { error: 'Native dispatch requires runner codex and local access.' } };
+  const host = consumer.native && o.store.listAttachments().find(a => a.id === consumer.attachment && !a.ended)?.session?.host;
+  if (consumer.native && (!host || consumer.runner !== host || (consumer.access ?? 'local') !== 'local')) {
+    return { status: 409, body: { error: 'Native dispatch requires the attached host runner and local access.' } };
   }
   if (typeof capacity !== 'number' || !Number.isSafeInteger(capacity) || capacity < 0 ||
       typeof after !== 'number' || !Number.isSafeInteger(after) || after < 0) {

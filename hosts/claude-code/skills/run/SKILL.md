@@ -11,8 +11,13 @@ never raw event lists.
 
 ## 1. Start
 
-Call `run` once. Pass the requested `destination` (`this-session`, `headless`, or `remote-pool`).
-This host currently has no verified native destination attachment. Omit `threadId`. A verified native attachment defaults to
+For a Claude session destination, use `/orchestrator:run --destination this-session` with an optional
+graph path or JSON options. The plugin mod handles that command, binds the native session and
+dispatches workers. If this skill receives that exact command, tell the user that the host did
+not load the function hook and wait for an explicit alternative.
+
+For other destinations call `run` once with the requested `destination` (`headless` or
+`remote-pool`). For a standalone operator call omit `threadId`. A verified native attachment defaults to
 itself and a standalone client defaults to headless. An explicit destination or
 `runner.destination` in orchestrator.yaml takes precedence on a new run.
 

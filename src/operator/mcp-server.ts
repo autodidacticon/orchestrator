@@ -6,12 +6,12 @@ import { clientAuthHeaders } from '../agent/auth.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createRunWorkflow, importGraph, graphInput, runInput, savedRunRepo, type Reply, type RunClient } from './run.js';
 export { importGraph } from './run.js';
 import { readCodexUsage, threadIdSchema } from './codex-usage.js';
-import type { CodexSession } from '../state/store.js';
+import type { NativeSession } from '../state/store.js';
 import { ancestorPids } from '../runs/ancestry.js';
 import { daemonState, listRuns, remoteDaemonUrl, reviveDaemon, startDaemon, stopDaemon } from '../runs/lifecycle.js';
 import { CODEX_SANDBOXES, COMMIT_POLICIES, EFFORT_LEVELS_ALL, EFFORT_LEVELS_BY_KIND, isRunnerKind, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS, type RunnerKind } from '../runner/selection.js';
@@ -33,11 +33,11 @@ export const TOOL_NAMES = [
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
   'outbox', 'ack', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal',
   'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
-  'configure', 'attach_session', 'launch_bind_child', 'launch_usage',
+  'configure', 'dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'attach_session', 'launch_bind_child', 'launch_usage',
 ] as const;
 
 /** The worker tools: a `repo` they are passed binds that call only and never moves the session repository. See specs/operator-mcp "Operator MCP server". */
-export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
+export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
 
 export function clampWait(ms: number | undefined): number {
   if (ms === undefined || !Number.isFinite(ms)) return WAIT_DEFAULT_MS;
@@ -165,8 +165,9 @@ export class OperatorClient {
   /** This session's attachment: registered with the daemon on first contact, carried on claims, ended on close. See specs/operator-mcp "Operator MCP server". */
   readonly attachmentId = randomUUID();
   private pids: number[] | undefined;
-  private session: CodexSession | undefined;
+  private session: NativeSession | undefined;
   get nativeSession(): boolean { return this.session !== undefined; }
+  get nativeHost(): NativeSession['host'] | undefined { return this.session?.host; }
   private readonly nativeDaemons = new Set<string>();
   private readonly renewals = new Map<string, { stopped: boolean; timer?: ReturnType<typeof setTimeout> }>();
   private detached = false;
@@ -209,8 +210,11 @@ export class OperatorClient {
       register: async () => this.register(await this.url(bound)),
       attachSession: async (threadId) => {
         if (remoteDaemonUrl(this.ctx.env)) return { status: 409, body: { error: 'native workers require a local daemon' } };
-        if (this.session && this.session.id !== threadId) return { status: 409, body: { error: 'this operator server is already bound to another Codex thread; start a server for this thread' } };
-        this.session = { host: 'codex', id: threadId };
+        if (this.session && this.session.id !== threadId) return { status: 409, body: { error: 'this operator server is already bound to another session; start a server for this session' } };
+        const host = this.ctx.env['ORCH_NATIVE_HOST'];
+        const valid = host === 'opencode' ? /^ses_[A-Za-z0-9]{1,124}$/.test(threadId) : threadIdSchema.safeParse(threadId).success;
+        if (!valid) return { status: 400, body: { error: 'Invalid session identity for the native host' } };
+        this.session = { host: host === 'claude-code' || host === 'opencode' ? host : 'codex', id: threadId };
         const base = await this.url(bound);
         await this.register(base);
         return { status: 200, body: { attachment: this.attachmentId, session: this.session, nativeWorkers: 1 } };
@@ -270,8 +274,8 @@ export class OperatorClient {
     });
     if (!res.ok) throw new Error(`attachment registration refused (${res.status}); ${await res.text()}`);
     if (this.session) {
-      const body = await res.json() as { session?: CodexSession; nativeWorkers?: number };
-      if (body.nativeWorkers !== 1 || body.session?.host !== 'codex' || body.session.id !== this.session.id) {
+      const body = await res.json() as { session?: NativeSession; nativeWorkers?: number };
+      if (body.nativeWorkers !== 1 || body.session?.host !== this.session.host || body.session.id !== this.session.id) {
         this.nativeDaemons.delete(url);
         throw new Error('daemon lacks thread-scoped native workers; upgrade the daemon, operator tools and Codex hook together before claiming');
       }
@@ -281,7 +285,7 @@ export class OperatorClient {
 
   /** Renewal never registers or revives a daemon and never counts as progress. */
   private async renewNative(base: string, claim: Record<string, unknown>): Promise<void> {
-    if (this.detached || !this.session || !this.nativeDaemons.has(base)) throw new Error('call attach_session with this Codex thread ID before a native claim');
+    if (this.detached || !this.session || !this.nativeDaemons.has(base)) throw new Error('attach this host session before a native claim');
     const lease = claim['lease'] as { renewEveryMs?: number } | undefined;
     const interval = lease?.renewEveryMs;
     if (typeof claim['launchId'] !== 'string' || typeof claim['token'] !== 'string' || typeof interval !== 'number' || !Number.isSafeInteger(interval) || interval < 1) throw new Error('native claim returned no lease or token');
@@ -433,7 +437,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
 
   const run = createRunWorkflow(env, true);
   tool('run', {
-    description: 'Start or resume a graph by repository or run ID. Select this-session, headless or remote-pool. A native Codex coordinator passes its own threadId. Other sessions may observe an existing owner.',
+    description: 'Start or resume a graph by repository or run ID. Select this-session, headless or remote-pool. A supported native host passes its own verified session identity as threadId. Other sessions may observe an existing owner.',
     inputSchema: runInput,
   }, async (args, c) => guarded(() => run(args, c)));
   tool(
@@ -671,13 +675,53 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
       }),
   );
 
+  // A receipt is private to this MCP connection and stable across retries of the same offer.
+  const receiptSecret = randomUUID();
+  tool('dispatch_ready', {
+    description: 'Poll ready work for the attached native host. Pass each offer and its private receipt to claim.',
+    inputSchema: { capacity: z.number().int().nonnegative(), runner: z.enum(RUNNER_KINDS), executionProfile: z.record(z.unknown()).optional() },
+  }, async (args, c) => guarded(async () => {
+    if (!client.nativeSession) return { status: 409, body: { error: 'Attach the native session before dispatching.' } };
+    const r = await c.call('POST', '/v1/dispatch/ready', { ...args, native: true, access: 'local' });
+    if (r.status !== 200) return r;
+    const offers = (r.body['offers'] as { offerId: string }[]).map(offer => ({
+      ...offer, receiptKey: createHmac('sha256', receiptSecret).update(offer.offerId).digest('hex'),
+    }));
+    return { ...r, body: { ...r.body, offers } };
+  }));
+  tool('dispatch_receipt', {
+    description: 'Begin a claimed launch’s spawn or confirm its native worker reference. Spawn only after a spawn action.',
+    inputSchema: { launchId: z.string(), token: z.string(), operation: z.enum(['begin', 'confirm']), workerRef: z.string().optional() },
+  }, async ({ launchId, token, ...body }, c) => guarded(() => c.call('POST',
+    `/v1/launches/${encodeURIComponent(launchId)}/dispatch-receipt`, body, 30_000, { authorization: `Bearer ${token}` })));
+  tool('native_child_usage', {
+    description: 'Post host-observed usage of the owned and bound native child. Omit this call when usage is unavailable.',
+    inputSchema: { launchId: z.string(), workerId: z.string(), childId: z.string(), usage: z.object({
+      model: z.string().optional(), tokens: z.object({
+        input: z.number().int().nonnegative(), output: z.number().int().nonnegative(),
+        cachedInput: z.number().int().nonnegative().optional(), cacheWriteInput: z.number().int().nonnegative().optional(),
+        reasoningOutput: z.number().int().nonnegative().optional(),
+      }),
+    }) },
+  }, async ({ launchId, workerId, childId, usage }, c) => guarded(async () => {
+    if (client.nativeHost !== 'claude-code' && client.nativeHost !== 'opencode') return { status: 409, body: { error: 'This host uses launch_usage for verified usage.' } };
+    const url = `/v1/launches/${encodeURIComponent(launchId)}`;
+    const owned = await c.call('GET', url + '/child?workerId=' + encodeURIComponent(workerId));
+    if (owned.status !== 200) return owned;
+    if ((owned.body['native'] as { child?: string }).child !== childId) return { status: 409, body: { error: 'Usage requires this launch’s bound child' } };
+    return c.call('POST', url + '/usage', { workerId, usage });
+  }));
+  tool('native_child_status', {
+    description: 'Read the daemon launch state and bound child for this coordinator-owned worker.',
+    inputSchema: { launchId: z.string(), workerId: z.string() },
+  }, async ({ launchId, workerId }, c) => guarded(() => c.call('GET', `/v1/launches/${encodeURIComponent(launchId)}/child?workerId=${encodeURIComponent(workerId)}`)));
   tool('attach_session', {
-    description: 'Bind this operator server to the current Codex thread before native work. Read CODEX_THREAD_ID in this chat, pass that exact ID (never a parent or child ID). Verifies thread-scoped cleanup support. Immutable for this server; no process-ancestry fallback.',
-    inputSchema: { threadId: threadIdSchema },
+    description: 'Bind this operator server to its host session before native work. Use the host-provided session ID (CODEX_THREAD_ID in Codex). Verifies thread-scoped cleanup support. Immutable for this server; no process-ancestry fallback.',
+    inputSchema: { threadId: runInput.threadId.unwrap() },
   }, async ({ threadId }, c) => guarded(() => c.attachSession(threadId)));
   tool('launch_bind_child', {
-    description: 'Coordinator: bind a fresh native Codex child to its claimed launch, once per launch and once per child. Call immediately after spawn. Same binding is idempotent; another worker or coordinator is refused. Never reuse a child for another launch.',
-    inputSchema: { launchId: z.string(), workerId: z.string(), childId: threadIdSchema },
+    description: 'Coordinator: bind a fresh native child to its claimed launch, once per launch and once per child. Call immediately after spawn. Same binding is idempotent; another worker or coordinator is refused. Never reuse a child for another launch.',
+    inputSchema: { launchId: z.string(), workerId: z.string(), childId: z.string().regex(/^[a-zA-Z0-9_-]{1,128}$/) },
   }, async ({ launchId, ...body }, c) => guarded(() => c.call('POST', `/v1/launches/${encodeURIComponent(launchId)}/child`, body)));
   tool('launch_usage', {
     description: 'Coordinator: collect local Codex runtime usage for a bound, completed native child. Reads runtime records, verifies child/parent/model and single completed turn, deduplicates responses, posts usage once. Pending/unmetered returns a reason and never records fabricated zero counts. No model-supplied counts or transcript path.',
@@ -698,7 +742,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     'claim',
     {
       description: 'Claim the oldest parked launch (or a named task\'s) for a worker id. Returns launchId, taskId, token, worktree, briefPath, brief, baseSha, apiUrl, runner (the CLI the launch was prepared for), model, effort, the lease (leaseTtlMs, leaseExpiresAt, and lease { ttlMs, expiresAt, renewEveryMs }: the worker must call a launch tool at least every renewEveryMs, a third of the TTL, and run longer commands in the background), and pending when a question is open. brief: false leaves out only the parsed brief (every other field is kept): a local answer still carries briefPath, the brief file to read instead, and a remote answer, which has no briefPath, still carries briefMarkdown, the whole brief text. It is for a claimer that only passes the claim on. runner filters by the kinds this worker can run (one or a list); a named task of another kind is 409. Idempotent: the same worker id gets its launch back. 404 when nothing is claimable (for the runner filter) or the run is paused. A negotiated claim (executionProfile with claimKey, graphRev and policyDigest from claims_preview) may answer 202 with pending: true and retryAfterMs and no token: repeat the identical call after that delay; its 200 also carries binding (the bound target and any translation warning).',
-      inputSchema: { workerId: z.string(), taskId: z.string().optional(), offerId: z.string().optional(), receiptKey: z.string().optional(), access: z.enum(['local', 'remote']).optional(), runner: z.union([z.enum(RUNNER_KINDS), z.array(z.enum(RUNNER_KINDS))]).optional(), brief: z.boolean().optional(), native: z.boolean().optional().describe('Coordinator-owned Codex claim. Call attach_session first; use local access and runner codex. Its MCP server renews the lease automatically; heartbeat still reports progress.'),
+      inputSchema: { workerId: z.string(), taskId: z.string().optional(), offerId: z.string().optional(), receiptKey: z.string().optional(), access: z.enum(['local', 'remote']).optional(), runner: z.union([z.enum(RUNNER_KINDS), z.array(z.enum(RUNNER_KINDS))]).optional(), brief: z.boolean().optional(), native: z.boolean().optional().describe('Coordinator-owned native claim. Attach the session first and use local access and the matching host runner. Its MCP server renews the lease automatically; heartbeat still reports progress.'),
         // Negotiated claim (provider-profile-equivalence 4.2): forwarded unchanged; a claim without them is the exact, legacy claim.
         executionProfile: z.record(z.string(), z.unknown()).optional().describe('Negotiated claim: the worker execution profile (protocol, runner, inventory, optional digest), the same object claims_preview took. Send it with claimKey, and graphRev and policyDigest from the preview.'),
         claimKey: z.string().optional().describe('Negotiated claim: the worker secret claim key (16 to 240 characters). Repeat a 202 pending claim with the identical key and body.'),

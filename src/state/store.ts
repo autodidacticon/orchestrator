@@ -21,13 +21,14 @@ export function accessOf(launch: Pick<Launch, 'access'>): RunnerAccess {
 
 /** A session's operator MCP server registered with the daemon: its pid chain and, once ended, why. */
 export interface CodexSession { host: 'codex'; id: string }
+export type NativeSession = CodexSession | { host: 'claude-code' | 'opencode'; id: string };
 
 export interface Attachment {
   id: string;
   /** The registering process's pid followed by its ancestors. */
   pids: number[];
   since: number;
-  session?: CodexSession;
+  session?: NativeSession;
   ended?: { at: number; reason: string };
 }
 

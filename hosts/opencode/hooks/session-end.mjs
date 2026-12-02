@@ -78,17 +78,20 @@ async function main() {
     if (info && info.url && Number.isInteger(pid) && pid > 0 && info.pid === pid && alive(pid)) targets.push(info.url);
   }
   if (!targets.length) return;
-  const pids = ancestry();
-  await Promise.allSettled(
-    targets.map((url) =>
-      fetch(`${url}/v1/attachments/ended`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...authHeaders('/v1/attachments/ended') },
-        body: JSON.stringify({ pids, reason }),
-        signal: AbortSignal.timeout(400),
-      }),
-    ),
-  );
+  const identities = [{ pids: ancestry() }];
+  // Ancestry applies only to legacy attachments. Native sessions are scoped to their host.
+  if (process.argv[2] === 'claude-code' && typeof stdin.session_id === 'string' &&
+      /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(stdin.session_id)) {
+    identities.push({ session: { host: 'claude-code', id: stdin.session_id } });
+  }
+  await Promise.allSettled(targets.flatMap((url) => identities.map((identity) =>
+    fetch(`${url}/v1/attachments/ended`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...authHeaders('/v1/attachments/ended') },
+      body: JSON.stringify({ ...identity, reason }),
+      signal: AbortSignal.timeout(400),
+    }),
+  )));
 }
 
 /** The API credential for a route: ORCH_WORKER_TOKEN on a worker route, else ORCH_OPERATOR_TOKEN; none when unset. Mirrors src/agent/auth.ts clientAuthHeaders. */

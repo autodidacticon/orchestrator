@@ -23,7 +23,7 @@ import { policyReport, trackerEnabled } from '../tracker/policy.js';
 import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
 import { selectionSchema, destinationFacts, selectDestination, readDestination, modeForDestination } from '../runs/destination.js';
-import { codexSessionSchema } from '../runs/session.js';
+import { nativeSessionSchema } from '../runs/session.js';
 import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
 import { metricsResponse } from './metrics.js';
@@ -451,7 +451,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   }, 'worker');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/child$/, async (req, body, [id]) => {
     const child = body['childId'];
-    if (typeof child !== 'string' || !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(child)) return { status: 400, body: { error: 'childId must be a Codex thread UUID' } };
+    if (typeof child !== 'string') return { status: 400, body: { error: 'childId must be a string' } };
     return orch.bindNativeChild(id as string, String(req.headers['x-orch-attachment'] ?? ''), String(body['workerId'] ?? ''), child);
   });
   server.addRoute('GET', /^\/v1\/launches\/([^/]+)\/child$/, async (req, query, [id]) =>
@@ -464,8 +464,8 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     if (!id || !pids.length) return { status: 400, body: { error: 'id and a non-empty pids list are required' } };
     // The id is the kv key attachment:<id>; one the store would rewrite is refused. See specs/state-backend "Storable ids".
     assertStorableId('id', id);
-    const parsed = codexSessionSchema.optional().safeParse(body['session']);
-    if (!parsed.success) return { status: 400, body: { error: 'session must be { host: "codex", id: <thread ID> }' } };
+    const parsed = nativeSessionSchema.optional().safeParse(body['session']);
+    if (!parsed.success) return { status: 400, body: { error: 'invalid native session host or id' } };
     return orch.attach({ id, pids, ...(parsed.data ? { session: parsed.data } : {}) });
   });
   server.addRoute('POST', /^\/v1\/attachments\/([^/]+)\/end$/, async (_req, body, [id]) => {
@@ -477,7 +477,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   server.addRoute('POST', /^\/v1\/attachments\/ended$/, async (_req, body) => {
     const pids = Array.isArray(body['pids']) ? (body['pids'] as unknown[]).map(Number).filter((n) => Number.isInteger(n) && n > 0) : [];
     const reason = String(body['reason'] ?? 'sessionEnded');
-    const parsed = codexSessionSchema.optional().safeParse(body['session']);
+    const parsed = nativeSessionSchema.optional().safeParse(body['session']);
     if (!parsed.success) return { status: 400, body: { error: 'invalid session identity' } };
     const session = parsed.data;
     if (!session && !pids.length) return { status: 400, body: { error: 'session or pids is required' } };
