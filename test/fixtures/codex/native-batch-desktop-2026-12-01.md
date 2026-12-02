@@ -26,7 +26,7 @@ The parent's native activity stream recorded three starts and three completions.
 | B | 8a488493-b0e3-4f26-b905-f1b0cc2f385f | 01a23545-2bb2-75c0-bf5b-c62a976768ae |
 | C | ef188b75-2c3d-4c66-8050-c8e8e2ee23a2 | 01a23545-6ded-7a33-849a-905156539039 |
 
-Each child ran one fresh turn at gpt-6.2-sol / low. All three established actual Desktop runtime parentage, spawn name, UUID and first-turn profile before the driver disclosed the worktree. Each read its brief and submitted its own no-change fixture report. The chat's three SubAgentActivity records for starts establish distinct native workers. The earlier [Desktop panel capture](desktop-native-2026-11-28.png) illustrates their presentation and predates this run.
+Each child ran one fresh turn at gpt-6.2-sol / low. All three established actual Desktop runtime parentage, spawn name, UUID and first-turn profile before the driver disclosed the worktree. Each read its brief and submitted its own no-change fixture report. The chat's three SubAgentActivity records for starts establish distinct native workers. The [December 2 Desktop capture](native-batch-desktop-done-2026-12-02.png) shows all three launch IDs from the table in the same Subagents panel under Done. The capture was taken after completion (0 active, 66 done across the chat). The timestamps above establish the two waves.
 
 ## Reproduction and transport boundaries
 
