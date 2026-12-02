@@ -1361,7 +1361,7 @@ export class Orchestrator implements OrchestratorCore {
   agentEnv(launch: Launch): Record<string, string> {
     return {
       // Isolation first: an isolated ORCH_HOME and no client-side daemon variables (empty values are deleted by the runner). See specs/agent-protocol "Agent environment".
-      ...isolationEnv(this.config.dataDir),
+      ...isolationEnv(accessOf(launch) === 'remote' ? '.orchestrator' : this.config.dataDir),
       ORCH_LAUNCH_ID: launch.launchId,
       ORCH_TOKEN: launch.token,
       ORCH_API: this.apiBaseUrl,
@@ -2470,7 +2470,7 @@ export class Orchestrator implements OrchestratorCore {
       }
       if (row.status === 'claimable' && !activeBinding(row, this.now()) &&
           (ticket.graphRev !== this.graphRev() || ticket.policyDigest !== this.effective().profileEquivalence.digest ||
-           ticket.capabilityDigest !== secretHash(this.store.getKv('dispatch.profile') ?? ''))) {
+           (access !== 'remote' && ticket.capabilityDigest !== secretHash(this.store.getKv('dispatch.profile') ?? '')))) {
         return refusal(409, 'notClaimable', 'The dispatch offer changed. Poll for a current offer.');
       }
       opts = { ...opts, taskId: row.taskId };
@@ -2480,7 +2480,8 @@ export class Orchestrator implements OrchestratorCore {
     }
     const workerId = String(opts.workerId ?? '').trim();
     if (!workerId) return { status: 400, body: { error: 'workerId is required' } };
-    if (!ticket && this.store.getKv('dispatch.capacity') !== undefined && !this.heldBy(workerId) && !this.reservedBy(workerId, this.now())) {
+    const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
+    if (!pool && !ticket && this.store.getKv('dispatch.capacity') !== undefined && !this.heldBy(workerId) && !this.reservedBy(workerId, this.now())) {
       return refusal(409, 'notClaimable', 'Poll the destination for a current dispatch offer.');
     }
     // The kinds this worker can run; absent means any. A worker never takes a launch prepared for a CLI it does not run. See specs/pull-runner "Claim".
@@ -2498,6 +2499,11 @@ export class Orchestrator implements OrchestratorCore {
         return this.negotiatedClaim({ ...opts, workerId, nativeCoordinator }, parsed.value, kinds as RunnerKind[] | undefined, access as 'local' | 'remote', credentialHashOf(opts.credential));
       }
     }
+    if (pool && (!opts.receiptKey || opts.receiptKey.length < 16 || opts.receiptKey.length > 256)) {
+      return { status: 409, body: { code: 'poolReceiptRequired', error: 'A pool claim requires a private process receipt.' } };
+    }
+    const ownerReceipt = (pool || ticket) && opts.receiptKey
+      ? secretHash(JSON.stringify([ticket?.offerId, opts.receiptKey, opts.credential])) : undefined;
     const runs =(l: Launch) => kinds === undefined || kinds.includes(runnerOf(l));
     // A worker holds a launch only while its task still runs or waits on it; a submitted launch stays live until reconcile ends it.
     const held = this.heldBy(workerId);
@@ -2512,7 +2518,7 @@ export class Orchestrator implements OrchestratorCore {
     }
     if (held) {
       const receipt = this.store.getKv('dispatch.owner.' + held.launchId);
-      if (receipt && (!ticket || !opts.receiptKey || !secretEquals(receipt, secretHash(JSON.stringify([ticket.offerId, opts.receiptKey, opts.credential]))))) {
+      if ((pool || receipt) && !secretEquals(receipt, ownerReceipt)) {
         return refusal(409, 'claimNotOwned', 'Repeat the claim with its original offer and private receipt.');
       }
       if ((held.worker?.native || opts.native) && (held.worker?.attachment !== opts.attachment || !held.worker?.native || !opts.native)) {
@@ -2563,7 +2569,7 @@ export class Orchestrator implements OrchestratorCore {
           now,
         );
       }
-      if (ticket && opts.receiptKey) this.store.setKv('dispatch.owner.' + cur.launchId, secretHash(JSON.stringify([ticket.offerId, opts.receiptKey, opts.credential])));
+      if (ownerReceipt) this.store.setKv('dispatch.owner.' + cur.launchId, ownerReceipt);
       this.store.updateLaunch(launch!.launchId, { status: 'live', ...(cur.pendingBinding ? { pendingBinding: undefined } : {}), worker: { id: workerId, claimedAt: now, ...(opts.attachment ? { attachment: opts.attachment } : {}), ...(opts.native ? { native: { coordinator: attachment!.session!.id } } : {}) }, progressAt: now, lastSignal: 'claimed' });
       this.store.setEntry(launch!.taskId, { ...entry, lease: { ...lease, claimedAt: now, expiresAt: now + this.config.leaseTtlMs }, carry: undefined, updatedAt: now });
       this.store.appendEvent({ kind: 'launch.claimed', taskId: launch!.taskId, launchId: launch!.launchId, payload: { workerId, access } }, now);
@@ -2807,7 +2813,7 @@ export class Orchestrator implements OrchestratorCore {
   /** Test the advertised worker capability before a launch occupies a preparation slot. */
   destinationAccepts(taskId: Id): boolean {
     const raw = this.store.getKv('dispatch.profile');
-    if (!raw) return true;
+    if (!raw || (this.config.runner.access === 'remote' && readDestination(this.store)?.value === 'remote-pool')) return true;
     const { runner, executionProfile: profile } = JSON.parse(raw) as { runner?: RunnerKind | RunnerKind[]; executionProfile?: ExecutionProfile };
     const selected = this.selectionFor(taskId);
     const kinds = runner === undefined ? undefined : Array.isArray(runner) ? runner : [runner];
@@ -2936,13 +2942,20 @@ export class Orchestrator implements OrchestratorCore {
     const reserved: Array<{ taskId: Id; launchId: string; expiresAt: number }> = [];
     // The claim's order: oldest parked first, then oldest created (the exact claim's and negotiableOrder's comparator).
     const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
-    const exactCandidate = (l: Launch): Record<string, unknown> => ({
-      taskId: l.taskId,
-      launchId: l.launchId,
-      claim: 'exact',
-      outcome: 'exact',
-      effective: { runner: runnerOf(l), model: l.model, ...(l.effort !== undefined ? { effort: l.effort } : {}), commitPolicy: commitPolicyOf(l) },
-    });
+    const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
+    const addExactCandidate = (l: Launch): void => {
+      if (pool && profile && !exactInventoryMatch(profile, { runner: runnerOf(l), model: l.model, effort: l.effort })) {
+        incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'profile-mismatch', detail: 'The exact task profile is absent from this worker inventory.' });
+        return;
+      }
+      eligible.push({
+        taskId: l.taskId,
+        launchId: l.launchId,
+        claim: 'exact',
+        outcome: 'exact',
+        effective: { runner: runnerOf(l), model: l.model, ...(l.effort !== undefined ? { effort: l.effort } : {}), commitPolicy: commitPolicyOf(l) },
+      });
+    };
     for (const l of order) {
       const b = activeBinding(l, now);
       if (b) {
@@ -2956,7 +2969,7 @@ export class Orchestrator implements OrchestratorCore {
         // A gate-exact task (profilePolicy: exact) on a runner this worker takes: the negotiated claim declines it, but an
         // exact claim naming the task takes it, so it stays this worker's work instead of reading as idle.
         if (!e.ok && e.exact && exactKinds.includes(runnerOf(l))) {
-          eligible.push(exactCandidate(l));
+          addExactCandidate(l);
           continue;
         }
         if (!e.ok) {
@@ -2966,7 +2979,7 @@ export class Orchestrator implements OrchestratorCore {
         const { target, ...rest } = e.bound;
         eligible.push({ taskId: l.taskId, launchId: l.launchId, claim: 'negotiated', ...rest, effective: target });
       } else if (exactKinds.includes(runnerOf(l))) {
-        eligible.push(exactCandidate(l));
+        addExactCandidate(l);
       } else {
         incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'runner-filter', detail: `the launch is prepared for ${runnerOf(l)}; this worker takes ${exactKinds.join(', ') || 'no runner'} exactly` });
       }
@@ -2998,6 +3011,7 @@ export class Orchestrator implements OrchestratorCore {
       body: {
         ok: true,
         preview: true,
+        ...(pool ? { destination: 'remote-pool' } : {}),
         reservation: false,
         mode,
         graphRev,

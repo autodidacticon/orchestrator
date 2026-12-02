@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { listRuns, startDaemon, stopDaemon } from '../../src/runs/lifecycle.js';
 import { runPaths } from '../../src/runs/runDir.js';
 import { pidAlive } from '../../src/runner/subprocess.js';
-import { gitIn, makeRepo, scriptedAgent, tsxLoader } from './harness.js';
+import { freePort, gitIn, makeRepo, scriptedAgent, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const entry = path.resolve(here, '../../src/operator/mcp.ts');
@@ -144,7 +144,13 @@ describe('operator MCP server', () => {
     dirs.push(home, base);
     const repo = realpathSync(makeRepo(base));
     env = { ...process.env as Record<string, string>, ORCH_HOME: home, ORCH_REPO: repo };
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), 'runner: { destination: remote-pool }\n');
+    const port = await freePort();
+    const origin = path.join(base, 'origin.git');
+    gitIn(base, 'clone', '-q', '--bare', repo, origin);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), [
+      'runner: { destination: remote-pool, access: remote }', `apiPort: ${port}`, `apiBaseUrl: http://127.0.0.1:${port}`,
+      `git: { pushIntegration: true, originUrl: ${JSON.stringify(origin)} }`,
+    ].join('\n'));
     writeFileSync(path.join(repo, 'tasks.yaml'), 'nodes: []\n');
     const launcher = path.resolve(here, '../../hosts/codex/bin/orchestrator.mjs');
     const cli = async (...args: string[]) => {
@@ -153,7 +159,7 @@ describe('operator MCP server', () => {
     };
     await expect(cli('--destination', 'this-session', '--nodes', '[]')).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('destinationUnavailable') });
     expect(await cli('--path', 'tasks.yaml')).toMatchObject({ mode: 'pull', graph: 'imported', destination: { value: 'remote-pool', source: 'file', pool: expect.any(String) },
-      workspaceAccess: 'local', verificationPlacement: 'local', concurrency: 2 });
+      workspaceAccess: 'remote', verificationPlacement: 'local', concurrency: 2 });
     expect(await cli('--destination', 'remote-pool', '--path', 'missing')).toMatchObject({ graph: 'resumed' });
     await expect(cli('--destination', 'headless')).rejects.toMatchObject({ code: 1, stdout: expect.stringContaining('destinationConflict') });
   }, 60_000);

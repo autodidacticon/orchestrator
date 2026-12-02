@@ -254,7 +254,12 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     const attachment = orch.store.listAttachments().find(a => !a.ended && (header
       ? a.id === header
       : threadId !== undefined && a.session?.host === 'codex' && a.session.id === threadId));
-    const result = selectDestination(orch.store, orch.effective().config, parsed.data, attachment);
+    const config = orch.effective().config;
+    const destination = parsed.data.destination ?? readDestination(orch.store)?.value ?? config.runner.destination;
+    const originAvailable = destination === 'remote-pool' && !config.git.originUrl
+      ? (await git(config.repoPath, ['remote', 'get-url', 'origin'], { allowFail: true })).code === 0
+      : true;
+    const result = selectDestination(orch.store, config, parsed.data, attachment, originAvailable);
     if (result.status === 200) await startScheduler?.();
     return result;
   });
@@ -351,7 +356,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/nudge$/, async (_req, body, [id]) => result(orch.nudge(id as string, String(body['message'] ?? ''))));
   registerVerifyRoutes(server, orch);
   const dispatchOwner = (id: string, headers: import('node:http').IncomingHttpHeaders): boolean => {
-    if (!orch.store.getKv('dispatch.owner.' + id)) return true;
+    if (!orch.store.getKv('dispatch.owner.' + id) && readDestination(orch.store)?.value !== 'remote-pool') return true;
     const launch = orch.store.getLaunch(id);
     const token = headers['x-orch-launch-token'];
     if (typeof token === 'string' && secretEquals(token, launch?.token)) return true;

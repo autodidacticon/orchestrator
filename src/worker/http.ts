@@ -18,17 +18,23 @@ export interface ApiResult {
 
 /**
  * `token`: a launch token (a string) replaces the client's credential in `Authorization: Bearer` (agent routes); a
- * verify job token (`{ job }`) goes in `X-Orch-Job-Token` beside the credential; absent sends the credential alone.
+ * scoped proof object supplies an additional header beside the worker credential for verification or launch ownership.
  */
-export type ApiCall = (method: 'GET' | 'POST', route: string, body?: Record<string, unknown>, token?: string | { job: string }) => Promise<ApiResult>;
+type WorkerProof = string | { job: string } | { launch: string };
+export type ApiCall = (method: 'GET' | 'POST', route: string, body?: Record<string, unknown>, token?: WorkerProof) => Promise<ApiResult>;
 
 /** The header of a verify job token. See specs/verifier-pool "Verify job token". */
 export const JOB_TOKEN_HEADER = 'x-orch-job-token';
 
 /** The headers of one call: the credential or launch token in `Authorization`, a job token in its own header. */
-export function authHeaders(credential: string | undefined, token: string | { job: string } | undefined): Record<string, string> {
+export function authHeaders(credential: string | undefined, token: WorkerProof | undefined): Record<string, string> {
   const bearer = typeof token === 'string' ? token : credential;
-  return { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...(typeof token === 'object' ? { [JOB_TOKEN_HEADER]: token.job } : {}) };
+  const headers: Record<string, string> = bearer ? { authorization: `Bearer ${bearer}` } : {};
+  if (typeof token === 'object') {
+    if ('job' in token) headers[JOB_TOKEN_HEADER] = token.job;
+    else headers['x-orch-launch-token'] = token.launch;
+  }
+  return headers;
 }
 
 /** The longest connection-failure retry of an API call after the termination signal, and the longest wait for a heartbeat in flight. */

@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { setRunId } from '../../src/state/store.js';
 import type { ConfigInput } from '../../src/config.js';
 import { listRuns, startDaemon, stopDaemon, daemonCommand, health } from '../../src/runs/lifecycle.js';
 import { readDaemonJson, runPaths } from '../../src/runs/runDir.js';
@@ -59,7 +60,7 @@ async function http(h: SliceHarness, route: string, body: Record<string, unknown
 /** Admit and claim the next launch as a remote worker. */
 async function claimed(h: SliceHarness, workerId = 'w1'): Promise<Launch> {
   await h.orch.tick();
-  const c = await http(h, '/v1/claims', { workerId, access: 'remote' });
+  const c = await http(h, '/v1/claims', { workerId, access: 'remote', receiptKey: 'private-fixture-receipt' });
   expect(c.status).toBe(200);
   return h.store.getLaunch(String(c.body['launchId']))!;
 }
@@ -191,7 +192,10 @@ async function offered(h: SliceHarness, f: Fixture): Promise<Launch> {
 describe('slice: remote verification', () => {
   it('GH-37: verifier demand stays positive from submit through the daemon\'s own offer and the claim, and ends with the result', async () => {
     const f = fixture();
-    const h = await remoteSlice(f);
+    const h = await remoteSlice(f, { config: { apiBaseUrl: 'http://orchestrator.example:8080' } });
+    setRunId(h.store, 'verifier-pool-fixture');
+    const selection = await http(h, '/v1/run', { repo: h.repo, runId: 'verifier-pool-fixture', destination: 'remote-pool' });
+    expect(selection).toMatchObject({ status: 200, body: { workspaceAccess: 'remote', verificationPlacement: 'remote' } });
     const demand = () => h.orch.demandMetrics();
     await workerSubmits(h, f);
     expect(demand()).toMatchObject({ verifyQueued: 1, verifierDemand: 1 });

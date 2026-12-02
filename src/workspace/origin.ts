@@ -5,7 +5,7 @@
  * One instance is shared by the workspace and the verifier backend, so every fetch and push of the
  * daemon runs one at a time and none races another for the remote-tracking ref's lock.
  */
-import { git, revParse } from './git.js';
+import { git, redactGitUrls, revParse } from './git.js';
 
 export interface OriginOptions {
   /** The daemon's clone. */
@@ -183,8 +183,9 @@ export class Origin {
     return this.pending > 0;
   }
 
-  private remoteGit(args: string[]) {
-    return git(this.repo, args, { allowFail: true, env: REMOTE_ENV, timeoutMs: this.opts.remoteTimeoutMs });
+  private async remoteGit(args: string[]) {
+    const result = await git(this.repo, args, { allowFail: true, env: REMOTE_ENV, timeoutMs: this.opts.remoteTimeoutMs });
+    return result.code === 0 ? result : { ...result, stdout: redactGitUrls(result.stdout), stderr: redactGitUrls(result.stderr) };
   }
 
   private ensure(): Promise<void> {

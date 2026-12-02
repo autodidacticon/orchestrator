@@ -3,7 +3,7 @@ import { runCli } from '../../src/operator/cli.js';
 import { reportOf, resolveLayers } from '../../src/runs/resolve.js';
 import { repoOfWorktree, repoRunId } from '../../src/runs/runDir.js';
 import { defaultConfig } from '../../src/config.js';
-import { destinationFacts, readDestination, selectDestination } from '../../src/runs/destination.js';
+import { destinationFacts, remotePoolProblem, readDestination, selectDestination } from '../../src/runs/destination.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import { setRunId, type Attachment } from '../../src/state/store.js';
 
@@ -41,10 +41,23 @@ describe('run destination selection', () => {
     expect(destinationFacts(store, config)).toMatchObject({ destination: { value: 'this-session', unavailableReason: expect.any(String), session: owner.session } });
   });
 
+  it('validates pool workspace access, publication and advertised address before persisting selection', () => {
+    const request = { ...identity, destination: 'remote-pool' as const };
+    expect(remotePoolProblem(config, true)).toMatch(/runner.access remote/);
+    const bad = defaultConfig({ repoPath: identity.repo, apiBaseUrl: 'http://0.0.0.0:8000', prepareCommand: 'true',
+      runner: { access: 'remote', kind: 'codex', codex: { commit: 'daemon' } } });
+    const reason = remotePoolProblem(bad, false);
+    for (const field of ['pushIntegration', 'origin', 'prepareCommand', 'apiBaseUrl', 'commit']) expect(reason).toContain(field);
+    expect(selectDestination(store, bad, request, undefined, false)).toMatchObject({ status: 409, body: { code: 'destinationUnavailable' } });
+    expect(readDestination(store)).toBeUndefined();
+    expect(store.getKv('runner.mode')).toBeUndefined();
+  });
+
   it('selects the configured pool on a standalone client and refuses a changed configuration on resume', () => {
-    const pool = defaultConfig({ repoPath: identity.repo, runner: { destination: 'remote-pool' } });
+    const pool = defaultConfig({ repoPath: identity.repo, runner: { access: 'remote', destination: 'remote-pool' },
+      apiBaseUrl: 'http://fixture.test', git: { pushIntegration: true, originUrl: 'https://fixture.test/repo.git' } });
     expect(selectDestination(store, pool, identity)).toMatchObject({ status: 200, body: { destination: { value: 'remote-pool', source: 'file', pool: identity.runId } } });
-    const changed = defaultConfig({ repoPath: identity.repo, runner: { destination: 'headless' } });
+    const changed = defaultConfig({ ...pool, runner: { ...pool.runner, destination: 'headless' } });
     expect(selectDestination(store, changed, identity)).toMatchObject({ status: 409, body: { code: 'destinationConflict' } });
     expect(selectDestination(store, changed, { ...identity, destination: 'remote-pool' })).toMatchObject({ status: 200, body: { resumed: true } });
   });

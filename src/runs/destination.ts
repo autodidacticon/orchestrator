@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { Config } from '../config.js';
+import { type Config, remoteAccessProblems } from '../config.js';
 import { runIdOf, type Attachment, type Store } from '../state/store.js';
 
 export const destinations = ['this-session', 'headless', 'remote-pool'] as const;
@@ -35,30 +35,50 @@ export function destinationFacts(store: Store, config: Config) {
   return {
     destination: { ...selected, ...(attachment ? { attachment: attachment.id } : {}),
       ...(selected.session && !attachment ? { unavailableReason: 'The owning session is detached. Reconnect that session to work its launches.' } : {}),
-      ...(selected.value === 'remote-pool' ? { pool: selected.runId } : {}) },
+      ...(selected.value === 'remote-pool' ? { pool: selected.runId,
+        ...(store.listLaunches({ status: ['claimable'] }).length ? { queuedReason: 'Waiting for a compatible remote pool worker to claim queued work.' } : {}) } : {}) },
     workspaceAccess: config.runner.access, verificationPlacement: config.verifier.mode, concurrency: config.capacity,
   };
 }
 
+/** Check deployment facts before persisting a pool destination or starting the scheduler. */
+export function remotePoolProblem(config: Config, hasDaemonOrigin: boolean): string | undefined {
+  if (config.runner.access !== 'remote') return 'Remote pools require runner.access remote.';
+  const problems = remoteAccessProblems(config, 'pull');
+  if (!hasDaemonOrigin) problems.push('configure git.originUrl or an origin remote for publication');
+  if (config.apiBaseUrl) {
+    const url = new URL(config.apiBaseUrl);
+    if (!['http:', 'https:'].includes(url.protocol) || ['0.0.0.0', '[::]'].includes(url.hostname) || url.password || url.username || url.search || url.hash) {
+      problems.push('apiBaseUrl must advertise an HTTP(S) worker address without credentials, query, fragment or wildcard host');
+    }
+  }
+  return problems.length ? problems.join('; ') : undefined;
+}
+
 /** Synchronous selection and mode persistence precede scheduler startup and any graph import. */
-export function selectDestination(store: Store, config: Config, request: z.infer<typeof selectionSchema>, attachment?: Attachment) {
+export function selectDestination(store: Store, config: Config, request: z.infer<typeof selectionSchema>, attachment?: Attachment, hasDaemonOrigin = Boolean(config.git.originUrl)) {
   const runId = runIdOf(store);
   const old = readDestination(store);
   const file = config.runner.destination;
   if (runId !== request.runId || config.repoPath !== request.repo || (old && (old.repo !== request.repo || old.runId !== runId))) {
     return { status: 409, body: { code: 'runIdentityMismatch', error: 'The daemon owns a different repository or run.' } };
   }
+  const unavailable = (reason: string) => ({ status: 409, body: { code: 'destinationUnavailable', destination: { value: 'remote-pool', unavailableReason: reason } } });
   if (old) {
     const conflictingRequest = request.destination && request.destination !== old.value && request.destination !== old.requested;
     const conflictingFile = !request.destination && file && old.source !== 'argument' && file !== (old.requested ?? old.value);
     if (conflictingRequest || conflictingFile || (request.fallback && request.fallback !== old.fallback)) {
       return { status: 409, body: { code: 'destinationConflict', error: 'Resume with the persisted destination or start a separate run.', ...destinationFacts(store, config) } };
     }
+    const reason = old.value === 'remote-pool' && remotePoolProblem(config, hasDaemonOrigin);
+    if (reason) return unavailable(reason);
     return { status: 200, body: { ...destinationFacts(store, config), resumed: true,
       observing: old.value === 'this-session' && attachment?.session?.id !== old.session?.id } };
   }
   const source = request.destination ? 'argument' : file ? 'file' : attachment?.session ? 'session' : 'default';
   const requested = request.destination ?? file ?? (attachment?.session ? 'this-session' : 'headless');
+  const invalidPool = requested === 'remote-pool' && remotePoolProblem(config, hasDaemonOrigin);
+  if (invalidPool) return unavailable(invalidPool);
   let value = requested;
   let reason: string | undefined;
   if (requested === 'this-session' && (!attachment?.session || config.runner.access !== 'local')) {

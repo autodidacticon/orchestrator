@@ -327,7 +327,7 @@ export function planFromPreview(body: Record<string, unknown>, task?: string): P
   const first = eligible[0];
   if (!first) return { kind: 'none' };
   if (first['claim'] === 'negotiated' && available) return { kind: 'negotiated' };
-  return { kind: 'exact', runner: exactRunner, ...(task === undefined && available && typeof first['taskId'] === 'string' ? { taskId: first['taskId'] } : {}) };
+  return { kind: 'exact', runner: exactRunner, ...(task === undefined && (available || body.destination === 'remote-pool') && typeof first['taskId'] === 'string' ? { taskId: first['taskId'] } : {}) };
 }
 
 /**
@@ -592,6 +592,13 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
   // Profile negotiation (task 4.2): only with a configured execution profile. The claim key is this process's secret: it
   // goes only into negotiated claim bodies, never into a log line, an event or the agent's environment.
   const profile = s.executionProfile;
+  let receiptKey: string | undefined;
+  const exactClaim = async (body: Record<string, unknown>) => {
+    const result = await call('POST', '/v1/claims', receiptKey ? { ...body, receiptKey } : body);
+    if (result.status !== 409 || result.body.code !== 'poolReceiptRequired' || receiptKey) return result;
+    receiptKey = randomBytes(24).toString('hex');
+    return call('POST', '/v1/claims', { ...body, receiptKey });
+  };
   const claimKey = profile ? (deps.claimKey ?? randomBytes(24).toString('hex')) : undefined;
   // A daemon without POST /v1/claims/preview (older than task 2.3) is worked as a legacy, exact client.
   let legacyDaemon = false;
@@ -621,7 +628,7 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
     const exactBody = (runner: string[], taskId?: string): Record<string, unknown> => ({
       ...claimBody({ ...s, runnerKinds: runner.length ? (runner as RunnerKind[]) : s.runnerKinds, ...(taskId && !s.task ? { task: taskId } : {}) }),
     });
-    if (plan.kind === 'exact') return { result: await call('POST', '/v1/claims', exactBody(plan.runner, plan.taskId)), verdict };
+    if (plan.kind === 'exact') return { result: await exactClaim(exactBody(plan.runner, plan.taskId)), verdict };
     const body = { ...claimBody(s), executionProfile: profile, claimKey, graphRev: p.body['graphRev'], policyDigest: p.body['policyDigest'] };
     let r = await call('POST', '/v1/claims', body);
     // A pending binding: the same request again (same key and profile, no new preview) after the receipt's retryAfterMs,
@@ -639,7 +646,7 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
     // A held launch that is exact (or a daemon that cannot negotiate it): the exact claim hands it back.
     // A narrowed allowedTargets refuses the negotiated request too (disallowedTarget); the exact claim still hands back an exact held launch.
     if (plan.then === 'exact' && r.status === 409 && (r.body['code'] === 'workerHoldsLaunch' || r.body['code'] === 'negotiationUnavailable' || r.body['code'] === 'disallowedTarget')) {
-      r = await call('POST', '/v1/claims', exactBody(Array.isArray(p.body['exactRunner']) ? (p.body['exactRunner'] as string[]) : []));
+      r = await exactClaim(exactBody(Array.isArray(p.body['exactRunner']) ? (p.body['exactRunner'] as string[]) : []));
     }
     return { result: r, verdict };
   };
@@ -657,7 +664,7 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
         if ('legacy' in round) continue;
         c = round.result;
         if (c.status !== 400 && c.status !== 401) previewed = { verdict: round.verdict };
-      } else c = await call('POST', '/v1/claims', claimBody(s));
+      } else c = await exactClaim(claimBody(s));
     } catch (e) {
       if (term.requested()) {
         err(`worker ${s.workerId} claim: no answer: ${e instanceof Error ? e.message : String(e)}\n`);
@@ -667,11 +674,15 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
     }
     if (c.status === 200) {
       const claim = claimOf(c.body);
+      const ownerCall: ApiCall = (method, route, body, proof) => {
+        const owned = route === `/v1/launches/${claim.launchId}/usage` || route === `/v1/launches/${claim.launchId}/release`;
+        return call(method, route, body, owned ? { launch: claim.token } : proof);
+      };
       let routeRefused = false;
       const tools: LaunchTools = { log, err, sleep, schedule: deps.schedule, scriptedIdleMs: deps.scriptedIdleMs, term, reportGraceMs: deps.reportGraceMs ?? DEFAULT_REPORT_GRACE_MS, onRouteRefused: () => (routeRefused = true) };
       if (term.requested()) {
         log('claimed', claim);
-        return releaseUnstarted(call, s, claim, tools);
+        return releaseUnstarted(ownerCall, s, claim, tools);
       }
       if (profile && claim.binding) {
         // The worker runs the bound target, which must be one its own execution profile can execute.
@@ -679,7 +690,7 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
         if (mismatch) {
           log('claimed', claim);
           log('profile-mismatch', claim, mismatch);
-          await release(call, s, claim, `the worker cannot execute the bound profile: ${mismatch}`, tools);
+          await release(ownerCall, s, claim, `the worker cannot execute the bound profile: ${mismatch}`, tools);
           if (!(await term.race(sleep(backoff.delay()))).ok) return 0;
           continue;
         }
@@ -692,7 +703,7 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
       }
       refusedOnce = false;
       current = claim;
-      const exit = await workLaunch(s, call, claim, tools);
+      const exit = await workLaunch(s, ownerCall, claim, tools);
       current = undefined;
       // A launch that ran resets the backoff; one released for its route keeps growing it (below).
       if (!routeRefused) backoff.reset();

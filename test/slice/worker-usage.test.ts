@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import { setRunId } from '../../src/state/store.js';
 import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -123,6 +124,10 @@ async function startCase(o: { flags?: string[]; budgets?: Record<string, unknown
   const f = fixture();
   const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, config: remoteRun(f.bare, o.budgets) });
   harnesses.push(h);
+  setRunId(h.store, 'usage-fixture');
+  const selection = await fetch(`${h.orch.apiBaseUrl}/v1/run`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ repo: h.repo, runId: 'usage-fixture', destination: 'remote-pool' }) });
+  expect(selection.status).toBe(200);
   await h.orch.tick();
   const agentDir = path.join(f.dir, 'agent');
   mkdirSync(agentDir);
@@ -214,6 +219,16 @@ describe('slice: the worker loop posts the usage its agent printed', () => {
     expect(released[0]!.payload).toMatchObject({ reason: 'podTerminating', keep: true, kept: true });
     expect(c.h.store.getLaunch(launch.launchId)).toMatchObject({ usageSource: 'worker', costUsd: 0.25, costSource: 'reported' });
     expect(lines(c.w.stdout(), 'usage')).toHaveLength(1);
+    await c.h.orch.tick();
+    const next = startLoop(c.h, { POD_NAME: 'w-2', ORCH_WORKER_AGENT: 'scripted', ORCH_WORKER_CACHE: path.join(c.f.dir, 'retry-cache'), ORCH_WORKER_MAX_LAUNCHES: '1' });
+    expect(await next.exited, next.stderr()).toBe(0);
+    await c.h.orch.tick();
+    const retry = c.h.store.listLaunches({ taskId: 'T1' }).find(row => row.launchId !== launch.launchId)!;
+    expect(retry.worker?.id).toBe('w-2');
+    expect(retry.costUsd).toBeUndefined();
+    expect(retry.usageUnavailableReason).toBeDefined();
+    expect(c.h.store.listEvents({ kind: 'launch.usage' }).map(e => e.launchId)).toEqual([launch.launchId]);
+    expect(gitIn(c.f.bare, 'show', retry.branch + ':README.md')).toContain('changed by the usage agent');
   }, 120_000);
 
   it('the scripted agent: no usage is posted', async () => {

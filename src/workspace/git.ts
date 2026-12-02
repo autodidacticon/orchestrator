@@ -10,6 +10,15 @@ import { allowedEnv, sshEnv, withoutStore } from '../runs/childEnv.js';
 
 const execFileP = promisify(execFile);
 
+/** Remote URLs in git diagnostics may carry userinfo or signed query parameters. */
+export function redactGitUrls(detail: string): string {
+  return detail.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s'"<>]+/gi, (raw) => {
+    const url = URL.parse(raw);
+    if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) return '[remote URL]';
+    return raw;
+  });
+}
+
 export class GitError extends Error {
   constructor(
     public readonly args: string[],
@@ -17,7 +26,7 @@ export class GitError extends Error {
     public readonly stderr: string,
     public readonly code: number | string | null,
   ) {
-    super(`git ${args.join(' ')} failed (${code}): ${stderr.trim() || stdout.trim()}`);
+    super(redactGitUrls(`git ${args.join(' ')} failed (${code}): ${stderr.trim() || stdout.trim()}`));
     this.name = 'GitError';
   }
 }

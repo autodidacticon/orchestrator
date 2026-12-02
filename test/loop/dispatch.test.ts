@@ -5,7 +5,7 @@ import { selectDestination, type Destination } from '../../src/runs/destination.
 import { setRunId } from '../../src/state/store.js';
 import { makeSlice } from '../slice/harness.js';
 import { makeHarness, type Harness } from './harness.js';
-import type { ConfigInput } from '../../src/config.js';
+import type { Config, ConfigInput } from '../../src/config.js';
 
 const graph = 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }\n  - { id: B, deps: [], acceptanceCriteria: [b] }\n  - { id: C, deps: [A, B], acceptanceCriteria: [c] }';
 const owner = { id: 'owner', pids: [1], since: 1, session: { host: 'codex' as const, id: '11111111-1111-4111-8111-111111111111' } };
@@ -16,13 +16,19 @@ let h: Harness;
 let cleanup: (() => void) | undefined;
 afterEach(() => { cleanup?.(); cleanup = undefined; });
 
+// These dispatch simulations fault-inject local worktree operations. Supply deployment facts
+// to the selection step separately; the worker-loop process fixture runs actual remote clones.
+function selectionConfig(config: Config, destination: Destination): Config {
+  return destination !== 'remote-pool' ? config : { ...config, runner: { ...config.runner, access: 'remote' },
+    apiBaseUrl: 'http://pool.test', git: { ...config.git, originUrl: 'https://pool.test/repo.git', pushIntegration: true } };
+}
 async function setup(destination: Destination, config: ConfigInput = {}, tasks = graph) {
   h = makeHarness({ graph: tasks, config: { capacity: 2, ...config } });
   cleanup = h.cleanup;
   await h.orch.loadGraph();
   setRunId(h.store, 'test');
   h.store.putAttachment(owner);
-  expect(selectDestination(h.store, h.orch.config, { destination, runId: 'test', repo: h.orch.config.repoPath }, owner).status).toBe(200);
+  expect(selectDestination(h.store, selectionConfig(h.orch.config, destination), { destination, runId: 'test', repo: h.orch.config.repoPath }, owner).status).toBe(200);
 }
 function poll(consumer: Consumer = {}, capacity = 2, after = 0) {
   const result = readyDispatch(h.orch, consumer, capacity, after);
@@ -68,7 +74,7 @@ describe('daemon destination dispatch', () => {
     expect(first.portable).toBeUndefined();
     h.orch.setMode('pull');
     setRunId(h.store, 'test');
-    expect(selectDestination(h.store, h.orch.config, { destination: 'remote-pool', repo: h.orch.config.repoPath, runId: 'test' }).status).toBe(200);
+    expect(selectDestination(h.store, selectionConfig(h.orch.config, 'remote-pool'), { destination: 'remote-pool', repo: h.orch.config.repoPath, runId: 'test' }).status).toBe(200);
     expect(poll({ runner: 'codex', executionProfile: profile })).toEqual([]);
     const exact = poll()[0]!;
     expect(exact.launchId).toBe(first.launchId);
@@ -171,7 +177,7 @@ describe('daemon destination dispatch', () => {
     try {
       setRunId(h.store, 'slice');
       h.store.putAttachment(owner);
-      expect(selectDestination(h.store, h.config, { destination, runId: 'slice', repo: h.repo }, owner).status).toBe(200);
+      expect(selectDestination(h.store, selectionConfig(h.config, destination), { destination, runId: 'slice', repo: h.repo }, owner).status).toBe(200);
       const poll = (consumer: Consumer) => readyDispatch(h.orch, consumer, 2).body.offers as Offer[];
       const consumer = { runner: 'codex', executionProfile: profile, ...(destination === 'this-session' ? { native: true, attachment: owner.id } : {}) };
       expect(poll(consumer)).toEqual([]);

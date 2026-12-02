@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs';
 import { appendFile, mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { gitEnv } from '../workspace/git.js';
+import { gitEnv, redactGitUrls } from '../workspace/git.js';
 
 const execFileP = promisify(execFile);
 
@@ -29,7 +29,7 @@ export async function gitOut(cwd: string, args: string[], extra: Record<string, 
     return stdout.trim();
   } catch (err) {
     const e = err as { stderr?: string; message?: string };
-    throw new Error(`git ${args.join(' ')} failed in ${cwd}: ${(e.stderr || e.message || String(err)).trim()}`);
+    throw new Error(redactGitUrls(`git ${args.join(' ')} failed in ${cwd}: ${(e.stderr || e.message || String(err)).trim()}`));
   }
 }
 
@@ -44,7 +44,9 @@ async function gitOk(cwd: string, args: string[]): Promise<boolean> {
 
 /** The cache directory of a repository: a readable name from the URL plus a hash of the whole URL. */
 export function cloneDirFor(cache: string, repoUrl: string): string {
-  const base = path.basename(repoUrl.replace(/[/\\]+$/, '')).replace(/\.git$/, '') || 'repo';
+  const url = URL.canParse(repoUrl) ? new URL(repoUrl) : undefined;
+  const display = url?.host ? url.pathname : repoUrl;
+  const base = path.basename(display.replace(/[/\\]+$/, '')).replace(/\.git$/, '') || 'repo';
   const name = base.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 40);
   const hash = createHash('sha256').update(repoUrl).digest('hex').slice(0, 12);
   return path.join(cache, `${name}-${hash}`);

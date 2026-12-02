@@ -482,7 +482,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
     graph: g,
     overlay,
     // Capacity is read at each admission pass so an override applies on the next tick. See specs/toolchain-discovery "Runtime overrides and start-only keys".
-    capacity: destinationCapacity(o.store, o.effective().config.capacity),
+    capacity: destinationCapacity(o.store, o.effective().config),
     maxWaiting: o.config.maxWaiting,
     runningCount: running,
     waitingCount: waiting,
@@ -515,7 +515,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
     if (o.dispatchHeld()) return;
     if (readDestination(o.store)) {
       const current = [...o.overlay().values()].filter(e => e.status.kind === 'running').length;
-      if (current >= destinationCapacity(o.store, o.effective().config.capacity)) return;
+      if (current >= destinationCapacity(o.store, o.effective().config)) return;
       if (!o.destinationAccepts(id)) continue;
     }
     // A remote worker commits and pushes its own work, so a kind whose commit policy is daemon cannot run on a remote run; no launch is created. See specs/pull-runner "Remote run requirements".
