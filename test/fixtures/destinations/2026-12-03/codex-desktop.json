@@ -1,0 +1,68 @@
+{
+  "date": "2026-12-03",
+  "destination": "this-session",
+  "capacity": 2,
+  "parent": "01a22b35-eee7-7e00-9168-462fca9cb1a2",
+  "fixtureRun": "dfb428706d0954a2",
+  "waves": [
+    [
+      "A",
+      "B"
+    ],
+    [
+      "C"
+    ]
+  ],
+  "panel": {
+    "active": 0,
+    "done": 69,
+    "screenshot": "codex-desktop-done.png"
+  },
+  "workers": [
+    {
+      "task": "A",
+      "launch": "8ec7264f-89d3-402a-bd38-fd6a0c155992",
+      "child": "01a23a83-c36e-7e12-8136-e7c3beffa5cc",
+      "endReason": "reported",
+      "tokens": {
+        "input": 248578,
+        "cachedInput": 225536,
+        "cacheWriteInput": 0,
+        "output": 981,
+        "reasoningOutput": 0
+      }
+    },
+    {
+      "task": "B",
+      "launch": "5893711a-8b51-485c-94f0-603e5303f7b0",
+      "child": "01a23a83-e704-7900-a312-60f73ae7e3ef",
+      "endReason": "reported",
+      "tokens": {
+        "input": 217680,
+        "cachedInput": 194944,
+        "cacheWriteInput": 0,
+        "output": 794,
+        "reasoningOutput": 0
+      }
+    },
+    {
+      "task": "C",
+      "launch": "c1eff3ac-cc99-42ba-a95f-8a9e89f11f9c",
+      "child": "01a23a84-a6e7-7963-bbff-eaf9e4bdc732",
+      "endReason": "released",
+      "tokens": {
+        "input": 249971,
+        "cachedInput": 242432,
+        "cacheWriteInput": 0,
+        "output": 1123,
+        "reasoningOutput": 0
+      }
+    }
+  ],
+  "publication": {
+    "A": "b4ce742ad1b0cb3dc3fbbf5a0c3b45e0129a44c4",
+    "B": "886da909965400bba811a075cf66150fb99fe88f",
+    "C": null
+  },
+  "observation": "The user requested the run in the existing Desktop chat. The user also asked about GitHub Actions while the second batch receive was outstanding. This run verifies the panel and is separate from the ordinary parent-call benchmark. C reported HTTP 401. The daemon recorded a release and queued a replacement."
+}

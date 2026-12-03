@@ -1,6 +1,6 @@
 # M26 destination acceptance
 
-The graph has independent A and B and a dependent C. The gate remains **open**. The installed Codex path published all three results in one parent turn. The operator accepted the single final model response after a bounded empty receive, provided it ends the turn with zero tool calls, zero spawns and no renewed polling. The remaining gate is a matching Desktop Subagents panel capture.
+The graph has independent A and B and a dependent C. The gate remains **open**. The installed Codex path published all three results in one parent turn. The operator accepted the single final model response after a bounded empty receive, provided it ends the turn with zero tool calls, zero spawns and no renewed polling. The December 3 Desktop capture verifies all three workers in the installed public run. C’s submission in that run received HTTP 401, leaving its publication pending.
 
 ## Results on December 2, 2026
 
@@ -14,7 +14,7 @@ The fixture used orchestrator 0.8.0 on base `e704694fc0e5e0f63ba9e94dc40a928a952
 | This session, OpenCode 1.18.30 | The stock TUI navigated from the existing parent to the child's submitted response. The fixture called the native run tool, used production MCP, three real child sessions, and a deterministic local model endpoint. Each child wrote its actual cwd into its own task file. Six worker inference requests, zero parent requests. | A, B, C each published once. Each child reported 22 input and 6 output tokens from the scripted provider. [TUI, session IDs, worktrees and SHAs](2026-12-02/opencode-gate.json) |
 | This session, Codex | The app-server bundled in macOS Desktop build 30866 (CLI 0.171.0-alpha.13.2) loaded an installed copy of the plugin in a disposable home. Real model inference, native spawning, production MCP, local daemon and runtime identity verification all ran in this one fixture. Desktop's panel was not opened for this run. | A.txt, B.txt and C.txt were requested. Three submissions published under separate SHAs, and the daemon recorded verified child usage. [Installed graph and parent trace](2026-12-02/codex-installed-live.json) |
 
-The [December 2 Desktop screenshot](../codex/native-batch-desktop-done-2026-12-02.png) shows completed A, B and C workers. All three launch IDs match the [file-transport fixture](../codex/native-batch-desktop-2026-12-01.md). The installed public-run trace above has different launch IDs (A `14b18ba4`, B `5d1621c6`, C `08d18043`). A panel observation remains open for that path.
+The [December 2 Desktop screenshot](../codex/native-batch-desktop-done-2026-12-02.png) shows completed A, B and C workers. All three launch IDs match the [file-transport fixture](../codex/native-batch-desktop-2026-12-01.md). The installed public-run trace above has different launch IDs (A `14b18ba4`, B `5d1621c6`, C `08d18043`). On December 3, an operator ran the installed plugin from the active Desktop chat. All three bound launch IDs match the completed entries in the [panel capture](2026-12-03/codex-desktop-done.png). A and B published. C reported HTTP 401 and the daemon released its launch. The [same-run record](2026-12-03/codex-desktop.json) includes the parent, children, token counts and publications.
 
 ## Codex parent inference
 
@@ -67,7 +67,7 @@ python3 test/fixtures/codex/installed-identity.py "$HOST_CODEX" --timeout
 
 The first command obtains a real batch without inference. The last two each start one external parent turn and require an explicitly authenticated disposable account. The driver prompts for device sign-in to each new scratch profile. It retains only allowlisted trace fields. No periodic inference or model benchmark is requested.
 
-### Outstanding Desktop check
+### Reproducing the Desktop check
 
 Run `python3 test/fixtures/codex/installed-identity.py "$HOST_CODEX" --prepare-desktop` to print a fresh repository, isolated CODEX_HOME and ORCH_HOME, writable fixture root and installed plugin location. This mode embeds the built package in the disposable install. Use a separately authenticated Desktop profile that honors those homes and authorize the fixture root as its workspace. Confirm the plugin exposes `codex_ready_batch` and `codex_bootstrap` before starting. In a new chat for the printed repository, ask:
 
