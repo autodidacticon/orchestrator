@@ -1,0 +1,115 @@
+{
+  "source": "live-m27-v1-triplet.jsonl",
+  "sourceSha256": "3da3d8b480d84734e1392deb5591e7773782ee89e0d7bd2a4cd9ee13febe88f1",
+  "method": "Parent sessions matched by evaluator thread ID. Each unique response ID is associated with the assistant action preceding its token_usage_record. Other input equals input minus cached input. Output includes reasoning. No raw prompts, tool results, bootstrap references or grant values retained. Response totals are observations, not counterfactual savings.",
+  "arms": {
+    "oneWorker": {
+      "threadId": "01a23d61-7abb-75e2-90c5-df1ce7a395f6",
+      "benchmarkPrompt": {
+        "chars": 5678,
+        "ledgerRequirementsChars": 3043,
+        "embeddedChildTemplateChars": 1895
+      },
+      "parentTurns": 1,
+      "responses": [
+        {
+          "action": "Read work skill and look up batch tool",
+          "input": 17017,
+          "cachedInput": 12160,
+          "otherInput": 4857,
+          "output": 125,
+          "total": 17142
+        },
+        {
+          "action": "Receive ready batch",
+          "input": 18318,
+          "cachedInput": 17024,
+          "otherInput": 1294,
+          "output": 69,
+          "total": 18387
+        },
+        {
+          "action": "Spawn AB",
+          "input": 18531,
+          "cachedInput": 18176,
+          "otherInput": 355,
+          "output": 493,
+          "total": 19024
+        },
+        {
+          "action": "Return final status",
+          "input": 19060,
+          "cachedInput": 18816,
+          "otherInput": 244,
+          "output": 26,
+          "total": 19086
+        }
+      ],
+      "sum": {
+        "input": 72926,
+        "cachedInput": 66176,
+        "otherInput": 6750,
+        "output": 713,
+        "total": 73639
+      }
+    },
+    "twoWorkers": {
+      "threadId": "01a23d64-6e96-7241-93db-f70f26d0c797",
+      "benchmarkPrompt": {
+        "chars": 5679,
+        "ledgerRequirementsChars": 3043,
+        "embeddedChildTemplateChars": 1895
+      },
+      "parentTurns": 1,
+      "responses": [
+        {
+          "action": "Read work skill and look up batch tool",
+          "input": 17010,
+          "cachedInput": 12160,
+          "otherInput": 4850,
+          "output": 122,
+          "total": 17132
+        },
+        {
+          "action": "Receive ready batch",
+          "input": 18306,
+          "cachedInput": 16896,
+          "otherInput": 1410,
+          "output": 69,
+          "total": 18375
+        },
+        {
+          "action": "Spawn A",
+          "input": 18619,
+          "cachedInput": 18176,
+          "otherInput": 443,
+          "output": 502,
+          "total": 19121
+        },
+        {
+          "action": "Spawn B",
+          "input": 19160,
+          "cachedInput": 12160,
+          "otherInput": 7000,
+          "output": 499,
+          "total": 19659
+        },
+        {
+          "action": "Return final status",
+          "input": 19700,
+          "cachedInput": 18944,
+          "otherInput": 756,
+          "output": 24,
+          "total": 19724
+        }
+      ],
+      "sum": {
+        "input": 92795,
+        "cachedInput": 78336,
+        "otherInput": 14459,
+        "output": 1216,
+        "total": 94011
+      }
+    }
+  }
+}
