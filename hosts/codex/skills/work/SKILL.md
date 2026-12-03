@@ -17,4 +17,14 @@ When dependencies will unlock more work, one outstanding receive with waitMs can
 
 ## Fresh child prompt
 
-> Work only launch <launchId> in repo <repo>. First call codex_bootstrap with repo, launchId and private bootstrap <bootstrap>. The tool uses the issuing child's host-provided thread identity; retry a pending startup response in this turn. Stop on denial. Only after successful binding, read the returned briefPath and repository instructions (AGENTS.md first). Work only in the returned launch worktree. Probe write access there before editing, honor commitPolicy, and use launch_block for access or human decisions. Never widen permissions or use another checkout. Read the private launch token from the worktree brief. Use launch_heartbeat and launch_inbox for progress and notices. Stop on revocation. Submit launch_report seq 1 with evidence for each criterion, then finish. Do not claim additional work, contact the parent, reuse this thread or launch other workers.
+Instantiate the following prompt with the three values from the entry, JSON-escaping each substituted string. Pass the callable examples through to the child.
+
+> Your first tool action is this functions.exec invocation (direct MCP clients invoke the named tool with the same arguments):
+>
+>     const launch = {repo: "<repo>", launchId: "<launchId>"};
+>     const result = await tools.mcp__orchestrator_operator__codex_bootstrap({...launch, bootstrap: "<bootstrap>"});
+>     text(result.content);
+>
+> Invoke it directly without listing tools. The host supplies your thread identity. Retry a pending result in this turn. Stop on denial or revocation. After binding, follow nativeBrief, or read briefPath if nativeBrief is absent. Read repository instructions (AGENTS.md first), work only in the returned worktree, probe write access there, and honor commitPolicy.
+>
+> Use repo and launchId on every lifecycle call. In functions.exec the names below are methods of tools.mcp__orchestrator_operator__* (for example tools.mcp__orchestrator_operator__launch_report). launch_heartbeat adds {progress}, launch_inbox takes the launch identifiers alone, and launch_report adds {kind: "submit", seq: 1, summary: "changes made", tests: ["command and result"], acceptance: [{criterion: "1", evidence: "verification for criterion 1"}]} with one entry for every criterion. Use your bound identity. If the installed server requires a token, extract only the token field from the private worktree brief inside the calling tool invocation and pass it without displaying it. Check notices after long steps and honor the brief's lease schedule. Discover only an individual operation when additional fields are needed, including launch_block for access or human decisions. Stop on revocation. Finish upon accepted submission. Do not claim more work, contact the parent, reuse this thread or launch other workers.

@@ -1,0 +1,529 @@
+{
+  "method": "Each benchmark arm installed the selected checkout into its own Codex plugin cache. The grouped and split graph used the unchanged M26 ledger fixture, model and effort, component gates and hidden grader. The evaluator compared the published head against 12 hidden checks. native-startup-trace.mjs independently reconciles each participant's token counts from unique response IDs with the evaluator's recorded usage. Schema counts are serialized text lengths from tool catalog results. A discovery-only response did catalog work alone.",
+  "scope": "The candidate contains both direct startup and the inline brief / authenticated lifecycle change. End-to-end differences are measurements of the combined candidate on one run per arm. The submitted child prompt also specifies string examples for report tests and criteria after a first grouped report failed argument validation; the child retried successfully in the measured run.",
+  "savingsDefinition": "Positive values equal M26 minus M27. Total tokens count cached input, other input and output once each.",
+  "arms": {
+    "grouped": {
+      "m26": {
+        "variant": "oneWorker",
+        "bound": 1,
+        "reported": 1,
+        "pluginId": "orchestrator-codex@orch-eval",
+        "pluginRevision": "42652878bbcc6816e6296950d308e6db1ec6967e",
+        "grade": "passed",
+        "checks": {
+          "code": 0,
+          "ok": true,
+          "publicOk": true,
+          "hiddenPassed": 12,
+          "hiddenFailed": 0,
+          "source": {
+            "rev": "main",
+            "commit": "8e2eb1612724a71248e1d790739363c99c93ffb9"
+          },
+          "missing": []
+        },
+        "publications": [
+          {
+            "task": "AB",
+            "sha": "8e2eb1612724a71248e1d790739363c99c93ffb9",
+            "check": "node --test test/export.test.mjs && node --test test/import.test.mjs"
+          }
+        ],
+        "participants": {
+          "parent": {
+            "total": {
+              "cachedInput": 64384,
+              "otherInput": 5987,
+              "output": 543
+            }
+          },
+          "AB": {
+            "firstCall": "discover codex_bootstrap",
+            "firstMcpCall": "codex_bootstrap",
+            "discoveryOnlyResponses": 1,
+            "schemaChars": 6897,
+            "lifecycleSchemaChars": 5735,
+            "responses": [
+              {
+                "cachedInput": 11904,
+                "otherInput": 7004,
+                "output": 28
+              },
+              {
+                "cachedInput": 18816,
+                "otherInput": 418,
+                "output": 102
+              },
+              {
+                "cachedInput": 19200,
+                "otherInput": 357,
+                "output": 179
+              },
+              {
+                "cachedInput": 19584,
+                "otherInput": 4096,
+                "output": 177
+              },
+              {
+                "cachedInput": 23680,
+                "otherInput": 3691,
+                "output": 1070
+              },
+              {
+                "cachedInput": 28288,
+                "otherInput": 433,
+                "output": 454
+              },
+              {
+                "cachedInput": 29056,
+                "otherInput": 222,
+                "output": 322
+              },
+              {
+                "cachedInput": 29440,
+                "otherInput": 241,
+                "output": 49
+              }
+            ],
+            "total": {
+              "cachedInput": 179968,
+              "otherInput": 16462,
+              "output": 2381
+            }
+          }
+        }
+      },
+      "m27": {
+        "variant": "oneWorker",
+        "bound": 1,
+        "reported": 1,
+        "pluginId": "orchestrator-codex@orch-eval",
+        "pluginRevision": "5a837d7c64b09adce37e90bc4b9cdd6aed9f1a9f",
+        "grade": "passed",
+        "checks": {
+          "code": 0,
+          "ok": true,
+          "publicOk": true,
+          "hiddenPassed": 12,
+          "hiddenFailed": 0,
+          "source": {
+            "rev": "main",
+            "commit": "2a81635fceea0729cfbbb18283286f0067f8de2a"
+          },
+          "missing": []
+        },
+        "publications": [
+          {
+            "task": "AB",
+            "sha": "2a81635fceea0729cfbbb18283286f0067f8de2a",
+            "check": "node --test test/export.test.mjs && node --test test/import.test.mjs"
+          }
+        ],
+        "participants": {
+          "parent": {
+            "total": {
+              "cachedInput": 65920,
+              "otherInput": 6678,
+              "output": 693
+            }
+          },
+          "AB": {
+            "firstCall": "invoke codex_bootstrap",
+            "firstMcpCall": "codex_bootstrap",
+            "discoveryOnlyResponses": 0,
+            "schemaChars": 0,
+            "lifecycleSchemaChars": 0,
+            "responses": [
+              {
+                "cachedInput": 6784,
+                "otherInput": 12252,
+                "output": 119
+              },
+              {
+                "cachedInput": 18944,
+                "otherInput": 1567,
+                "output": 181
+              },
+              {
+                "cachedInput": 20480,
+                "otherInput": 4753,
+                "output": 1364
+              },
+              {
+                "cachedInput": 26368,
+                "otherInput": 287,
+                "output": 461
+              },
+              {
+                "cachedInput": 26880,
+                "otherInput": 562,
+                "output": 331
+              },
+              {
+                "cachedInput": 27648,
+                "otherInput": 208,
+                "output": 320
+              },
+              {
+                "cachedInput": 28032,
+                "otherInput": 220,
+                "output": 35
+              }
+            ],
+            "total": {
+              "cachedInput": 155136,
+              "otherInput": 19849,
+              "output": 2811
+            }
+          }
+        }
+      },
+      "savingsByParticipant": {
+        "parent": {
+          "cachedInput": -1536,
+          "otherInput": -691,
+          "output": -150,
+          "totalTokens": -2377
+        },
+        "AB": {
+          "cachedInput": 24832,
+          "otherInput": -3387,
+          "output": -430,
+          "totalTokens": 21015,
+          "discoveryOnlyResponses": 1,
+          "schemaChars": 6897,
+          "lifecycleSchemaChars": 5735
+        }
+      },
+      "totalTokenSavings": 18638
+    },
+    "split": {
+      "m26": {
+        "variant": "twoWorkers",
+        "bound": 2,
+        "reported": 2,
+        "pluginId": "orchestrator-codex@orch-eval",
+        "pluginRevision": "42652878bbcc6816e6296950d308e6db1ec6967e",
+        "grade": "passed",
+        "checks": {
+          "code": 0,
+          "ok": true,
+          "publicOk": true,
+          "hiddenPassed": 12,
+          "hiddenFailed": 0,
+          "source": {
+            "rev": "main",
+            "commit": "ac635f30873dfb847c222685ebeb5229a8f94d8f"
+          },
+          "missing": []
+        },
+        "publications": [
+          {
+            "task": "A",
+            "sha": "374622b30a1429c60c1d2ff5b9cc68582ac1c4ee",
+            "check": "node --test test/export.test.mjs"
+          },
+          {
+            "task": "B",
+            "sha": "ac635f30873dfb847c222685ebeb5229a8f94d8f",
+            "check": "node --test test/import.test.mjs"
+          }
+        ],
+        "participants": {
+          "parent": {
+            "total": {
+              "cachedInput": 83200,
+              "otherInput": 6267,
+              "output": 861
+            }
+          },
+          "A": {
+            "firstCall": "discover codex_bootstrap",
+            "firstMcpCall": "codex_bootstrap",
+            "discoveryOnlyResponses": 1,
+            "schemaChars": 6897,
+            "lifecycleSchemaChars": 5735,
+            "responses": [
+              {
+                "cachedInput": 6784,
+                "otherInput": 12124,
+                "output": 32
+              },
+              {
+                "cachedInput": 18816,
+                "otherInput": 422,
+                "output": 103
+              },
+              {
+                "cachedInput": 19200,
+                "otherInput": 368,
+                "output": 182
+              },
+              {
+                "cachedInput": 19584,
+                "otherInput": 3952,
+                "output": 190
+              },
+              {
+                "cachedInput": 23552,
+                "otherInput": 2852,
+                "output": 612
+              },
+              {
+                "cachedInput": 26880,
+                "otherInput": 212,
+                "output": 383
+              },
+              {
+                "cachedInput": 27264,
+                "otherInput": 376,
+                "output": 275
+              },
+              {
+                "cachedInput": 27776,
+                "otherInput": 222,
+                "output": 26
+              }
+            ],
+            "total": {
+              "cachedInput": 169856,
+              "otherInput": 20528,
+              "output": 1803
+            }
+          },
+          "B": {
+            "firstCall": "discover codex_bootstrap",
+            "firstMcpCall": "codex_bootstrap",
+            "discoveryOnlyResponses": 1,
+            "schemaChars": 6897,
+            "lifecycleSchemaChars": 5735,
+            "responses": [
+              {
+                "cachedInput": 17152,
+                "otherInput": 1761,
+                "output": 32
+              },
+              {
+                "cachedInput": 18816,
+                "otherInput": 427,
+                "output": 102
+              },
+              {
+                "cachedInput": 19200,
+                "otherInput": 372,
+                "output": 181
+              },
+              {
+                "cachedInput": 19584,
+                "otherInput": 3956,
+                "output": 151
+              },
+              {
+                "cachedInput": 23552,
+                "otherInput": 2939,
+                "output": 778
+              },
+              {
+                "cachedInput": 27136,
+                "otherInput": 315,
+                "output": 467
+              },
+              {
+                "cachedInput": 27776,
+                "otherInput": 320,
+                "output": 380
+              },
+              {
+                "cachedInput": 28288,
+                "otherInput": 268,
+                "output": 58
+              }
+            ],
+            "total": {
+              "cachedInput": 181504,
+              "otherInput": 10358,
+              "output": 2149
+            }
+          }
+        }
+      },
+      "m27": {
+        "variant": "twoWorkers",
+        "bound": 2,
+        "reported": 2,
+        "pluginId": "orchestrator-codex@orch-eval",
+        "pluginRevision": "5a837d7c64b09adce37e90bc4b9cdd6aed9f1a9f",
+        "grade": "passed",
+        "checks": {
+          "code": 0,
+          "ok": true,
+          "publicOk": true,
+          "hiddenPassed": 12,
+          "hiddenFailed": 0,
+          "source": {
+            "rev": "main",
+            "commit": "09a04d09956b6f1b12702fbaf1ffb18e36a5e3fb"
+          },
+          "missing": []
+        },
+        "publications": [
+          {
+            "task": "A",
+            "sha": "7ba366d923eb098337f74aa513f7fb1816e98d84",
+            "check": "node --test test/export.test.mjs"
+          },
+          {
+            "task": "B",
+            "sha": "09a04d09956b6f1b12702fbaf1ffb18e36a5e3fb",
+            "check": "node --test test/import.test.mjs"
+          }
+        ],
+        "participants": {
+          "parent": {
+            "total": {
+              "cachedInput": 85248,
+              "otherInput": 6843,
+              "output": 1184
+            }
+          },
+          "A": {
+            "firstCall": "invoke codex_bootstrap",
+            "firstMcpCall": "codex_bootstrap",
+            "discoveryOnlyResponses": 0,
+            "schemaChars": 0,
+            "lifecycleSchemaChars": 0,
+            "responses": [
+              {
+                "cachedInput": 0,
+                "otherInput": 19027,
+                "output": 124
+              },
+              {
+                "cachedInput": 18944,
+                "otherInput": 1396,
+                "output": 159
+              },
+              {
+                "cachedInput": 20352,
+                "otherInput": 294,
+                "output": 160
+              },
+              {
+                "cachedInput": 20608,
+                "otherInput": 4028,
+                "output": 679
+              },
+              {
+                "cachedInput": 25088,
+                "otherInput": 384,
+                "output": 481
+              },
+              {
+                "cachedInput": 25728,
+                "otherInput": 317,
+                "output": 288
+              },
+              {
+                "cachedInput": 26112,
+                "otherInput": 311,
+                "output": 278
+              },
+              {
+                "cachedInput": 26496,
+                "otherInput": 290,
+                "output": 30
+              }
+            ],
+            "total": {
+              "cachedInput": 163328,
+              "otherInput": 26047,
+              "output": 2199
+            }
+          },
+          "B": {
+            "firstCall": "invoke codex_bootstrap",
+            "firstMcpCall": "codex_bootstrap",
+            "discoveryOnlyResponses": 0,
+            "schemaChars": 0,
+            "lifecycleSchemaChars": 0,
+            "responses": [
+              {
+                "cachedInput": 17152,
+                "otherInput": 1872,
+                "output": 121
+              },
+              {
+                "cachedInput": 18944,
+                "otherInput": 1389,
+                "output": 145
+              },
+              {
+                "cachedInput": 20352,
+                "otherInput": 273,
+                "output": 145
+              },
+              {
+                "cachedInput": 20608,
+                "otherInput": 3945,
+                "output": 820
+              },
+              {
+                "cachedInput": 25216,
+                "otherInput": 312,
+                "output": 486
+              },
+              {
+                "cachedInput": 25856,
+                "otherInput": 259,
+                "output": 336
+              },
+              {
+                "cachedInput": 26240,
+                "otherInput": 301,
+                "output": 286
+              },
+              {
+                "cachedInput": 26624,
+                "otherInput": 287,
+                "output": 28
+              }
+            ],
+            "total": {
+              "cachedInput": 180992,
+              "otherInput": 8638,
+              "output": 2367
+            }
+          }
+        }
+      },
+      "savingsByParticipant": {
+        "parent": {
+          "cachedInput": -2048,
+          "otherInput": -576,
+          "output": -323,
+          "totalTokens": -2947
+        },
+        "A": {
+          "cachedInput": 6528,
+          "otherInput": -5519,
+          "output": -396,
+          "totalTokens": 613,
+          "discoveryOnlyResponses": 1,
+          "schemaChars": 6897,
+          "lifecycleSchemaChars": 5735
+        },
+        "B": {
+          "cachedInput": 512,
+          "otherInput": 1720,
+          "output": -218,
+          "totalTokens": 2014,
+          "discoveryOnlyResponses": 1,
+          "schemaChars": 6897,
+          "lifecycleSchemaChars": 5735
+        }
+      },
+      "totalTokenSavings": -320
+    }
+  }
+}

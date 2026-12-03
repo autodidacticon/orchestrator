@@ -544,6 +544,23 @@ describe('Codex native work skill contract', () => {
     for (const term of ['codex_ready_batch', 'codex_bootstrap', 'fork_turns: "none"', 'explicitly resumed']) expect(skill).toContain(term);
     expect(skill).not.toMatch(/launch_bind_child|launch_usage/);
   });
+  it('gives the child a callable bootstrap and the common lifecycle arguments', async () => {
+    const skill = readFileSync(path.join(host, 'skills/work/SKILL.md'), 'utf8');
+    const prompt = skill.split('## Fresh child prompt')[1]!;
+    const source = prompt.split('\n').filter(line => line.startsWith('>     ')).map(line => line.slice(6)).join('\n');
+    const calls: unknown[] = [];
+    const content = [{ type: 'text', text: '{"status":200}' }];
+    const tools = { mcp__orchestrator_operator__codex_bootstrap: async (args: unknown) => {
+      calls.push(args);
+      return { content };
+    } };
+    const displayed: unknown[] = [];
+    const run = new Function('tools', 'text', 'return (async () => {' + source + '})()');
+    await run(tools, (value: unknown) => displayed.push(value));
+    expect(calls).toEqual([{ repo: '<repo>', launchId: '<launchId>', bootstrap: '<bootstrap>' }]);
+    expect(displayed).toEqual([content]);
+    for (const term of ['launch_heartbeat', 'launch_inbox', 'launch_report', 'launch_block', 'tests: ["command and result"]', 'criterion: "1"', 'evidence:', 'pending', 'denial', 'revocation']) expect(prompt).toContain(term);
+  });
   it('preserves the legacy workflow for runs without a selected destination', () => {
     const work = readFileSync(path.join(host, 'skills/work/references/legacy-pull.md'), 'utf8');
     const flat = work.replace(/^> ?/gm, '').replace(/\s+/g, ' ');
