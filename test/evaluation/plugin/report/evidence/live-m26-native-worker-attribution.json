@@ -1,0 +1,169 @@
+{
+  "revision": "42652878bbcc6816e6296950d308e6db1ec6967e",
+  "runId": "m26-native-session-42652878",
+  "source": "Unique runtime token_usage_record response IDs in each bound native worker. Actions label model responses in chronological order. Tool results join the context on the following response. Character counts measure serialized schema text, independently of token counts.",
+  "workers": {
+    "AB": {
+      "child": "01a23a97-530f-7982-a06b-f8402c079084",
+      "lifecycleSchemaChars": 5735,
+      "responses": [
+        {
+          "action": "discover bootstrap",
+          "input": 18908,
+          "cachedInput": 11904,
+          "output": 28
+        },
+        {
+          "action": "invoke bootstrap",
+          "input": 19234,
+          "cachedInput": 18816,
+          "output": 102
+        },
+        {
+          "action": "read Markdown brief and discover lifecycle tools",
+          "input": 19557,
+          "cachedInput": 19200,
+          "output": 179
+        },
+        {
+          "action": "read files, tests, requirements and machine brief",
+          "input": 23680,
+          "cachedInput": 19584,
+          "output": 177
+        },
+        {
+          "action": "implement component(s) and perform launch operations",
+          "input": 27371,
+          "cachedInput": 23680,
+          "output": 1070
+        },
+        {
+          "action": "verify work and prepare submission",
+          "input": 28721,
+          "cachedInput": 28288,
+          "output": 454
+        },
+        {
+          "action": "submit evidence",
+          "input": 29278,
+          "cachedInput": 29056,
+          "output": 322
+        },
+        {
+          "action": "finish child turn",
+          "input": 29681,
+          "cachedInput": 29440,
+          "output": 49
+        }
+      ]
+    },
+    "A": {
+      "child": "01a23a9a-8c17-7562-9aa2-420c301a88a9",
+      "lifecycleSchemaChars": 5735,
+      "responses": [
+        {
+          "action": "discover bootstrap",
+          "input": 18908,
+          "cachedInput": 6784,
+          "output": 32
+        },
+        {
+          "action": "invoke bootstrap",
+          "input": 19238,
+          "cachedInput": 18816,
+          "output": 103
+        },
+        {
+          "action": "read Markdown brief and discover lifecycle tools",
+          "input": 19568,
+          "cachedInput": 19200,
+          "output": 182
+        },
+        {
+          "action": "read files, tests, requirements and machine brief",
+          "input": 23536,
+          "cachedInput": 19584,
+          "output": 190
+        },
+        {
+          "action": "implement component(s) and perform launch operations",
+          "input": 26404,
+          "cachedInput": 23552,
+          "output": 612
+        },
+        {
+          "action": "verify work and prepare submission",
+          "input": 27092,
+          "cachedInput": 26880,
+          "output": 383
+        },
+        {
+          "action": "submit evidence",
+          "input": 27640,
+          "cachedInput": 27264,
+          "output": 275
+        },
+        {
+          "action": "finish child turn",
+          "input": 27998,
+          "cachedInput": 27776,
+          "output": 26
+        }
+      ]
+    },
+    "B": {
+      "child": "01a23a9a-b451-7810-a52d-62a323e03742",
+      "lifecycleSchemaChars": 5735,
+      "responses": [
+        {
+          "action": "discover bootstrap",
+          "input": 18913,
+          "cachedInput": 17152,
+          "output": 32
+        },
+        {
+          "action": "invoke bootstrap",
+          "input": 19243,
+          "cachedInput": 18816,
+          "output": 102
+        },
+        {
+          "action": "read Markdown brief and discover lifecycle tools",
+          "input": 19572,
+          "cachedInput": 19200,
+          "output": 181
+        },
+        {
+          "action": "read files, tests, requirements and machine brief",
+          "input": 23540,
+          "cachedInput": 19584,
+          "output": 151
+        },
+        {
+          "action": "implement component(s) and perform launch operations",
+          "input": 26491,
+          "cachedInput": 23552,
+          "output": 778
+        },
+        {
+          "action": "verify work and prepare submission",
+          "input": 27451,
+          "cachedInput": 27136,
+          "output": 467
+        },
+        {
+          "action": "submit evidence",
+          "input": 28096,
+          "cachedInput": 27776,
+          "output": 380
+        },
+        {
+          "action": "finish child turn",
+          "input": 28556,
+          "cachedInput": 28288,
+          "output": 58
+        }
+      ]
+    }
+  }
+}

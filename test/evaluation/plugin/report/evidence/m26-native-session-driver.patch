@@ -1,0 +1,291 @@
+diff --git a/m26-run.ts b/m26-run.ts
+new file mode 100644
+index 00000000..027e1f81
+--- /dev/null
++++ b/m26-run.ts
+@@ -0,0 +1,11 @@
++import { writeFileSync } from 'node:fs';
++import path from 'node:path';
++import { codexSingleArm, codexOrchestratedArm } from './test/benchmark/arms.js';
++import { hiddenCheckIdentity, runArm } from './test/benchmark/runner.js';
++const [root, plugin, variant] = process.argv.slice(2);
++if (!['single','oneWorker','twoWorkers'].includes(variant)) throw Error('Invalid arm');
++const driver = variant === 'single' ? codexSingleArm() : codexOrchestratedArm({kind:'checkout',path:plugin});
++const options = {runId:'m26-native-session-42652878', model:'gpt-6-astra', effort:'low', budget:{tokens:3_000_000}, deadlineMs:1_500_000, repeats:1, outDir:path.join(root,'records'), drivers:{[driver.arm]:driver}};
++const record = await runArm(options,driver,1,path.join(root,'work'),await hiddenCheckIdentity(),variant as 'single'|'oneWorker'|'twoWorkers');
++writeFileSync(path.join(root,'records',variant+'.json'),JSON.stringify(record));
++console.log(JSON.stringify({variant,outcome:record.outcome,grade:record.grade,usage:record.usage,wallMs:record.wallMs,acceptance:record.acceptance,error:record.evidence.error}));
+diff --git a/m26-summary.ts b/m26-summary.ts
+new file mode 100644
+index 00000000..619d5822
+--- /dev/null
++++ b/m26-summary.ts
+@@ -0,0 +1,47 @@
++import assert from 'node:assert/strict';
++import { readFileSync,writeFileSync } from 'node:fs';
++import {createHash} from 'node:crypto';
++import {judgeGranularity} from './test/benchmark/granularity.js';
++const [dir, target] = process.argv.slice(2);
++const roles=['single','oneWorker','twoWorkers'] as const;
++const arms:any={}, rawSha256:any={};
++const digest=(s:Buffer|string)=>createHash('sha256').update(s).digest('hex');
++for(const variant of roles){
++ const raw=readFileSync(dir+'/'+variant+'.json');
++ const r=JSON.parse(raw.toString());
++ rawSha256[variant]=digest(raw);
++ const tr=JSON.parse(readFileSync(dir+'/'+variant+'-trace.json','utf8'));
++ const e=r.evidence;const launches=e.launches??[];
++ for(const p of r.usage.parts){
++   const thread=p.role==='worker'?launches.find((l:any)=>l.id===p.id)?.native?.child:e.threadId;
++   assert.ok(thread && tr[thread],p.id);
++   const c=tr[thread];
++   for(const k of ['input','output','cachedInput']) assert.equal(c.total[k],p.tokens[k],variant+' '+p.id+' '+k);
++   assert.equal(c.turns.task_started,1);assert.equal(c.turns.task_complete,1);
++ }
++ assert.equal(Object.keys(tr).length,r.usage.parts.length,'unaccounted session');
++ const evidence:any={variant,head:e.head,exit:e.exit,threadId:e.threadId,trace:tr,abort:e.abort};
++ if(variant!=='single'){
++   const expected=variant==='oneWorker'?1:2;
++   assert.equal(launches.length,expected);
++   assert.equal(tr[e.threadId].calls.spawn_agent,expected);
++   assert.equal(e.eventCounts['launch.childBound'],expected);
++   assert.equal(e.coordinatorTrace.calls.codex_ready_batch,1);
++   assert.ok(launches.every((l:any)=>l.native.coordinator===e.threadId));
++   Object.assign(evidence,{destination:'this-session',graph:e.graph,expectedWorkers:e.expectedWorkers,taskCheckCommands:e.taskCheckCommands,
++    plugin:{id:e.plugin.id,revision:{kind:e.plugin.revision.kind,sha:e.plugin.revision.sha,dirty:e.plugin.revision.dirty}},
++    launches,eventCounts:e.eventCounts,containerRemoved:e.containerRemoved,parentMcpCalls:e.coordinatorTrace.calls});
++ }
++ arms[variant]={...r,workspace:variant+'/repo',evidence};
++}
++assert.deepEqual(arms.single.inputs,arms.oneWorker.inputs);
++assert.deepEqual(arms.single.inputs,arms.twoWorkers.inputs);
++assert.equal(arms.single.grade,'passed');assert.equal(arms.single.outcome,'completed');
++const result=judgeGranularity(arms);
++assert.ok(result.valid,result.reasons.join(', '));
++const record={schema:'orchestrator.benchmark.granularity/v1',runId:'m26-native-session-42652878',repeat:1,repeats:1,
++ imageId:'sha256:c78fe279fe09a0746339f316e2945a1ceeb9ab270f65a28c8bb564a21c82950b',codexVersion:'0.171.0',
++ method:'Installed plugin, this-session via Codex app-server, one native parent turn, same benchmark image and evaluator for all arms. Host starts run without model inference, keeps the parent connection open through publication, and charges the actual parent and all child inference. Child IDs and response totals cross-checked against saved runtime records. One initial one-worker setup attempt stopped before any model turn due to the driver expecting the wrong benchmark marketplace ID.',
++ arms,...result,rawSha256};
++writeFileSync(target,JSON.stringify(record)+'\n');
++console.log(JSON.stringify(result.metrics));
+diff --git a/m26-trace.mjs b/m26-trace.mjs
+new file mode 100644
+index 00000000..89ec05b1
+--- /dev/null
++++ b/m26-trace.mjs
+@@ -0,0 +1,28 @@
++import fs from 'node:fs';
++import path from 'node:path';
++const result={};
++function visit(dir){
++ for(const entry of fs.readdirSync(dir,{withFileTypes:true})){
++  const name=path.join(dir,entry.name);
++  if(entry.isDirectory()){visit(name);continue;}
++  if(!entry.isFile()||!name.endsWith('.jsonl'))continue;
++  let id;const counts=new Map(),calls={},activities=[],turns={};
++  for(const line of fs.readFileSync(name,'utf8').split('\n')){
++   if(!line)continue;
++   const row=JSON.parse(line),p=row.payload??{};
++   if(row.type==='session_meta')id=p.id;
++   if(row.type==='token_usage_record') counts.set(p.response_id,p.usage);
++   if(row.type==='response_item' && ['custom_tool_call','function_call'].includes(p.type)){
++    const label=/^[A-Za-z0-9_.-]{1,120}$/.test(p.name)?p.name:'other';
++    calls[label]=(calls[label]??0)+1;
++   }
++   if(row.type==='event_msg' && ['task_started','task_complete'].includes(p.type))turns[p.type]=(turns[p.type]??0)+1;
++   if(row.type==='event_msg' && p.type==='item_completed' && p.item?.type==='SubAgentActivity')activities.push({kind:p.item.kind,child:p.item.agent_thread_id});
++  }
++  if(!id||!counts.size)continue;
++  const total={input:0,cachedInput:0,output:0};
++  for(const u of counts.values()){total.input+=u.input_tokens;total.cachedInput+=u.cached_input_tokens;total.output+=u.output_tokens;}
++  result[id]={responses:counts.size,total,calls,activities,turns};
++ }
++}
++visit('/sessions');console.log(JSON.stringify(result));
+diff --git a/test/benchmark/arms.ts b/test/benchmark/arms.ts
+index c16ac988..f93a6a90 100644
+--- a/test/benchmark/arms.ts
++++ b/test/benchmark/arms.ts
+@@ -17,7 +17,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileS
+ import { homedir } from 'node:os';
+ import path from 'node:path';
+ import { setTimeout as sleep } from 'node:timers/promises';
+-import { TOOL_NAMES } from '../../src/operator/mcp-server.js';
++import { fileURLToPath } from 'node:url';
+ import { armContainer, BENCHMARK_GRAPH, BENCHMARK_IMAGE, isolatedWorkerParts } from './isolation.js';
+ import { SqliteStore } from '../../src/state/sqlite.js';
+ import { installForCodex, type PluginSelection, withApprovals } from '../plugin-eval/install.js';
+@@ -106,8 +106,8 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
+         openTurn = false;
+         failedTurns++;
+       }
+-      if (e.type === 'turn.completed') {
+-        openTurn = false;
++      if (e.type === 'turn.completed' || e.type === 'native.usage') {
++        if (e.type === 'turn.completed') openTurn = false;
+         const count = (key: string) => {
+           const value = e.usage?.[key];
+           return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+@@ -118,7 +118,7 @@ function codexSession(o: { label: string; role: UsagePart['role']; ctx: ArmConte
+         }
+         missingCacheCount ||= !count('cached_input_tokens') || Number(e.usage.cached_input_tokens) > Number(e.usage.input_tokens);
+         sawUsage = true;
+-        for (const [k, v] of Object.entries(e.usage)) if (typeof v === 'number') acc[k] = (acc[k] ?? 0) + v;
++        for (const [k, v] of Object.entries(e.usage)) if (typeof v === 'number') acc[k] = o.role === 'coordinator' ? v : (acc[k] ?? 0) + v;
+         o.onUsage();
+       }
+     } catch {
+@@ -259,13 +259,13 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
+       const inst = await installForCodex(sel, ctx.scratch, process.env, ctx.deadlineAt);
+       if (inst.mismatch) throw new Error(`installed plugin does not match the selection: ${inst.mismatch}`);
+       const config = path.join(inst.codexHome, 'config.toml');
+-      writeFileSync(config, withApprovals(existsSync(config) ? readFileSync(config, 'utf8') : '', TOOL_NAMES));
++      writeFileSync(config, withApprovals(existsSync(config) ? readFileSync(config, 'utf8') : '', ['codex_ready_batch','codex_bootstrap','launch_report','launch_inbox','launch_heartbeat']).replace('default_tools_approval_mode = "approve"', 'default_tools_approval_mode = "prompt"'));
+       const orchHome = path.join(ctx.scratch, 'orch-home');
+       mkdirSync(orchHome, { recursive: true });
+       // The run configuration stays untracked (and excluded), so the starting commit and tree equal the single arm's.
+       writeFileSync(path.join(ctx.workspace, 'orchestrator.yaml'), [
+         `taskCheckCommands: ${JSON.stringify(ctx.taskCheckCommands ?? {})}`,
+-        'runner:', '  mode: spawn', '  kind: codex', '  codex:', `    model: ${JSON.stringify(ctx.model)}`, `    effort: ${JSON.stringify(ctx.effort)}`, '',
++        'capacity: 2', 'runner:', '  destination: this-session', '  confirmProfile: false', '  kind: codex', '  codex:', `    model: ${JSON.stringify(ctx.model)}`, `    effort: ${JSON.stringify(ctx.effort)}`, '',
+       ].join('\n'));
+       // The fixture repository is made without templates, so .git/info may not exist yet.
+       mkdirSync(path.join(ctx.workspace, '.git', 'info'), { recursive: true });
+@@ -280,7 +280,18 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
+       };
+       const container = armContainer(ctx, opts.image ?? BENCHMARK_IMAGE, inst.codexHome, orchHome);
+       ctx.agentStarted();
+-      s = codexSession({ label: 'coordinator', role: 'coordinator', ctx, container, prompt: orchestratedPrompt(ctx, BENCHMARK_GRAPH), logFile, onUsage: report });
++      const count = Object.keys(ctx.taskCheckCommands ?? {}).length;
++      const script = readFileSync(fileURLToPath(new URL('./native-session.mjs',import.meta.url)), 'utf8');
++      const exec = container.args.slice(0, 3);
++      const native = { ...container, args: [...exec, 'sh','-c','codex sandbox -- cat REQUIREMENTS.md >/dev/null || exit 125; exec node "$@"','native-benchmark','--input-type=module','-e',script,ctx.model,ctx.effort,BENCHMARK_GRAPH,String(count)] };
++      const prompt = [
++        'The installed orchestrator has selected this-session for the public task graph in '+ctx.workspace+'.',
++        'Receive the ready batch using codex_ready_batch with capacity '+count+' and waitMs 30000. Spawn one fresh native child for each returned entry, using its exact task_name, model and reasoning_effort, fork_turns none.',
++        'Give each worker its private launchId, bootstrap, and repo. Tell it to call codex_bootstrap before touching the worktree; read the private brief there, implement its assigned requirements, verify them, and submit launch_report kind submit seq 1 with evidence for every criterion. Honor daemon commit policy. Finish after successful submission; do not message the parent.',
++        'There are '+count+' independent coding tasks and an automatic milestone. End your turn after spawning these workers. No per-worker claims, binding, waiting, status, or follow-up turns. The benchmark waits for publication and grades the result.',
++        '', ctx.requirements,
++      ].join('\n');
++      s = codexSession({ label: 'coordinator', role: 'coordinator', ctx, container:native, prompt, logFile, onUsage: report });
+       // Worker usage lands in the store when a launch ends: poll it so the budget sees it during the run.
+       const refresh = () => {
+         const remaining = ctx.deadlineAt - Date.now();
+diff --git a/test/benchmark/native-session.mjs b/test/benchmark/native-session.mjs
+new file mode 100644
+index 00000000..70fdc13b
+--- /dev/null
++++ b/test/benchmark/native-session.mjs
+@@ -0,0 +1,99 @@
++// Kept in the benchmark harness. Only this driver and public task inputs enter the arm.
++import { spawn } from 'node:child_process';
++import { createInterface } from 'node:readline';
++import { mkdirSync } from 'node:fs';
++import { createHash } from 'node:crypto';
++import { DatabaseSync } from 'node:sqlite';
++import path from 'node:path';
++import { setTimeout as sleep } from 'node:timers/promises';
++
++const [model, effort, graph, countText] = process.argv.slice(1);
++const expected = Number(countText);
++const repo = process.cwd();
++const runDir = path.join(process.env.ORCH_HOME, 'runs', createHash('sha256').update(repo).digest('hex').slice(0,16));
++const worktrees = path.join(runDir,'worktrees');
++mkdirSync(worktrees,{recursive:true});
++let prompt='';
++for await (const chunk of process.stdin) prompt+=chunk;
++const proc=spawn('codex',['app-server'],{stdio:['pipe','pipe','inherit']});
++const output = obj => console.log(JSON.stringify(obj));
++const pending=new Map();
++let seq=0, parent, turnComplete, total, exited=false;
++const activeChildren=new Set();
++const spawnedChildren=new Set();
++const reader=createInterface({input:proc.stdout});
++reader.on('line',line=>{
++  const msg=JSON.parse(line);
++  if (pending.has(msg.id)) {
++    const {resolve,reject}=pending.get(msg.id);
++    pending.delete(msg.id);
++    if(msg.error) reject(Error(msg.error.message)); else resolve(msg.result);
++    return;
++  }
++  if (msg.id !== undefined && msg.method) {
++    proc.stdin.write(JSON.stringify({id:msg.id,error:{code:-32601,message:'Unattended benchmark: unsupported client request'}})+'\n');
++    return;
++  }
++  const p=msg.params;
++  if(!p || !parent) return;
++  if(p.threadId!==parent) return;
++  if(msg.method==='turn/completed') turnComplete=p.turn.status;
++  if(msg.method==='thread/tokenUsage/updated'){
++    total=p.tokenUsage.total;
++    output({type:'native.usage',usage:{input_tokens:total.inputTokens,cached_input_tokens:total.cachedInputTokens,output_tokens:total.outputTokens,reasoning_output_tokens:total.reasoningOutputTokens}});
++  }
++  if(msg.method==='item/completed' && p.item.type==='mcpToolCall')
++    output({type:'item.completed',item:{type:'mcp_tool_call',server:'orchestrator_operator',tool:p.item.tool}});
++  if(msg.method==='item/started' && p.item.type==='mcpToolCall')
++    output({type:'item.started',item:{type:'mcp_tool_call',server:'orchestrator_operator',tool:p.item.tool}});
++  if(msg.method==='item/completed' && p.item.type==='subAgentActivity'){
++    const id=p.item.agentThreadId;
++    if(p.item.kind==='started'){spawnedChildren.add(id);activeChildren.add(id);}
++    if(p.item.kind==='completed')activeChildren.delete(id);
++    output({type:'native.activity',id,kind:p.item.kind});
++  }
++});
++proc.on('exit',()=>{
++  exited=true;
++  for(const {reject} of pending.values())reject(Error('Codex host exited'));
++  pending.clear();
++});
++function rpc(method,params){
++  const id=++seq;
++  return new Promise((resolve,reject)=>{
++    pending.set(id,{resolve,reject});
++    proc.stdin.write(JSON.stringify({id,method,params})+'\n');
++  });
++}
++try{
++  await rpc('initialize',{clientInfo:{name:'m26_session_benchmark',version:'1'},capabilities:{experimentalApi:true}});
++  const thread=await rpc('thread/start',{cwd:repo,model,sandbox:'workspace-write',approvalPolicy:'never',runtimeWorkspaceRoots:[repo,worktrees],config:{model_reasoning_effort:effort}});
++  parent=thread.thread.id;
++  output({type:'thread.started',thread_id:parent});
++  const {data}=await rpc('mcpServerStatus/list',{threadId:parent});
++  const server=data.find(s=>s.pluginId==='orchestrator-codex@orch-eval' && s.tools.codex_bootstrap && s.tools.codex_ready_batch);
++  if(!server)throw Error('Native installed-plugin tools missing');
++  const result=await rpc('mcpServer/tool/call',{threadId:parent,server:server.name,tool:'run',arguments:{repo,path:graph,destination:'this-session',threadId:parent}});
++  const selection=JSON.parse(result.content[0].text);
++  if(selection.destination?.value!=='this-session' || selection.destination.session?.id!==parent)throw Error('Native selection failed: '+(selection.error??selection.status));
++  output({type:'native.selected',destination:selection.destination.value,profile:selection.requestedProfile});
++  await rpc('turn/start',{threadId:parent,input:[{type:'text',text:prompt}]});
++  output({type:'turn.started'});
++  while(!turnComplete && !exited)await sleep(200);
++  if(turnComplete!=='completed')throw Error('Parent turn did not complete: '+turnComplete);
++  const db=new DatabaseSync(path.join(runDir,'store.sqlite'),{readOnly:true});
++  try {
++    let idleAt=Date.now();
++    for(;;){
++      const launches=db.prepare("select task_id, status, json_extract(doc,'$.worker.native.child') as child, json_extract(doc,'$.tokens.input') as input from launches").all();
++      const published=db.prepare("select distinct task_id from verifier_jobs where status='published'").all();
++      if(published.length===expected && launches.length>=expected && launches.every(l=>['ended','revoked'].includes(l.status) && l.child && Number.isInteger(l.input)))break;
++      if(exited)throw Error('Host exited before worker settlement');
++      if(launches.some(l=>['live','launching'].includes(l.status)) || activeChildren.size>0)idleAt=Date.now();
++      if(Date.now()-idleAt>30000)throw Error('No live worker and missing publication, native binding or usage');
++      await sleep(500);
++    }
++  } finally {db.close();}
++  if(!total)throw Error('Missing parent token usage');
++  output({type:'turn.completed',usage:{input_tokens:total.inputTokens,cached_input_tokens:total.cachedInputTokens,output_tokens:total.outputTokens,reasoning_output_tokens:total.reasoningOutputTokens}});
++} catch(e){console.error(String(e.message));process.exitCode=1;} finally {proc.stdin.end();proc.kill('SIGTERM');}
+diff --git a/test/benchmark/worker-parts.ts b/test/benchmark/worker-parts.ts
+index 39eb7e0a..e84f0e8f 100644
+--- a/test/benchmark/worker-parts.ts
++++ b/test/benchmark/worker-parts.ts
+@@ -40,7 +40,7 @@ export function workerParts(orchHome: string, Store: typeof SqliteStore): { part
+           setupMs: l.spawnedAt !== undefined ? l.spawnedAt - l.createdAt : null,
+           agentMs: l.endedAt !== undefined && l.spawnedAt !== undefined ? l.endedAt - l.spawnedAt : null,
+           status: l.status, runner: l.runner, model: l.model, effort: l.effort, endReason: l.endReason,
+-          tokens: l.tokens, costUsd: l.costUsd, usageSource: l.usageSource,
++          native: l.worker?.native, tokens: l.tokens, costUsd: l.costUsd, usageSource: l.usageSource,
+         });
+         const who = { role: 'worker' as const, id, ...(l.model ? { model: l.model } : {}), ...(l.effort ? { effort: l.effort } : {}) };
+         if (l.tokens) {

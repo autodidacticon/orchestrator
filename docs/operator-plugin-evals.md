@@ -68,6 +68,34 @@ npm test -- test/evaluation/plugin/report/scorecard.test.ts
 
 ## Orchestration value on the ledger task
 
+### M26 candidate with native Codex session workers
+
+All three arms passed the public suite and all 12 hidden checks on December 3, 2026. A single agent used 131,308 tokens. Delivering both modules through one native worker used 2.05× as many tokens. Splitting the modules between two native workers used 3.63× as many. All three worker submissions published on their first attempt. [Matched records, runtime traces and published revisions](../test/evaluation/plugin/report/evidence/live-m26-native-candidate-triplet.jsonl)
+
+| Arm | Parent tokens | Coding tokens | Total tokens | Relative to solo | Agent time | Setup time |
+|---|---:|---:|---:|---:|---:|---:|
+| Single Codex agent | — | 131,308 | 131,308 | 1.00× | 69.179 s | 0.135 s |
+| Native parent + one worker | 70,914 | 198,811 | 269,725 | 2.05× | 97.112 s | 98.268 s |
+| Native parent + two workers | 90,328 | 386,198 | 476,526 | 3.63× | 104.906 s | 103.736 s |
+
+Each native parent made one batch receive and one spawn per worker. Splitting the work added 206,801 tokens and 7.794 seconds of agent time. The coding workers accounted for 187,387 of those additional tokens (90.6%). Compared with M25’s single repeat, parent usage fell from 147,386 to 70,914 tokens with one worker and from 173,518 to 90,328 with two. Worker usage increased in both comparisons.
+
+The benchmark used candidate `42652878`, a clean M26 checkout awaiting milestone approval. It retained M25’s ledger fixture, held grader, `gpt-6-astra` at low effort, 3,000,000-token cap and 25-minute deadline per arm. Each orchestrated arm ran the installed plugin through `this-session` in its own isolated Codex app-server parent. The harness selected the destination before the measured parent turn and kept the host alive through publication. Agent time includes dispatch and settlement. Setup time is separate. Counts include cached input once and all output, including reasoning. All six session totals matched the response-level records. One initial setup check used the wrong marketplace ID and stopped before any parent inference or worker launch. This was one measured repeat.
+
+The [run-specific harness patch](../test/evaluation/plugin/report/evidence/m26-native-session-driver.patch) applies to a separate checkout of the candidate so the installed plugin stays pinned. It includes `m26-run.ts` for the three arms, `m26-trace.mjs` for the offline session counts, and `m26-summary.ts` for cross-checking identity, publication, usage and grades. The normal M25 benchmark command still uses its spawn-mode driver.
+
+#### Why the split workers each approached the grouped worker's total
+
+| Worker | Model responses | Input on the first response | Input across four responses before the first edit | Cached input across the run | Other input | Output |
+|---|---:|---:|---:|---:|---:|---:|
+| Export and import | 8 | 18,908 | 81,379 | 179,968 | 16,462 | 2,381 |
+| Export only | 8 | 18,908 | 81,250 | 169,856 | 20,528 | 1,803 |
+| Import only | 8 | 18,913 | 81,268 | 181,504 | 10,358 | 2,149 |
+
+Every worker took seven tool calls and a final response. All three first looked up the bootstrap tool, called it, read the Markdown brief and four lifecycle schemas, then read source, tests, requirements and the machine brief. Each split worker inspected its owned component and test. The four lifecycle schemas added 5,735 characters per worker. Printing the full machine brief also put a launch credential into model-visible tool output. The evidence retains counts and action labels only. [Response-by-response attribution](../test/evaluation/plugin/report/evidence/live-m26-native-worker-attribution.json)
+
+Of the 187,387 additional worker tokens, 171,392 were cached input, 14,424 were other input and 1,571 were output. As a scale comparison, eight responses at the extra worker's roughly 18.9k starting input account for about 151k tokens. This comparison does not assign those tokens to individual instructions or predict how many a slimmer profile would save. The graph-planning follow-up addresses the repeated session cost. The other three target overhead within each session. [Graph planning #274](https://github.com/autodidacticon/orchestrator/issues/274) · [Worker context #275](https://github.com/autodidacticon/orchestrator/issues/275) · [Bootstrap discovery #276](https://github.com/autodidacticon/orchestrator/issues/276) · [Worker brief #277](https://github.com/autodidacticon/orchestrator/issues/277)
+
 ### Live single-agent, one-worker and two-worker comparison on milestone 25 v1
 
 **Grouping export and import in one worker saved 208,050 tokens (45.8%) and added 10.743 seconds of agent time compared with two parallel workers.** The single agent finished fastest and used the fewest tokens. All three arms passed the full public suite and all 12 hidden checks on their final `main`, with zero questions, retries or human interventions. [Matched records, graphs, launch usage and trace counts](../test/evaluation/plugin/report/evidence/live-m25-v1-triplet.jsonl)
