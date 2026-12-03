@@ -1,0 +1,83 @@
+diff --git a/m26-run.ts b/m26-run.ts
+index 027e1f8..e00ca19 100644
+--- a/m26-run.ts
++++ b/m26-run.ts
+@@ -5,7 +5,7 @@ import { hiddenCheckIdentity, runArm } from './test/benchmark/runner.js';
+ const [root, plugin, variant] = process.argv.slice(2);
+ if (!['single','oneWorker','twoWorkers'].includes(variant)) throw Error('Invalid arm');
+ const driver = variant === 'single' ? codexSingleArm() : codexOrchestratedArm({kind:'checkout',path:plugin});
+-const options = {runId:'m26-native-session-42652878', model:'gpt-6-astra', effort:'low', budget:{tokens:3_000_000}, deadlineMs:1_500_000, repeats:1, outDir:path.join(root,'records'), drivers:{[driver.arm]:driver}};
++const options = {runId:'m28-native-dispatch', model:'gpt-6-astra', effort:'low', budget:{tokens:3_000_000}, deadlineMs:1_500_000, repeats:1, outDir:path.join(root,'records'), drivers:{[driver.arm]:driver}};
+ const record = await runArm(options,driver,1,path.join(root,'work'),await hiddenCheckIdentity(),variant as 'single'|'oneWorker'|'twoWorkers');
+ writeFileSync(path.join(root,'records',variant+'.json'),JSON.stringify(record));
+ console.log(JSON.stringify({variant,outcome:record.outcome,grade:record.grade,usage:record.usage,wallMs:record.wallMs,acceptance:record.acceptance,error:record.evidence.error}));
+diff --git a/m26-summary.ts b/m26-summary.ts
+index 619d582..38c8e59 100644
+--- a/m26-summary.ts
++++ b/m26-summary.ts
+@@ -39,9 +39,9 @@ assert.deepEqual(arms.single.inputs,arms.twoWorkers.inputs);
+ assert.equal(arms.single.grade,'passed');assert.equal(arms.single.outcome,'completed');
+ const result=judgeGranularity(arms);
+ assert.ok(result.valid,result.reasons.join(', '));
+-const record={schema:'orchestrator.benchmark.granularity/v1',runId:'m26-native-session-42652878',repeat:1,repeats:1,
++const record={schema:'orchestrator.benchmark.granularity/v1',runId:'m28-native-dispatch',repeat:1,repeats:1,
+  imageId:'sha256:c78fe279fe09a0746339f316e2945a1ceeb9ab270f65a28c8bb564a21c82950b',codexVersion:'0.171.0',
+- method:'Installed plugin, this-session via Codex app-server, one native parent turn, same benchmark image and evaluator for all arms. Host starts run without model inference, keeps the parent connection open through publication, and charges the actual parent and all child inference. Child IDs and response totals cross-checked against saved runtime records. One initial one-worker setup attempt stopped before any model turn due to the driver expecting the wrong benchmark marketplace ID.',
++ method:'Installed plugin, this-session via Codex app-server, one native parent turn, same benchmark image and evaluator for all arms. Host starts run without model inference, keeps the parent connection open through publication, and charges the actual parent and all child inference. Child IDs and response totals cross-checked against saved runtime records. The parent received routing and the direct batch and fresh child sections from the installed work skill.',
+  arms,...result,rawSha256};
+ writeFileSync(target,JSON.stringify(record)+'\n');
+ console.log(JSON.stringify(result.metrics));
+diff --git a/m26-trace.mjs b/m26-trace.mjs
+index 89ec05b..966acbd 100644
+--- a/m26-trace.mjs
++++ b/m26-trace.mjs
+@@ -25,4 +25,4 @@ function visit(dir){
+   result[id]={responses:counts.size,total,calls,activities,turns};
+  }
+ }
+-visit('/sessions');console.log(JSON.stringify(result));
++visit(process.argv[2] ?? '/sessions');console.log(JSON.stringify(result));
+diff --git a/test/benchmark/arms.ts b/test/benchmark/arms.ts
+index f93a6a9..cdeee21 100644
+--- a/test/benchmark/arms.ts
++++ b/test/benchmark/arms.ts
+@@ -18,6 +18,7 @@ import { homedir } from 'node:os';
+ import path from 'node:path';
+ import { setTimeout as sleep } from 'node:timers/promises';
+ import { fileURLToPath } from 'node:url';
++import { nativeDispatchPrompt } from './native-dispatch-prompt.js';
+ import { armContainer, BENCHMARK_GRAPH, BENCHMARK_IMAGE, isolatedWorkerParts } from './isolation.js';
+ import { SqliteStore } from '../../src/state/sqlite.js';
+ import { installForCodex, type PluginSelection, withApprovals } from '../plugin-eval/install.js';
+@@ -284,14 +285,10 @@ export function codexOrchestratedArm(sel: PluginSelection, opts: LiveOptions = {
+       const script = readFileSync(fileURLToPath(new URL('./native-session.mjs',import.meta.url)), 'utf8');
+       const exec = container.args.slice(0, 3);
+       const native = { ...container, args: [...exec, 'sh','-c','codex sandbox -- cat REQUIREMENTS.md >/dev/null || exit 125; exec node "$@"','native-benchmark','--input-type=module','-e',script,ctx.model,ctx.effort,BENCHMARK_GRAPH,String(count)] };
+-      const prompt = [
+-        'The installed orchestrator has selected this-session for the public task graph in '+ctx.workspace+'.',
+-        'Receive the ready batch using codex_ready_batch with capacity '+count+' and waitMs 30000. Spawn one fresh native child for each returned entry, using its exact task_name, model and reasoning_effort, fork_turns none.',
+-        'Give each worker its private launchId, bootstrap, and repo. Tell it to call codex_bootstrap before touching the worktree; read the private brief there, implement its assigned requirements, verify them, and submit launch_report kind submit seq 1 with evidence for every criterion. Honor daemon commit policy. Finish after successful submission; do not message the parent.',
+-        'There are '+count+' independent coding tasks and an automatic milestone. End your turn after spawning these workers. No per-worker claims, binding, waiting, status, or follow-up turns. The benchmark waits for publication and grades the result.',
+-        '', ctx.requirements,
+-      ].join('\n');
+-      s = codexSession({ label: 'coordinator', role: 'coordinator', ctx, container:native, prompt, logFile, onUsage: report });
++      s = codexSession({
++        label: 'coordinator', role: 'coordinator', ctx, container: native,
++        prompt: nativeDispatchPrompt(inst.identity.root, ctx.workspace, count), logFile, onUsage: report,
++      });
+       // Worker usage lands in the store when a launch ends: poll it so the budget sees it during the run.
+       const refresh = () => {
+         const remaining = ctx.deadlineAt - Date.now();
+diff --git a/test/plugin-eval/install.ts b/test/plugin-eval/install.ts
+index 9ccf7b5..550a113 100644
+--- a/test/plugin-eval/install.ts
++++ b/test/plugin-eval/install.ts
+@@ -189,7 +189,7 @@ export interface CodexInstall {
+  * real install). The identity is then read from Codex's cache root.
+  */
+ export async function installForCodex(sel: PluginSelection, scratch: string, env: NodeJS.ProcessEnv, deadlineAt = Date.now() + 15 * 60_000): Promise<CodexInstall> {
+-  const codexHome = path.join(scratch, 'codex-home');
++  const codexHome = env['M27_DISPOSABLE_PROFILE'] ?? path.join(scratch, 'codex-home');
+   const market = path.join(scratch, 'market');
+   const staged = path.join(market, 'plugins', PLUGIN_NAME);
+   mkdirSync(path.join(market, '.agents', 'plugins'), { recursive: true });

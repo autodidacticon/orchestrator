@@ -151,3 +151,52 @@ npm run bench:compare -- run --live --worker-granularity --model gpt-6-astra --e
 Each repeat runs the ordinary single agent as a reference and the same installed spawn-mode coordinator twice. One graph assigns both modules and their two component checks to AB. The other assigns A and B to separate workers. Both graphs feed the same ungated milestone. Each arm gets a fresh isolated repository, the same requirements, and the same public and hidden grader on committed main. On even repeats the two orchestrated arms exchange positions.
 
 Use a fresh output directory. `triplets.jsonl` contains the three raw arm records per repeat, including graph, expected worker count, and per-launch verification and accounting. Treat the raw records and logs as private. `granularity-summary.json` gives counts, time in milliseconds, acceptance, retries, and two-worker minus one-worker differences. Worker setup runs from launch creation to spawn, worker agent time from spawn to terminal state. Arm setup includes installation, and arm agent time includes waiting for workers. Parallel launch durations overlap. Cached input is included in input and counted once. Missing token counts are unknown. Only matched, passing orchestrated deliveries with terminal, metered launches and published submissions for each task contribute differences. The single reference is reported independently. One repeat gives an observed difference for this fixture and no estimate of run-to-run variability.
+
+### Native dispatch replay (M28)
+
+Start in a clean checkout of the integrated candidate containing the installed work skill's `Direct batch invocation` and `Fresh child prompt` sections. Use Node 22.13 or later, Git, Docker with the M27 benchmark image, Python 3, and Codex CLI 0.171.0. The following commands use Bash. The candidate stays pinned while a detached harness checkout applies the archived M26 driver and the incremental native dispatch patch. The latter also carries M27's disposable-profile selection.
+
+```bash
+set -eu
+candidate=$(git rev-parse --show-toplevel)
+revision=$(git -C "$candidate" rev-parse HEAD)
+test -z "$(git -C "$candidate" status --porcelain)"
+run=$(mktemp -d)
+run=$(cd "$run" && pwd -P)
+git -C "$candidate" worktree add --detach "$run/harness" "$revision"
+(cd "$candidate" && npm ci && npm run build)
+cd "$run/harness"
+patches=test/evaluation/plugin/report/evidence
+git apply "$patches/m26-native-session-driver.patch"
+git apply "$patches/m28-native-dispatch.patch"
+npm ci
+test "$(codex --version | awk '{print $NF}')" = 0.171.0
+test "$(docker image inspect --format '{{.Id}}' orchestrator-benchmark:local)" = \
+  sha256:c78fe279fe09a0746339f316e2945a1ceeb9ab270f65a28c8bb564a21c82950b
+```
+
+Use an independently signed-in disposable profile in place, as in M27. Keep the same login through all three arms. An empty source `CODEX_HOME` prevents the harness from copying another profile's credentials. Between arms archive the completed arm's runtime files, retaining only the disposable login and its locks in the profile. The session traces and archives can contain private bootstrap material and belong in the private run directory.
+
+```bash
+umask 077
+profile="$run/work/r1-single/scratch/codex-home"
+mkdir -p "$profile" "$run/empty-home" "$run/records"
+CODEX_HOME="$profile" codex login
+for arm in single oneWorker twoWorkers; do
+  CODEX_HOME="$run/empty-home" M27_DISPOSABLE_PROFILE="$profile" \
+    node --import tsx m26-run.ts "$run" "$candidate" "$arm"
+  node m26-trace.mjs "$profile/sessions" > "$run/records/$arm-trace.json"
+  python3 - "$profile" "$run/runtime-state/$arm" <<'PY'
+from pathlib import Path
+import sys
+profile, archive = map(Path, sys.argv[1:])
+archive.mkdir(parents=True, exist_ok=False)
+for entry in profile.iterdir():
+    if entry.name not in ('auth.json', 'auth.json.lock', 'auth.lock'):
+        entry.rename(archive / entry.name)
+PY
+done
+node --import tsx m26-summary.ts "$run/records" "$run/m28-triplet.jsonl"
+```
+
+Each native parent gets the exact installed sections and the scoped repository, capacity and 30-second receive timeout. The solo agent receives the full ledger requirements. The host passes the original grouped or split graph to the daemon, and the workers receive their coding requirements through the task brief and fixture checkout. The arm records retain the public and hidden grades, publications, usage and elapsed time. The final summary cross-checks session totals against the saved traces. To run the offline prompt regression, run `ORCH_TEST_PG=off npm test -- test/benchmark/native-dispatch.test.ts` from the unpatched candidate.
