@@ -1,0 +1,190 @@
+{
+  "baseline": "live-m27-v1-triplet.jsonl",
+  "source": "live-m28-v1-triplet.jsonl",
+  "sourceSha256": "7f1b2f0f63a31935b6562b775120e3b279845ad4b20ea8fa598fbfd6d6af5db3",
+  "revision": "ae05e935396ea345afb0a73c247dd1d2cec91e32",
+  "method": "One matched repeat per revision. Savings are M27 minus M28. Per-response parent totals reconciled to the benchmark evaluator; cached input is included once. Times exclude setup. Both changes ran together. Changes in worker or solo usage are observations, not isolated effects of either change.",
+  "arms": {
+    "single": {
+      "previousTotal": 132728,
+      "currentTotal": 111411,
+      "totalTokensSaved": 21317,
+      "previousAgentMs": 73517,
+      "currentAgentMs": 74305
+    },
+    "oneWorker": {
+      "previousTotal": 231411,
+      "currentTotal": 187403,
+      "totalTokensSaved": 44008,
+      "previousAgentMs": 95951,
+      "currentAgentMs": 84989,
+      "previousParent": {
+        "input": 72926,
+        "cachedInput": 66176,
+        "otherInput": 6750,
+        "output": 713,
+        "total": 73639
+      },
+      "currentParent": {
+        "threadId": "01a23d7d-148f-7901-a6a3-d631fd986142",
+        "benchmarkPrompt": {
+          "chars": 4606,
+          "containsFullLedgerSpec": false,
+          "hasLedgerWireHeader": false,
+          "hasCallableBatchTool": true
+        },
+        "responses": [
+          {
+            "actions": [
+              "receive batch"
+            ],
+            "input": 16559,
+            "cachedInput": 12160,
+            "otherInput": 4399,
+            "output": 96,
+            "total": 16655
+          },
+          {
+            "actions": [
+              "spawn native child"
+            ],
+            "input": 16792,
+            "cachedInput": 16512,
+            "otherInput": 280,
+            "output": 489,
+            "total": 17281
+          },
+          {
+            "actions": [
+              "return final status"
+            ],
+            "input": 17318,
+            "cachedInput": 17152,
+            "otherInput": 166,
+            "output": 15,
+            "total": 17333
+          }
+        ],
+        "sum": {
+          "input": 50669,
+          "cachedInput": 45824,
+          "otherInput": 4845,
+          "output": 600,
+          "total": 51269
+        }
+      },
+      "previousParentResponses": 4,
+      "parentTokensSaved": 22370,
+      "previousWorker": {
+        "cachedInput": 143872,
+        "otherInput": 11594,
+        "output": 2306,
+        "total": 157772
+      },
+      "currentWorker": {
+        "cachedInput": 110592,
+        "otherInput": 23157,
+        "output": 2385,
+        "total": 136134
+      },
+      "previousParentPrompt": {
+        "chars": 5678,
+        "ledgerRequirementsChars": 3043,
+        "embeddedChildTemplateChars": 1895
+      },
+      "discoveryOnlyResponses": 0
+    },
+    "twoWorkers": {
+      "previousTotal": 402349,
+      "currentTotal": 376235,
+      "totalTokensSaved": 26114,
+      "previousAgentMs": 107619,
+      "currentAgentMs": 97625,
+      "previousParent": {
+        "input": 92795,
+        "cachedInput": 78336,
+        "otherInput": 14459,
+        "output": 1216,
+        "total": 94011
+      },
+      "currentParent": {
+        "threadId": "01a23d7f-cf14-7cb2-a1a3-0d5b88e0c217",
+        "benchmarkPrompt": {
+          "chars": 4607,
+          "containsFullLedgerSpec": false,
+          "hasLedgerWireHeader": false,
+          "hasCallableBatchTool": true
+        },
+        "responses": [
+          {
+            "actions": [
+              "receive batch"
+            ],
+            "input": 16559,
+            "cachedInput": 12160,
+            "otherInput": 4399,
+            "output": 97,
+            "total": 16656
+          },
+          {
+            "actions": [
+              "spawn native child"
+            ],
+            "input": 16879,
+            "cachedInput": 16512,
+            "otherInput": 367,
+            "output": 488,
+            "total": 17367
+          },
+          {
+            "actions": [
+              "spawn native child"
+            ],
+            "input": 17402,
+            "cachedInput": 17152,
+            "otherInput": 250,
+            "output": 491,
+            "total": 17893
+          },
+          {
+            "actions": [
+              "return final status"
+            ],
+            "input": 17931,
+            "cachedInput": 17664,
+            "otherInput": 267,
+            "output": 23,
+            "total": 17954
+          }
+        ],
+        "sum": {
+          "input": 68771,
+          "cachedInput": 63488,
+          "otherInput": 5283,
+          "output": 1099,
+          "total": 69870
+        }
+      },
+      "previousParentResponses": 5,
+      "parentTokensSaved": 24141,
+      "previousWorker": {
+        "cachedInput": 282880,
+        "otherInput": 21670,
+        "output": 3788,
+        "total": 308338
+      },
+      "currentWorker": {
+        "cachedInput": 248960,
+        "otherInput": 53732,
+        "output": 3673,
+        "total": 306365
+      },
+      "previousParentPrompt": {
+        "chars": 5679,
+        "ledgerRequirementsChars": 3043,
+        "embeddedChildTemplateChars": 1895
+      },
+      "discoveryOnlyResponses": 0
+    }
+  }
+}
