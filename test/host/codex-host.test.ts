@@ -544,6 +544,28 @@ describe('Codex native work skill contract', () => {
     for (const term of ['codex_ready_batch', 'codex_bootstrap', 'fork_turns: "none"', 'explicitly resumed']) expect(skill).toContain(term);
     expect(skill).not.toMatch(/launch_bind_child|launch_usage/);
   });
+  it('forwards a self-contained first dispatch call before the fresh child prompt', async () => {
+    const skill = readFileSync(path.join(host, 'skills/work/SKILL.md'), 'utf8');
+    const section = /^## Direct batch invocation\n([\s\S]+?)^## Fresh child prompt$/m.exec(skill)?.[1];
+    expect(section).toBeDefined();
+    for (const term of ['first dispatch action', 'without rereading the skill or enumerating tools', 'direct MCP client',
+      'JSON-escaped absolute path', 'free native child slots', 'executionProfile', 'waitMs', 'Stop on denial',
+      'empty batch', 'ambiguous spawn', 'full Fresh child prompt']) expect(section).toContain(term);
+    const source = /```js\n([\s\S]+?)\n```/.exec(section!)![1]!;
+    const calls: unknown[] = [];
+    const content = [{ type: 'text', text: '{"status":200,"batch":[]}' }];
+    const tools = { mcp__orchestrator_operator__codex_ready_batch: async (args: unknown) => {
+      calls.push(args);
+      return { content };
+    } };
+    const repo = '/selected/project "A"';
+    const displayed: unknown[] = [];
+    const example = source.replace('"<repo>"', JSON.stringify(repo)).replace('capacity: 1', 'capacity: 4');
+    const run = new Function('tools', 'text', 'return (async () => {' + example + '})()');
+    await run(tools, (value: unknown) => displayed.push(value));
+    expect(calls).toEqual([{ repo, capacity: 4 }]);
+    expect(displayed).toEqual([content]);
+  });
   it('gives the child a callable bootstrap and the common lifecycle arguments', async () => {
     const skill = readFileSync(path.join(host, 'skills/work/SKILL.md'), 'utf8');
     const prompt = skill.split('## Fresh child prompt')[1]!;
