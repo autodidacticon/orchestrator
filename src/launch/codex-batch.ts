@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { nativeBrief } from '../brief/compose.js';
 import { secretHash, secretMatchesHash } from '../agent/auth.js';
 import type { ApiResponse, Orchestrator } from '../loop/orchestrator.js';
 import { readCodexUsage, verifyCodexChild } from '../operator/codex-usage.js';
@@ -71,7 +72,7 @@ export async function codexBatch(o: Orchestrator, attachment: string, capacity: 
   return { status: 200, body: { batch: current, verdict: ready.body.verdict, preparing: outstanding().length } };
 }
 
-export async function bootstrapCodex(o: Orchestrator, id: string, bootstrap: string, child: string, env = process.env): Promise<ApiResponse> {
+export async function bootstrapCodex(o: Orchestrator, id: string, bootstrap: string, child: string, env = process.env, lifecycleHash?: string): Promise<ApiResponse> {
   const launch = o.store.getLaunch(id);
   const native = launch?.worker?.native;
   const authorized = () => launch && native && o.isActiveNativeClaim(launch) &&
@@ -82,7 +83,8 @@ export async function bootstrapCodex(o: Orchestrator, id: string, bootstrap: str
   if (!authorized()) return unauthorized();
   const bound = o.dispatchReceipt(id, launch.token, 'confirm', child, true);
   if (bound.status !== 200) return bound;
-  return { status: 200, body: { launchId: id, taskId: launch.taskId, worktree: launch.worktree,
+  if (lifecycleHash && /^[0-9a-f]{64}$/.test(lifecycleHash)) o.store.setKv('codex.lifecycle.' + id, lifecycleHash);
+  return { status: 200, body: { nativeBrief: nativeBrief(o.briefInput(launch)), launchId: id, taskId: launch.taskId, worktree: launch.worktree,
     briefPath: path.join(launch.worktree, '.orchestrator', 'brief.md'), commitPolicy: commitPolicyOf(launch) } };
 }
 

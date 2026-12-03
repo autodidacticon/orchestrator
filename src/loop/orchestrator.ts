@@ -4,7 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { secretEquals, secretHash } from '../agent/auth.js';
+import { secretEquals, secretHash, secretMatchesHash } from '../agent/auth.js';
 import { alwaysValid, type BriefValidator, noRemediation, type Remediator } from '../brief/validate.js';
 import { composeBrief, renewEveryMsOf } from '../brief/compose.js';
 import { remoteBrief } from '../launch/launch.js';
@@ -1931,7 +1931,15 @@ export class Orchestrator implements OrchestratorCore {
    * One agent operation. `opts.connected` tells whether the caller is still there to read the answer (the HTTP route
    * passes its socket's state); without it the caller is taken to be there.
    */
-  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
+  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
+    if (opts.boundChild !== undefined) {
+      const bound = this.store.getLaunch(launchId);
+      if (!bound || bound.worker?.native?.child !== opts.boundChild || !this.isActiveNativeClaim(bound) ||
+          !secretMatchesHash(token, this.store.getKv('codex.lifecycle.' + launchId))) {
+        return { status: 401, body: { error: 'unauthorized' } };
+      }
+      token = bound.token;
+    }
     const launch = this.authenticate(launchId, token);
     if (!launch) return { status: 401, body: { error: 'unauthorized' } };
     if (this.store.getKv('codex.bootstrap.' + launchId) && !launch.worker?.native?.child) return { status: 403, body: { error: 'Native child bootstrap required.' } };

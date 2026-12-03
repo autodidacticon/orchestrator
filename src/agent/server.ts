@@ -46,7 +46,7 @@ export class ApiServer {
         const token = bearer(req);
         // A block waiting for its answer is parked: a drain does not wait for it, and the agent asks again with the same
         // seq after the restart. See specs/operator-control "Container mode: in-flight requests drained".
-        return this.orch.agentCall(launchId as string, token, op as AgentOp, body, { onWait: () => this.park(req) });
+        return this.orch.agentCall(launchId as string, token, op as AgentOp, body, { boundChild: req.headers['x-orch-bound-child'] as string | undefined, onWait: () => this.park(req) });
       },
       'agent',
     );
@@ -55,7 +55,7 @@ export class ApiServer {
       /^\/v1\/launches\/([^/]+)\/inbox$/,
       async (req, _body, [launchId]) => {
         // The inbox removes the notices it hands out only while the caller is still there to read them. See specs/agent-protocol "Inbox notices handed out once".
-        return this.orch.agentCall(launchId as string, bearer(req), 'inbox', {}, { connected: () => !req.socket.destroyed });
+        return this.orch.agentCall(launchId as string, bearer(req), 'inbox', {}, { boundChild: req.headers['x-orch-bound-child'] as string | undefined, connected: () => !req.socket.destroyed });
       },
       'agent',
     );

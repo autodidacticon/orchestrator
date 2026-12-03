@@ -2,7 +2,7 @@
  * Operator MCP server. See specs/operator-mcp. A stdio server a host session
  * runs; every tool forwards to the daemon's HTTP routes. Never opens the store.
  */
-import { clientAuthHeaders } from '../agent/auth.js';
+import { clientAuthHeaders, secretHash } from '../agent/auth.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
@@ -678,6 +678,9 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
 
   // A receipt is private to this MCP connection and stable across retries of the same offer.
   const receiptSecret = randomUUID();
+  // Stable on bootstrap retry, private to this MCP transport, host thread, repository and launch.
+  const lifecycleGrant = (repo: string, child: string, launchId: string) =>
+    createHmac('sha256', receiptSecret).update(JSON.stringify(['codex.lifecycle', repo, child, launchId])).digest('hex');
   tool('dispatch_ready', {
     description: 'Poll ready work for the attached native host. Pass each offer and its private receipt to claim.',
     inputSchema: { capacity: z.number().int().nonnegative(), runner: z.enum(RUNNER_KINDS), executionProfile: z.record(z.unknown()).optional() },
@@ -742,7 +745,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   }, async (args, c, hostThread) => guarded(async () => {
     const child = threadIdSchema.safeParse(hostThread);
     if (!child.success) return { status: 409, body: { error: 'Missing calling Codex child identity.' } };
-    return c.call('POST', '/v1/dispatch/codex/bootstrap', { ...args, child: child.data });
+    return c.call('POST', '/v1/dispatch/codex/bootstrap', { ...args, child: child.data, lifecycleHash: secretHash(lifecycleGrant(await c.repo(), child.data, args.launchId)) });
   }));
   tool('launch_bind_child', {
     description: 'Coordinator: bind a fresh native child to its claimed launch, once per launch and once per child. Call immediately after spawn. Same binding is idempotent; another worker or coordinator is refused. Never reuse a child for another launch.',
@@ -815,11 +818,16 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         c.call('POST', `/v1/launches/${encodeURIComponent(a.launchId)}/release`, { reason: a.reason, ...(a.keep ? { keep: true } : {}), ...(a.headSha ? { headSha: a.headSha } : {}), ...(a.wipCommit ? { wipCommit: a.wipCommit } : {}) }),
       ),
   );
-  const scoped = { launchId: z.string(), token: z.string() };
-  const forwardLaunch = (c: RepoClient, op: 'heartbeat' | 'report' | 'block' | 'log' | 'inbox', launchId: string, token: string, body: Record<string, unknown>, timeoutMs = 30_000) =>
-    c.call(op === 'inbox' ? 'GET' : 'POST', `/v1/launches/${encodeURIComponent(launchId)}/${op}`, body, timeoutMs, { authorization: `Bearer ${token}` });
-  tool('launch_heartbeat', { description: 'Worker: renew the lease and report progress text for a claimed launch. Call it at least every lease.renewEveryMs from the claim (a third of the lease TTL), also while a long command runs in the background.', inputSchema: { ...scoped, progress: z.string().optional() } }, async ({ launchId, token, ...body }, c) =>
-    guarded(() => forwardLaunch(c, 'heartbeat', launchId, token, body)),
+  const scoped = { launchId: z.string(), token: z.string().optional().describe('Omit after native Codex bootstrap.') };
+  const forwardLaunch = async (c: RepoClient, hostThread: unknown, op: 'heartbeat' | 'report' | 'block' | 'log' | 'inbox', launchId: string, token: string | undefined, body: Record<string, unknown>, timeoutMs = 30_000) => {
+    const child = threadIdSchema.safeParse(hostThread);
+    if (token === undefined && !child.success) return { status: 403, body: { error: 'A bound Codex child or launch token is required.' } };
+    const headers: Record<string, string> = token !== undefined ? { authorization: `Bearer ${token}` } :
+      { authorization: `Bearer ${lifecycleGrant(await c.repo(), child.data!, launchId)}`, 'x-orch-bound-child': child.data! };
+    return c.call(op === 'inbox' ? 'GET' : 'POST', `/v1/launches/${encodeURIComponent(launchId)}/${op}`, body, timeoutMs, headers);
+  };
+  tool('launch_heartbeat', { description: 'Worker: renew the lease and report progress text for a claimed launch. Call it at least every lease.renewEveryMs from the claim (a third of the lease TTL), also while a long command runs in the background.', inputSchema: { ...scoped, progress: z.string().optional() } }, async ({ launchId, token, ...body }, c, hostThread) =>
+    guarded(() => forwardLaunch(c, hostThread, 'heartbeat', launchId, token, body)),
   );
   tool(
     'launch_report',
@@ -847,7 +855,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         whatWouldUnblock: z.string().optional(),
       },
     },
-    async ({ launchId, token, ...body }, c) => guarded(() => forwardLaunch(c, 'report', launchId, token, body)),
+    async ({ launchId, token, ...body }, c, hostThread) => guarded(() => forwardLaunch(c, hostThread, 'report', launchId, token, body)),
   );
   tool(
     'launch_block',
@@ -861,21 +869,21 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         options: z.array(z.string()).optional(),
       },
     },
-    async ({ launchId, token, ...body }, c) =>
+    async ({ launchId, token, ...body }, c, hostThread) =>
       guarded(async () => {
         try {
-          return await forwardLaunch(c, 'block', launchId, token, body, WAIT_CAP_MS);
+          return await forwardLaunch(c, hostThread, 'block', launchId, token, body, WAIT_CAP_MS);
         } catch (err) {
           if (err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError')) return { status: 200, body: { pending: true, seq: body['seq'] } };
           throw err;
         }
       }),
   );
-  tool('launch_inbox', { description: 'Worker: pending notices for a claimed launch (stuck, nudge, baseMoved, payloadChanged).', inputSchema: scoped }, async ({ launchId, token }, c) =>
-    guarded(() => forwardLaunch(c, 'inbox', launchId, token, {})),
+  tool('launch_inbox', { description: 'Worker: pending notices for a claimed launch (stuck, nudge, baseMoved, payloadChanged).', inputSchema: scoped }, async ({ launchId, token }, c, hostThread) =>
+    guarded(() => forwardLaunch(c, hostThread, 'inbox', launchId, token, {})),
   );
-  tool('launch_log', { description: 'Worker: append a log line to a claimed launch.', inputSchema: { ...scoped, text: z.string(), seq: z.number().int().optional() } }, async ({ launchId, token, ...body }, c) =>
-    guarded(() => forwardLaunch(c, 'log', launchId, token, body)),
+  tool('launch_log', { description: 'Worker: append a log line to a claimed launch.', inputSchema: { ...scoped, text: z.string(), seq: z.number().int().optional() } }, async ({ launchId, token, ...body }, c, hostThread) =>
+    guarded(() => forwardLaunch(c, hostThread, 'log', launchId, token, body)),
   );
 
   const transport = new StdioServerTransport();

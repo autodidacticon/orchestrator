@@ -372,7 +372,8 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     return codexBatch(orch, attachment, Number(body.capacity), body.executionProfile, bearerOf(req));
   }, 'worker');
   server.addRoute('POST', /^\/v1\/dispatch\/codex\/bootstrap$/, async (_req, body) =>
-    bootstrapCodex(orch, String(body.launchId), String(body.bootstrap), String(body.child)), 'worker');
+    bootstrapCodex(orch, String(body.launchId), String(body.bootstrap), String(body.child), process.env,
+      typeof body.lifecycleHash === 'string' ? body.lifecycleHash : undefined), 'worker');
   server.addRoute('POST', /^\/v1\/dispatch\/ready$/, async (req, body) => {
     if (!orch.hasGraph()) return { status: 409, body: { error: 'graph not loaded' } };
     const header = req.headers['x-orch-attachment'];

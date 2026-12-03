@@ -150,8 +150,8 @@ child.on('exit', code => process.exit(code ?? 1));
             prompt = f"""Work the disposable A+B then C graph in {work}. You are its already-attached native
 coordinator. Get the first codex_ready_batch with capacity 2 and waitMs 20000. Spawn once per offer using the
 exact task_name, model, reasoning_effort and fork_turns none. Give each child only its launchId, bootstrap
-and repository and these instructions: Call codex_bootstrap first, then read the brief and token inside
-the returned worktree, write its one task file there and call launch_report seq 1 kind submit with
+and repository and these instructions: Call codex_bootstrap first and use its inline nativeBrief. Write the task file in
+the returned worktree and call launch_report without a token, seq 1 kind submit, with
 criterion 1 evidence. Daemon commits. Finish immediately on success. Never message the parent.
 After spawning A and B, call codex_ready_batch once with waitMs 85000. Spawn C, then end your turn.
 Do not poll, claim, bind, perform status checks, wait for C or react to routine child progress/completion.

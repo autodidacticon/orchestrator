@@ -28,7 +28,7 @@ async function connect(env: Record<string, string>) {
 }
 describe('native Codex through the real stdio MCP server', () => {
   it('receives and redeems private batch references through per-chat MCP servers', async () => {
-    h = await makeSlice({ kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }', config: { runner: { mode: 'pull' } } });
+    h = await makeSlice({ kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], scope: [src/a], description: "Shared format v1", acceptanceCriteria: [a] }', config: { runner: { mode: 'pull' } } });
     const env = { ...process.env as Record<string, string>, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex'), CODEX_THREAD_ID: parent };
     vi.stubEnv('CODEX_HOME', env.CODEX_HOME);
     client = await connect(env);
@@ -52,8 +52,44 @@ describe('native Codex through the real stdio MCP server', () => {
       ];
       writeFileSync(path.join(dir, 'rollout-test-' + child + '.jsonl'), rows.map(row => JSON.stringify(row)).join('\n') + '\n');
       const args = { launchId: offer.launchId, bootstrap: offer.bootstrap };
-      expect(await tool('codex_bootstrap', args, leaf, child)).toMatchObject({ status: 200, worktree: h.store.getLaunch(offer.launchId)?.worktree });
-      expect(await tool('codex_bootstrap', args, client)).toMatchObject({ status: 403 });
+      const launch = h.store.getLaunch(offer.launchId)!;
+      const calls = vi.spyOn(h.orch, 'agentCall');
+      const transcript: string[] = [];
+      const invoke = async (name: string, params: Record<string, unknown>, thread = child) => {
+        transcript.push(JSON.stringify({ name, params }));
+        const response = await tool(name, params, leaf, thread);
+        transcript.push(JSON.stringify(response));
+        return response;
+      };
+      const scope = { launchId: offer.launchId };
+      expect(await invoke('launch_heartbeat', scope)).toMatchObject({ status: 401 });
+      const bound = await invoke('codex_bootstrap', args);
+      expect(bound).toMatchObject({ status: 200, worktree: launch.worktree });
+      for (const part of ['src/a', 'Shared format v1', '1. a', 'Assigned check: true', 'Dependencies: none', 'every 1666ms', 'The daemon commits', launch.worktree, launch.branch]) {
+        expect(bound.nativeBrief).toContain(part);
+      }
+      expect(await invoke('codex_bootstrap', args)).toEqual(bound);
+      expect(await invoke('codex_bootstrap', args, parent)).toMatchObject({ status: 403 });
+      expect(await invoke('launch_heartbeat', scope, parent)).toMatchObject({ status: 401 });
+      expect(await tool('launch_heartbeat', scope, client, child)).toMatchObject({ status: 401 });
+      expect(await invoke('launch_heartbeat', { launchId: 'different-launch' })).toMatchObject({ status: 401 });
+      expect(await invoke('launch_heartbeat', scope)).toMatchObject({ status: 200 });
+      expect(await invoke('launch_inbox', scope)).toMatchObject({ status: 200 });
+      const question = { ...scope, seq: 1, kind: 'needsDecision', message: 'Which format?' };
+      const waiting = invoke('launch_block', question);
+      await h.waitFor(() => h.orch.entry('A').status.kind === 'waiting');
+      await tool('answer', { task: 'A', text: 'v1' });
+      await h.orch.tick();
+      expect(await waiting).toMatchObject({ status: 200, answer: 'v1' });
+      expect(await invoke('launch_block', question)).toMatchObject({ status: 200, answer: 'v1' });
+      expect(await invoke('launch_log', { ...scope, seq: 2, text: 'Confirmed format' })).toMatchObject({ status: 200 });
+      expect(await invoke('launch_report', { ...scope, seq: 3, kind: 'submit', summary: 'Verified', noChanges: { justification: 'fixture' },
+        acceptance: [{ criterion: '1', evidence: 'confirmed format' }] })).toMatchObject({ status: 200 });
+      expect(await invoke('launch_heartbeat', scope)).toMatchObject({ status: 401 });
+      expect(transcript.join('\n')).not.toContain(launch.token);
+      const grant = calls.mock.calls.find(([, , op, , options]) => op === 'report' && options?.boundChild === child)![1];
+      expect(grant).toMatch(/^[a-f0-9]{64}$/);
+      expect(transcript.join('\n')).not.toContain(grant);
     } finally { vi.unstubAllEnvs(); await leaf.close(); }
   });
   it('renews across silence/questions, accounts once and releases on close', async () => {

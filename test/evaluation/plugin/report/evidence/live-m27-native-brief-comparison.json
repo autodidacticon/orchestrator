@@ -1,0 +1,252 @@
+{
+  "schema": "orchestrator.benchmark.native-brief/v1",
+  "runs": {
+    "m26": {
+      "oneWorker": {
+        "recordSha256": "637975ed6753fdd021f55d529e6d134f5586212119f4b2ec52ee4a46802291a6",
+        "workers": {
+          "AB": {
+            "markdownBriefChars": 9270,
+            "markdownShellOutputChars": 9425,
+            "machineBriefChars": 4743,
+            "nativeBriefChars": 0,
+            "fullRequirementsReads": 1,
+            "fullMachineBriefReads": 1,
+            "launchCredentialInOutputs": 1,
+            "launchCredentialInCalls": 1,
+            "entryInput": 18908,
+            "firstEditInput": 27371,
+            "input": 196430,
+            "cachedInput": 179968,
+            "otherInput": 16462,
+            "output": 2381,
+            "inputGrowthBeforeFirstEdit": 8463,
+            "schemaOutputChars": 6897
+          }
+        },
+        "allParticipants": {
+          "input": 266801,
+          "cachedInput": 244352,
+          "output": 2924,
+          "otherInput": 22449
+        },
+        "publication": {
+          "AB": [
+            "published"
+          ]
+        },
+        "gradedCommit": "8e2eb1612724a71248e1d790739363c99c93ffb9",
+        "publicPassed": true,
+        "heldPassed": 12,
+        "heldFailed": 0,
+        "grade": "passed",
+        "pluginRevision": {
+          "kind": "checkout",
+          "sha": "42652878bbcc6816e6296950d308e6db1ec6967e",
+          "dirty": false
+        }
+      },
+      "twoWorkers": {
+        "recordSha256": "7cf6ead60e991e2c812da31196ed31b724feaae4718c4a2d1431c0a073c923c6",
+        "workers": {
+          "A": {
+            "markdownBriefChars": 8633,
+            "markdownShellOutputChars": 8789,
+            "machineBriefChars": 3781,
+            "nativeBriefChars": 0,
+            "fullRequirementsReads": 1,
+            "fullMachineBriefReads": 1,
+            "launchCredentialInOutputs": 1,
+            "launchCredentialInCalls": 1,
+            "entryInput": 18908,
+            "firstEditInput": 26404,
+            "input": 190384,
+            "cachedInput": 169856,
+            "otherInput": 20528,
+            "output": 1803,
+            "inputGrowthBeforeFirstEdit": 7496,
+            "schemaOutputChars": 6897
+          },
+          "B": {
+            "markdownBriefChars": 8670,
+            "markdownShellOutputChars": 8826,
+            "machineBriefChars": 4043,
+            "nativeBriefChars": 0,
+            "fullRequirementsReads": 1,
+            "fullMachineBriefReads": 1,
+            "launchCredentialInOutputs": 1,
+            "launchCredentialInCalls": 1,
+            "entryInput": 18913,
+            "firstEditInput": 26491,
+            "input": 191862,
+            "cachedInput": 181504,
+            "otherInput": 10358,
+            "output": 2149,
+            "inputGrowthBeforeFirstEdit": 7578,
+            "schemaOutputChars": 6897
+          }
+        },
+        "allParticipants": {
+          "input": 471713,
+          "cachedInput": 434560,
+          "output": 4813,
+          "otherInput": 37153
+        },
+        "publication": {
+          "A": [
+            "published"
+          ],
+          "B": [
+            "published"
+          ]
+        },
+        "gradedCommit": "ac635f30873dfb847c222685ebeb5229a8f94d8f",
+        "publicPassed": true,
+        "heldPassed": 12,
+        "heldFailed": 0,
+        "grade": "passed",
+        "pluginRevision": {
+          "kind": "checkout",
+          "sha": "42652878bbcc6816e6296950d308e6db1ec6967e",
+          "dirty": false
+        }
+      }
+    },
+    "m27": {
+      "oneWorker": {
+        "recordSha256": "5e13f030b3734ef6adc6a78f2a7b953a416b4e85812313782e5e870c6d9d90b0",
+        "workers": {
+          "AB": {
+            "markdownBriefChars": 9272,
+            "markdownShellOutputChars": 15462,
+            "machineBriefChars": 0,
+            "nativeBriefChars": 3611,
+            "fullRequirementsReads": 1,
+            "fullMachineBriefReads": 0,
+            "launchCredentialInOutputs": 0,
+            "launchCredentialInCalls": 0,
+            "entryInput": 19036,
+            "firstEditInput": 25233,
+            "input": 174985,
+            "cachedInput": 155136,
+            "otherInput": 19849,
+            "output": 2811,
+            "inputGrowthBeforeFirstEdit": 6197,
+            "schemaOutputChars": 0
+          }
+        },
+        "allParticipants": {
+          "input": 247583,
+          "cachedInput": 221056,
+          "output": 3504,
+          "otherInput": 26527
+        },
+        "publication": {
+          "AB": [
+            "published"
+          ]
+        },
+        "gradedCommit": "2a81635fceea0729cfbbb18283286f0067f8de2a",
+        "publicPassed": true,
+        "heldPassed": 12,
+        "heldFailed": 0,
+        "grade": "passed",
+        "pluginRevision": {
+          "kind": "checkout",
+          "sha": "5a837d7c64b09adce37e90bc4b9cdd6aed9f1a9f",
+          "dirty": false
+        }
+      },
+      "twoWorkers": {
+        "recordSha256": "0469684272edd83c4c38363258abb1a99a5a4adf98da96adf4e5b8f9308e2be2",
+        "workers": {
+          "A": {
+            "markdownBriefChars": 8635,
+            "markdownShellOutputChars": 13377,
+            "machineBriefChars": 0,
+            "nativeBriefChars": 3011,
+            "fullRequirementsReads": 1,
+            "fullMachineBriefReads": 0,
+            "launchCredentialInOutputs": 0,
+            "launchCredentialInCalls": 0,
+            "entryInput": 19027,
+            "firstEditInput": 24636,
+            "input": 189375,
+            "cachedInput": 163328,
+            "otherInput": 26047,
+            "output": 2199,
+            "inputGrowthBeforeFirstEdit": 5609,
+            "schemaOutputChars": 0
+          },
+          "B": {
+            "markdownBriefChars": 8672,
+            "markdownShellOutputChars": 13258,
+            "machineBriefChars": 0,
+            "nativeBriefChars": 3048,
+            "fullRequirementsReads": 1,
+            "fullMachineBriefReads": 0,
+            "launchCredentialInOutputs": 0,
+            "launchCredentialInCalls": 0,
+            "entryInput": 19024,
+            "firstEditInput": 24553,
+            "input": 189630,
+            "cachedInput": 180992,
+            "otherInput": 8638,
+            "output": 2367,
+            "inputGrowthBeforeFirstEdit": 5529,
+            "schemaOutputChars": 0
+          }
+        },
+        "allParticipants": {
+          "input": 471096,
+          "cachedInput": 429568,
+          "output": 5750,
+          "otherInput": 41528
+        },
+        "publication": {
+          "A": [
+            "published"
+          ],
+          "B": [
+            "published"
+          ]
+        },
+        "gradedCommit": "09a04d09956b6f1b12702fbaf1ffb18e36a5e3fb",
+        "publicPassed": true,
+        "heldPassed": 12,
+        "heldFailed": 0,
+        "grade": "passed",
+        "pluginRevision": {
+          "kind": "checkout",
+          "sha": "5a837d7c64b09adce37e90bc4b9cdd6aed9f1a9f",
+          "dirty": false
+        }
+      }
+    }
+  },
+  "inputs": {
+    "fixture": "ledger-roundtrip",
+    "startCommit": "6371983f56c17289a3296032706d7aea664e5b3f",
+    "startTree": "c8786fdc6050970bd16054d795fb9ef1fa246663",
+    "requirementsSha256": "8fcd19274a2afa0c2cafad39e5d0d95a104b18b6c36ba27f8e22df9dffb42b39",
+    "model": "gpt-6-astra",
+    "effort": "low",
+    "budget": {
+      "tokens": 3000000
+    },
+    "hiddenCheck": {
+      "sha256": "20955ce1ed0f29f994031b9b203405c81082918551328b6e49a5ab9616503b25",
+      "pinnedCommit": "6371983f56c17289a3296032706d7aea664e5b3f"
+    },
+    "deadlineMs": 1500000
+  },
+  "method": {
+    "comparison": "One grouped and one split live ledger-roundtrip run per revision, same inputs below. M27 includes the nativeBrief and private lifecycle changes plus the sibling bootstrap prompt. The measured intermediate wording precedes the final targeted lookup and lease interval guidance.",
+    "characters": "Decoded JavaScript string lengths. Markdown runs from its title through its last recovery bullet (terminal newline excluded). Machine JSON counts the original printed object. Native brief counts its inline value. Schema totals are the separately measured serialized discovery results. Shell output length includes other concatenated files and command output.",
+    "reads": "Full source requirements matched verbatim in shell output. Repeated references in task instructions are not reads. Each machine brief contains the launch ID, token field, task and criteria. Credential counts compare model tool arguments and results with that fixture launch token, without exporting it.",
+    "tokens": "Count each bound worker\u2019s distinct runtime response ID once. First edit is the response issuing the first source write under src/, excluding worktree permission probes. Other input equals input less cached input. allParticipants includes the coordinator. No conversion from characters to tokens.",
+    "replay": "Apply the archived M26 native-session driver patch to the matching harness and substitute the installed candidate fresh-child prompt. Use independently signed-in disposable profiles. In a network-disabled, read-only Node 22 container, run ../native-brief-metrics.mjs with read-only mounts of the arm\u2019s codex-home/sessions at /sessions, orch-home at /state and the pinned ledger requirements at /requirements.md, and a private tmpfs at /tmp. Only sanitized counts are emitted."
+  },
+  "measuredComposeSha256": "e145a4944c50a2cf63879d4d9649a508be3864a603063612f61595b42a83d1a9",
+  "submittedComposeSha256": "44ff4c7522dfb3c7751adcf96fc6c45fade619b9366ca04dc8ee44aff715a6e3"
+}

@@ -162,6 +162,54 @@ export function acceptanceCriteriaOf(payload: Record<string, unknown>): string[]
   return [];
 }
 
+function dependencyLines(input: BriefInput): string[] {
+  const lines: string[] = [];
+  if (!input.depReports.length) lines.push('- none');
+  for (const d of input.depReports) {
+    if (d.external) {
+      lines.push(`- **${d.taskId}**${d.external.title ? ` (${d.external.title})` : ''} is outside this run and is ${d.external.done ? 'done' : 'not done'}. Its work was not produced by an agent here; look at the repository for what it delivered.`);
+    } else if (d.cancelled) {
+      lines.push(`- **${d.taskId}** was cancelled: ${d.cancelled.reason}. Its work does not exist; plan accordingly.`);
+    } else if (d.report) {
+      const b = d.report.body;
+      lines.push(`- **${d.taskId}**: ${String(b['summary'] ?? '')}`);
+      for (const key of ['interfaces', 'decisions', 'deviations'] as const) {
+        const arr = b[key];
+        if (Array.isArray(arr) && arr.length) lines.push(`  - ${key}: ${arr.map(String).join('; ')}`);
+      }
+    } else {
+      lines.push(`- **${d.taskId}**: no completion report available; see \`git log ${input.integrationBranch}\`.`);
+    }
+  }
+  return lines;
+}
+
+/** The verified native child receives this task view inline. The full Markdown stays available for recovery. */
+export function nativeBrief(input: BriefInput): string {
+  const { node, launch } = input;
+  const scope = scopeOf(node);
+  const criteria = acceptanceCriteriaOf(node.payload);
+  const lines = [
+    `# ${node.id}: ${node.payload.title ?? node.id}`,
+    `Worktree: ${launch.worktree} (branch ${launch.branch}). ${input.runner?.commitPolicy === 'daemon' ? 'The daemon commits your changes.' : 'Commit your changes before submitting.'}`,
+    scope ? 'Owned paths: ' + scope.join(', ') : 'Scope: the task described below.',
+    String(node.payload.description ?? ''),
+    'Acceptance criteria:', ...criteria.map((c, i) => `${i + 1}. ${c}`),
+    input.depReports.length ? 'Dependencies:\n' + dependencyLines(input).join('\n') : 'Dependencies: none.',
+    input.prepareCommand && `Preparation already ran: ${input.prepareCommand}`,
+    'Assigned check: ' + (input.checkCommand ?? "the project’s documented test suite"),
+    Array.isArray(node.payload.integrationCriteria) && node.payload.integrationCriteria.length > 0 &&
+      'Milestone integration checks run after assembly. Submit once your assigned criteria and check pass.',
+    'Start with the owned source and its tests. This brief includes your shared contract and assigned requirements. Look up a specific source requirement only to resolve an ambiguity.',
+    input.leaseTtlMs && `Call launch_heartbeat at least every ${seconds(renewEveryMsOf(input.leaseTtlMs))} during long steps. Check launch_inbox after long steps.`,
+    existsSync(path.join(launch.worktree, 'openspec')) && 'Record spec changes in openspec/changes and validate them.',
+    input.carry && Object.keys(input.carry).length > 0 && 'Read the previous-attempt context in .orchestrator/brief.md before editing.',
+    launch.binding && 'See the Execution profile section of .orchestrator/brief.md for the negotiated profile.',
+    'Submit with launch_report, kind submit, seq 1 (or next sequence). Give one acceptance entry per criterion using its number as a string and specific evidence. Omit token on bound launch tools. Ask human questions with launch_block. For exceptional sandbox or recovery details, look up the relevant section of .orchestrator/brief.md. Keep brief.json private.',
+  ];
+  return lines.filter(Boolean).join('\n\n');
+}
+
 export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdown: string; json: BriefJson } {
   const { launch, node } = input;
   const criteria = acceptanceCriteriaOf(node.payload);
@@ -300,23 +348,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
     '',
   );
   lines.push('## Dependencies', '');
-  if (!input.depReports.length) lines.push('- none');
-  for (const d of input.depReports) {
-    if (d.external) {
-      lines.push(`- **${d.taskId}**${d.external.title ? ` (${d.external.title})` : ''} is outside this run and is ${d.external.done ? 'done' : 'not done'}. Its work was not produced by an agent here; look at the repository for what it delivered.`);
-    } else if (d.cancelled) {
-      lines.push(`- **${d.taskId}** was cancelled: ${d.cancelled.reason}. Its work does not exist; plan accordingly.`);
-    } else if (d.report) {
-      const b = d.report.body;
-      lines.push(`- **${d.taskId}**: ${String(b['summary'] ?? '')}`);
-      for (const key of ['interfaces', 'decisions', 'deviations'] as const) {
-        const arr = b[key];
-        if (Array.isArray(arr) && arr.length) lines.push(`  - ${key}: ${arr.map(String).join('; ')}`);
-      }
-    } else {
-      lines.push(`- **${d.taskId}**: no completion report available; see \`git log ${input.integrationBranch}\`.`);
-    }
-  }
+  lines.push(...dependencyLines(input));
   lines.push('');
   if (input.carry && Object.keys(input.carry).length) {
     lines.push('## Context from previous attempts', '');
