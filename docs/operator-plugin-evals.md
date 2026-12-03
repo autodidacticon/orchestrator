@@ -68,6 +68,18 @@ npm test -- test/evaluation/plugin/report/scorecard.test.ts
 
 ## Orchestration value on the ledger task
 
+### M28 native Codex dispatch
+
+All three arms passed the public suite and all 12 hidden checks with zero retries at review revision `ae05e935`. Each used the same ledger fixture, `gpt-6-astra` at low effort, a 3,000,000-token cap and a 25-minute deadline.
+
+| Arm | Parent tokens | Coding tokens | Total tokens | Relative to solo | Agent time | Setup time |
+|---|---:|---:|---:|---:|---:|---:|
+| Single Codex agent | — | 111,411 | 111,411 | 1.00× | 74.305 s | 0.385 s |
+| Native parent + one worker | 51,269 | 136,134 | 187,403 | 1.68× | 84.989 s | 98.986 s |
+| Native parent + two workers | 69,870 | 306,365 | 376,235 | 3.38× | 97.625 s | 91.364 s |
+
+Both parents called the ready-batch tool first. The coding agents received the ledger requirements, and the parents received only routing and dispatch instructions. Compared with M27, parent usage fell from 73,639 to 51,269 tokens with one worker (30.4%) and from 94,011 to 69,870 with two (25.7%). The single matched repeat per revision measures both prompt changes together. [M27 baseline](../test/evaluation/plugin/report/evidence/live-m27-v1-triplet.jsonl) · [M28 benchmark evidence](../test/evaluation/plugin/report/evidence/live-m28-v1-triplet.jsonl) · [Parent token attribution](../test/evaluation/plugin/report/evidence/live-m28-v1-parent-attribution.json) · [Replay instructions](benchmark-compare.md#native-dispatch-replay-m28)
+
 ### M26 candidate with native Codex session workers
 
 All three arms passed the public suite and all 12 hidden checks on December 3, 2026. A single agent used 131,308 tokens. Delivering both modules through one native worker used 2.05× as many tokens. Splitting the modules between two native workers used 3.63× as many. All three worker submissions published on their first attempt. [Matched records, runtime traces and published revisions](../test/evaluation/plugin/report/evidence/live-m26-native-candidate-triplet.jsonl)
