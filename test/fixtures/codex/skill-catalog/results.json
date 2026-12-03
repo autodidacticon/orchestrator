@@ -1,0 +1,194 @@
+{
+  "version": "codex-cli 0.171.0",
+  "model": "gpt-6.2-sol",
+  "effort": "low",
+  "budgetSeconds": 240,
+  "probes": {
+    "stock": {
+      "catalog": {
+        "entries": 21,
+        "entryChars": 3213,
+        "targetVisible": true
+      },
+      "spawnFields": [
+        "fork_turns",
+        "message",
+        "model",
+        "reasoning_effort",
+        "task_name"
+      ],
+      "spawnAdditionalProperties": false
+    },
+    "short": {
+      "catalog": {
+        "entries": 0,
+        "entryChars": 0,
+        "targetVisible": false
+      },
+      "spawnFields": [
+        "fork_turns",
+        "message",
+        "model",
+        "reasoning_effort",
+        "task_name"
+      ],
+      "spawnAdditionalProperties": false
+    }
+  },
+  "cases": [
+    {
+      "arm": "stock",
+      "task": "arithmetic",
+      "exit": 0,
+      "parent": "01a23d15-439e-7002-8814-5a70f3956ce5",
+      "forkTurns": "none",
+      "exactTaskRequested": true,
+      "summary": {
+        "child": "01a23d15-566e-7451-adff-110760711ecb",
+        "turn": "01a23d15-5680-7720-9c3e-ac39d9f99e43",
+        "model": "gpt-6.2-sol",
+        "effort": "low",
+        "approval": "never",
+        "sandbox": "workspace-write",
+        "projectInstructionsInHistory": true,
+        "childCatalog": {
+          "entries": 54,
+          "entryChars": 14666,
+          "targetVisible": true
+        },
+        "correct": true,
+        "responses": 1,
+        "firstInput": 19728,
+        "cachedInput": 0,
+        "otherInput": 19728,
+        "output": 8,
+        "seconds": 4.978,
+        "calls": [],
+        "observations": []
+      }
+    },
+    {
+      "arm": "short",
+      "task": "arithmetic",
+      "exit": 0,
+      "parent": "01a23d15-7464-78c2-9436-47e72090136b",
+      "summary": {
+        "child": "01a23d15-87ba-72a0-aa19-13844994f33c",
+        "turn": "01a23d15-87c4-74b0-a6a7-8f6b949be65c",
+        "model": "gpt-6.2-sol",
+        "effort": "low",
+        "approval": "never",
+        "sandbox": "workspace-write",
+        "projectInstructionsInHistory": true,
+        "childCatalog": {
+          "entries": 0,
+          "entryChars": 0,
+          "targetVisible": false
+        },
+        "correct": true,
+        "responses": 1,
+        "firstInput": 15712,
+        "cachedInput": 13440,
+        "otherInput": 2272,
+        "output": 8,
+        "seconds": 3.197,
+        "calls": [],
+        "observations": []
+      },
+      "forkTurns": "none",
+      "exactTaskRequested": true
+    },
+    {
+      "arm": "short",
+      "task": "receipt",
+      "exit": 0,
+      "parent": "01a23d15-9ecf-7932-81db-693811e0d5b1",
+      "summary": {
+        "child": "01a23d15-b492-7182-9bf6-5b5dc1348673",
+        "turn": "01a23d15-b4a3-7be3-9d9f-cf4b715b13e6",
+        "model": "gpt-6.2-sol",
+        "effort": "low",
+        "approval": "never",
+        "sandbox": "workspace-write",
+        "projectInstructionsInHistory": true,
+        "childCatalog": {
+          "entries": 0,
+          "entryChars": 0,
+          "targetVisible": false
+        },
+        "correct": true,
+        "responses": 3,
+        "firstInput": 15720,
+        "cachedInput": 45184,
+        "otherInput": 2811,
+        "output": 135,
+        "seconds": 9.637,
+        "calls": [
+          {
+            "tool": "exec",
+            "operations": [
+              "lookup"
+            ]
+          },
+          {
+            "tool": "exec",
+            "operations": [
+              "read",
+              "names-target"
+            ]
+          }
+        ],
+        "observations": [
+          "lookup",
+          "target-locator-returned",
+          "read+names-target",
+          "instruction-body-returned"
+        ]
+      },
+      "forkTurns": "none",
+      "exactTaskRequested": true
+    },
+    {
+      "arm": "stock",
+      "task": "receipt",
+      "exit": 0,
+      "parent": "01a23d15-e4c1-74a1-92b8-d602bc8d8a65",
+      "summary": {
+        "child": "01a23d15-f8f1-77b3-8e4f-5767cb432ce9",
+        "turn": "01a23d15-f8fc-7ca3-a2ef-9e71d43080ef",
+        "model": "gpt-6.2-sol",
+        "effort": "low",
+        "approval": "never",
+        "sandbox": "workspace-write",
+        "projectInstructionsInHistory": true,
+        "childCatalog": {
+          "entries": 54,
+          "entryChars": 14666,
+          "targetVisible": true
+        },
+        "correct": true,
+        "responses": 2,
+        "firstInput": 19736,
+        "cachedInput": 33024,
+        "otherInput": 6633,
+        "output": 88,
+        "seconds": 6.237,
+        "calls": [
+          {
+            "tool": "exec",
+            "operations": [
+              "read",
+              "names-target"
+            ]
+          }
+        ],
+        "observations": [
+          "read+names-target",
+          "instruction-body-returned"
+        ]
+      },
+      "forkTurns": "none",
+      "exactTaskRequested": true
+    }
+  ]
+}
