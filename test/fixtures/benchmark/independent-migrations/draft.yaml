@@ -1,0 +1,14 @@
+contract: Both storage engines must expose the same versioned snapshot API.
+components:
+  - name: sqlite
+    scope: [src/sqlite/**]
+    checkCommand: node check.mjs sqlite
+    work: substantial
+    assumption: The page-format migration, recovery implementation and compatibility suite are independent of the object-store implementation.
+    estimatedMinutes: 35
+  - name: object-store
+    scope: [src/object-store/**]
+    checkCommand: node check.mjs object-store
+    work: substantial
+    assumption: Multipart upload, resumable recovery and object-version tests can proceed against the agreed API.
+    estimatedMinutes: 45

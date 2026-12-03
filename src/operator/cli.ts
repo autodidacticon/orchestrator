@@ -25,6 +25,8 @@
  * is the opencode.dataDir leaf, not a store location; with --url or ORCH_URL any other value is refused.
  */
 import { clientAuthHeaders } from '../agent/auth.js';
+import { readFile } from 'node:fs/promises';
+import { previewWorkers } from './plan-workers.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
@@ -91,6 +93,7 @@ export async function call(base: string, method: 'GET' | 'POST' | 'PUT', route: 
 
 export const USAGE = `orchestrator-ctl: operate a running orchestrator.
 
+  orchestrator-ctl plan-workers <draft.yaml>       compare grouped and split work before graph submission (offline)
   orchestrator-ctl run [--repo <path> | --run-id <id>] [--destination this-session|headless|remote-pool] [--path <graph> | --content <yaml> | --nodes <json>] [--fallback headless]
   orchestrator-ctl start [--repo <path>] [--set key=value]...   legacy daemon control: start the daemon for a repository (idempotent);
                                                --set checkCommand=..., integrationBranch=..., capacity=..., allowedTools=..., runnerCommand=...,
@@ -243,6 +246,14 @@ function refuseNamedTwice(namings: Naming[]): void {
 
 export async function runCli(argv: string[]): Promise<CliResult> {
   if (argv.includes('--help') || argv.includes('-h') || argv.length === 0) {
+    if (argv[0] === 'plan-workers') return { status: 0, body: { usage:
+      'orchestrator-ctl plan-workers <draft.yaml>\n' +
+      'Describe independent, unassigned components at one fork and join. Use YAML or JSON:\n' +
+      'contract: common interchange format\ncomponents:\n' +
+      '  - { name: encode, scope: [encoder.ts], checkCommand: npm run test:encode, work: small, assumption: reference codec exists }\n' +
+      '  - { name: decode, scope: [decoder.ts], checkCommand: npm run test:decode, work: small, assumption: same format }\n' +
+      'work: small | substantial | unknown. Optional estimatedMinutes on every component compares ideal durations.\n',
+    } };
     return { status: 0, body: { usage: USAGE } };
   }
   const { values, positionals } = parseArgs({
@@ -296,6 +307,11 @@ export async function runCli(argv: string[]): Promise<CliResult> {
     },
   });
   const [cmd, a, ...rest] = positionals;
+  if (cmd === 'plan-workers') {
+    if (!a || rest.length) return { status: 400, body: { error: 'Pass one worker planning draft path.' } };
+    const content = await readFile(path.resolve(values.repo ?? '.', a), 'utf8');
+    return { status: 200, body: previewWorkers(content) };
+  }
   if (cmd === 'run') {
     const id = values['run-id'];
     const env = process.env;

@@ -17,6 +17,8 @@ pass it as `threadId`. Other hosts omit that field. A verified native attachment
 itself and a standalone client defaults to headless. An explicit destination or
 `runner.destination` in orchestrator.yaml takes precedence on a new run.
 
+When authoring a new native graph, compare the components that share a contract and can start and finish at the same dependency boundaries. Show one worker covering their checks and separate workers covering each check. Use the read-only `orchestrator-ctl plan-workers <draft.yaml>` preview for small shared-contract work or substantial independent branches. State the basis and expected critical-path saving. Keep submitted graphs, tracker issues, owners and dependencies as supplied.
+
 Pass a supplied graph as its repository-relative `path`, or pass `content` or `nodes`.
 To resume, give just the repository or `runId`. Report the destination, its source and
 any unavailable reason. When `observing` is true, monitor the owning session's run.

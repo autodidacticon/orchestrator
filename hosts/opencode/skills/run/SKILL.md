@@ -30,6 +30,8 @@ For `run --destination this-session`, invoke the session plugin tool `orchestrat
 
 For other destinations call `run` once with the operator's requested destination. With legacy `start`, `spawn` is the OpenCode host's default. In pull mode the work loop (`orchestrator-work --runner opencode`, below) works launches from a shell.
 
+When authoring a new native graph, compare the components that share a contract and can start and finish at the same dependency boundaries. Show one worker covering their checks and separate workers covering each check. Use the read-only `orchestrator-ctl plan-workers <draft.yaml>` preview for small shared-contract work or substantial independent branches. State the basis and expected critical-path saving. Keep submitted graphs, tracker issues, owners and dependencies as supplied.
+
 Pass a supplied graph as its repository-relative `path`, or pass `content` or `nodes`.
 To resume, give just the repository or `runId`. Report the destination, its source and
 any unavailable reason. When `observing` is true, monitor the owning session's run.
