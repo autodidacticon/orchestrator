@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Task graph · Orchestrator</title>
+  <link rel="stylesheet" href="/graph/viewer.css">
+  <script defer src="/graph/tree-layout.js"></script>
+  <script defer src="/graph/viewer.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="brand-mark" aria-hidden="true">⑂</span> Orchestrator</div>
+    <span class="read-only">Read-only</span>
+  </header>
+  <main>
+    <div class="page-heading">
+      <div><h1>Task graph</h1><p id="summary" aria-live="polite">Loading graph…</p></div>
+      <button id="refresh" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+    </div>
+    <section id="notice" class="notice" hidden>
+      <h2 id="message" role="status"></h2>
+      <form id="auth" hidden>
+        <label for="token">Operator token</label>
+        <input id="token" type="password" autocomplete="off" required>
+        <button type="submit">View graph</button>
+      </form>
+    </section>
+    <div id="workspace" hidden>
+      <section class="panel map" aria-labelledby="map-heading">
+        <header class="panel-heading graph-toolbar">
+          <h2 id="map-heading">Prerequisites</h2>
+          <div class="branch-controls" role="group" aria-label="Prerequisite branches">
+            <button type="button" id="expand-all" aria-controls="tree">Expand all</button>
+            <button type="button" id="collapse-all" aria-controls="tree">Collapse all</button>
+          </div>
+          <div class="view-controls">
+            <div class="layout-picker" role="radiogroup" aria-label="Graph layout">
+              <label><input id="layout-tree" type="radio" name="layout" value="tree" checked><span>Tree</span></label>
+              <label><input id="layout-folder" type="radio" name="layout" value="folder"><span>Folder</span></label>
+              <label><input id="layout-horizontal" type="radio" name="layout" value="horizontal"><span>Horizontal</span></label>
+            </div>
+            <div class="zoom" role="group" aria-label="Graph zoom">
+              <button type="button" id="zoom-out" aria-label="Zoom out" title="Zoom out">−</button>
+              <button type="button" id="zoom-reset" title="Reset zoom to 100%" aria-label="Reset zoom to 100%">100%</button>
+              <button type="button" id="zoom-in" aria-label="Zoom in" title="Zoom in">+</button>
+              <button type="button" id="zoom-fit" aria-controls="tree" aria-label="Zoom to fit" title="Zoom to fit" aria-pressed="false">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+                  <path d="M6 2H2v4m8-4h4v4M2 10v4h4m8-4v4h-4"/>
+                </svg>
+                Fit
+              </button>
+            </div>
+          </div>
+          <div class="graph-filters">
+            <label class="picker" id="start-picker" for="start-node">Start at <select id="start-node"></select></label>
+            <label class="picker" for="status-filter">Status <select id="status-filter"></select></label>
+          </div>
+        </header>
+        <div id="viewport" tabindex="0" aria-label="Scrollable prerequisites">
+          <template id="dependency-lines">
+            <svg>
+              <defs>
+                <marker id="prerequisite-arrow" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="6" markerHeight="5" orient="auto">
+                  <polygon points="0,0 10,4 0,8 2,4"/>
+                </marker>
+                <marker id="highlighted-arrow" viewBox="0 0 10 8" refX="10" refY="4" markerWidth="3.6" markerHeight="3" orient="auto">
+                  <polygon points="0,0 10,4 0,8 2,4"/>
+                </marker>
+              </defs>
+            </svg>
+          </template>
+          <div id="canvas">
+            <ul id="tree" aria-labelledby="map-heading"></ul>
+          </div>
+          <div id="no-matches" hidden>
+            <p id="empty-message"></p>
+            <button type="button" id="clear-filter">Clear filter</button>
+          </div>
+        </div>
+        <footer class="revision">
+          <span>Graph revision <code id="revision"></code></span>
+          <span id="match-count" role="status"></span>
+          <span class="link-key">Task <span role="img" aria-label="depends on">→</span> Prerequisite</span>
+        </footer>
+      </section>
+      <aside id="inspector" class="panel" aria-labelledby="details-heading" hidden>
+        <header class="panel-heading"><h2 id="details-heading">Node details</h2></header>
+        <div id="details"></div>
+      </aside>
+    </div>
+    <noscript>Enable JavaScript to inspect the task graph.</noscript>
+  </main>
+</body>
+</html>

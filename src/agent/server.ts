@@ -64,7 +64,7 @@ export class ApiServer {
   /**
    * Register a route. `classes` names the credential it accepts: `operator` by default, so a route is never open by
    * accident; `worker` for the pull worker's and verifier's routes, `agent` for the launch-token routes, `open` for
-   * the health probes. See specs/operator-control "API authentication".
+   * the health probes and static graph viewer assets. See specs/operator-control "API authentication".
    */
   addRoute(method: Route['method'], pattern: RegExp, handler: RouteHandler, classes: RouteClass | readonly RouteClass[] = 'operator'): void {
     this.routes.push({ method, pattern, handler, classes: typeof classes === 'string' ? [classes] : classes });
@@ -207,9 +207,9 @@ export class ApiServer {
         send(res, 401, { error: 'unauthorized' });
         return;
       }
-      // A probe is a liveness check that must not count as activity. See specs/operator-control "Idle exit" and specs/cluster-runtime "Probes".
-      // A metrics scrape is not activity either: a periodic scrape must not keep an idle daemon alive. See specs/cluster-runtime "Demand metrics endpoint".
-      const probe = req.method === 'GET' && ((url.pathname === '/v1/status' && url.searchParams.get('probe') === '1') || url.pathname === '/healthz' || url.pathname === '/readyz' || url.pathname === '/v1/metrics');
+      // INVARIANT: Probes, metrics scrapes and graph browsing leave the daemon's idle timer alone.
+      const graphRead = url.pathname === '/v1/graph' || url.pathname === '/graph' || url.pathname.startsWith('/graph/');
+      const probe = req.method === 'GET' && (graphRead || (url.pathname === '/v1/status' && url.searchParams.get('probe') === '1') || url.pathname === '/healthz' || url.pathname === '/readyz' || url.pathname === '/v1/metrics');
       const attachment = req.headers['x-orch-attachment'];
       const attachmentId = typeof attachment === 'string' && attachment ? attachment : undefined;
       this.orch.requestBegan();
@@ -221,8 +221,9 @@ export class ApiServer {
         // A fatal journal answers at once with the fatal error instead of waiting for a durability that never comes.
         if (writes) await waitDurable(this.orch.store);
         // The operation stands; the caller learns its attachment is unknown and registers again. See specs/operator-control "Session attachments".
-        const headers = attachmentId && !this.orch.isLiveAttachment(attachmentId) ? { 'x-orch-attachment': 'unknown' } : undefined;
-        if (out.raw) sendRaw(res, out.status, out.raw.contentType, out.raw.text);
+        const headers = { ...out.headers };
+        if (attachmentId && !this.orch.isLiveAttachment(attachmentId)) headers['x-orch-attachment'] = 'unknown';
+        if (out.raw) sendRaw(res, out.status, out.raw.contentType, out.raw.text, headers);
         else send(res, out.status, out.body, headers);
       } catch (err) {
         if (err instanceof StoreFatalError) send(res, 503, { error: err.message, code: 'storeFatal' });
@@ -310,8 +311,8 @@ function send(res: http.ServerResponse, status: number, body: unknown, headers: 
   res.end(text);
 }
 
-function sendRaw(res: http.ServerResponse, status: number, contentType: string, text: string): void {
-  res.writeHead(status, { 'content-type': contentType, 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store' });
+function sendRaw(res: http.ServerResponse, status: number, contentType: string, text: string, headers?: Record<string, string>): void {
+  res.writeHead(status, { 'content-type': contentType, 'content-length': Buffer.byteLength(text), 'cache-control': 'no-store', ...headers });
   res.end(text);
 }
 

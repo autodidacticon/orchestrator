@@ -41,7 +41,7 @@
     "README.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/operator/graph-view', 'dist/src/operator/graph-view', { recursive: true })\"",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "verify:guardrails": ".agents/bin/verify --full",
     "test": "vitest run",

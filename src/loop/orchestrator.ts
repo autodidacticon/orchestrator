@@ -270,7 +270,8 @@ interface ClaimRequest {
 export interface ApiResponse {
   status: number;
   body: Record<string, unknown>;
-  /** A response that is not JSON (the Prometheus text of GET /v1/metrics): sent as is, `body` ignored. */
+  headers?: Record<string, string>;
+  /** Non-JSON content, such as the graph viewer assets or Prometheus metrics. */
   raw?: { contentType: string; text: string };
 }
 
