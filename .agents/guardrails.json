@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "mode": "ratchet",
+  "orchestrator_compat": true,
+  "stacks": [
+    "typescript"
+  ],
+  "ignore_globs": [
+    ".git/**",
+    ".orchestrator/**",
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
+    ".cursor/**",
+    ".opencode/**",
+    "node_modules/**",
+    "dist/**",
+    "build/**",
+    "out/**",
+    ".next/**",
+    "target/**",
+    ".venv/**",
+    "venv/**",
+    "__pycache__/**",
+    "*.min.js",
+    "*.d.ts",
+    "*.generated.*",
+    "openspec/**",
+    "test/fixtures/**"
+  ],
+  "rules": {
+    "no_narrative_comments": true,
+    "allow_openspec_traceability": true,
+    "no_unjustified_suppressions": true,
+    "no_escape_hatches": true,
+    "no_react_use_effect": true,
+    "no_rust_unwrap_in_prod": true,
+    "require_rust_safety_comment": true,
+    "feature_encapsulation": true,
+    "layer_boundaries": true,
+    "max_file_lines": 600
+  },
+  "architecture": {
+    "feature_roots": [
+      "src",
+      "hosts"
+    ],
+    "feature_public_entrypoints": [
+      "api",
+      "auth",
+      "branch",
+      "childEnv",
+      "claude-code",
+      "codex",
+      "command",
+      "compose",
+      "contract",
+      "core",
+      "destination",
+      "detect",
+      "diff",
+      "fake",
+      "git",
+      "git-workspace",
+      "index",
+      "inproc",
+      "job",
+      "lifecycle",
+      "load",
+      "model",
+      "multi",
+      "opencode",
+      "orchestrator",
+      "query",
+      "remediate",
+      "resolve",
+      "routes",
+      "runDir",
+      "runner",
+      "schedule",
+      "selection",
+      "server",
+      "shim-command",
+      "source",
+      "sqlite",
+      "status",
+      "storable",
+      "store",
+      "subprocess",
+      "template",
+      "tools",
+      "transitions",
+      "types",
+      "validate",
+      "verifier",
+      "workspace"
+    ],
+    "forbidden_layer_imports": [
+      {
+        "name": "clients-use-the-daemon-api",
+        "from_globs": [
+          "hosts/**",
+          "src/operator/graph-view/**",
+          "src/agent/mcp-shim.*"
+        ],
+        "cannot_import_globs": [
+          "src/main.*",
+          "src/index.*",
+          "src/agent/server.*",
+          "src/operator/routes.*",
+          "src/loop/**",
+          "src/launch/**",
+          "src/state/**",
+          "src/workspace/**"
+        ],
+        "reason": "Host adapters, the graph viewer and the agent shim communicate with the daemon through its API."
+      },
+      {
+        "name": "operator-and-pool-clients-stay-out-of-server",
+        "from_globs": [
+          "src/operator/cli.*",
+          "src/operator/mcp*.*",
+          "src/operator/run.*",
+          "src/worker/**",
+          "src/verifier/**"
+        ],
+        "cannot_import_globs": [
+          "src/main.*",
+          "src/agent/server.*",
+          "src/operator/routes.*",
+          "src/verify/routes.*",
+          "src/loop/orchestrator.*",
+          "src/launch/**",
+          "src/state/open.*",
+          "src/state/pg/**"
+        ],
+        "reason": "The CLI, MCP clients, workers and verifiers use the running daemon for scheduling and store mutations."
+      },
+      {
+        "name": "domain-independent-of-daemon-and-storage",
+        "from_globs": [
+          "src/graph/**",
+          "src/state/status.*",
+          "src/state/transitions.*",
+          "src/loop/schedule.*",
+          "src/runner/selection.*"
+        ],
+        "cannot_import_globs": [
+          "src/agent/**",
+          "src/operator/**",
+          "src/main.*",
+          "src/loop/orchestrator.*",
+          "src/launch/**",
+          "src/state/open.*",
+          "src/state/sqlite.*",
+          "src/state/pg/**",
+          "src/workspace/**",
+          "src/worker/**",
+          "src/verifier/**",
+          "src/runner/subprocess.*",
+          "src/runner/claude-code.*",
+          "src/runner/codex.*",
+          "src/runner/opencode.*"
+        ],
+        "reason": "Graph rules, state transitions, scheduling and profile selection operate on models and store contracts."
+      },
+      {
+        "name": "core-independent-of-server",
+        "from_globs": [
+          "src/loop/**",
+          "src/state/**",
+          "src/runner/**",
+          "src/toolchain/**",
+          "src/workspace/**"
+        ],
+        "cannot_import_globs": [
+          "src/main.*",
+          "src/operator/**",
+          "src/agent/server.*",
+          "src/verify/routes.*"
+        ],
+        "reason": "The daemon entrypoint wires the core to HTTP routes and operator commands."
+      },
+      {
+        "name": "library-independent-of-hosts-and-tests",
+        "from_globs": [
+          "src/**"
+        ],
+        "cannot_import_globs": [
+          "hosts/**",
+          "test/**"
+        ],
+        "reason": "Plugins and test harnesses consume the orchestrator library."
+      }
+    ]
+  },
+  "stage2_commands": {
+    "typescript": [
+      "npm run typecheck",
+      "git diff --check HEAD -- src test hosts scripts deploy package.json",
+      "ORCH_TEST_PG=off npm test -- test/graph/ test/import/ test/toolchain/"
+    ],
+    "custom": [
+      "if command -v helm >/dev/null; then for values in deploy/chart/orchestrator/examples/*.yaml; do helm lint deploy/chart/orchestrator -f \"$values\" || exit 1; done; fi"
+    ]
+  },
+  "firewall": {
+    "enabled": true,
+    "block_no_verify": true,
+    "block_force_push_protected": true,
+    "protected_branches": [
+      "main",
+      "master",
+      "production",
+      "prod",
+      "release"
+    ],
+    "sensitive_file_globs": [
+      ".env",
+      ".env.*",
+      "*.pem",
+      "*.key",
+      "*id_rsa*",
+      "*id_ed25519*",
+      "*credentials*.json",
+      "*service-account*.json"
+    ],
+    "allowed_env_templates": [
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      ".env.test"
+    ],
+    "custom_blocked_command_patterns": []
+  },
+  "stealth": false
+}

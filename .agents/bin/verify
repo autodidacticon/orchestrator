@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main() -> int:
+    script_dir = Path(__file__).resolve().parent
+    repo_root = script_dir.parent.parent
+    guardrails = script_dir / "guardrails.py"
+    control_app = script_dir / "control-app.py"
+
+    stage = "full"
+    scope = "auto"
+    extra = []
+
+    for arg in sys.argv[1:]:
+        if arg == "--fast":
+            stage = "fast"
+        elif arg == "--full":
+            stage = "full"
+        elif arg == "--staged":
+            scope = "staged"
+        elif arg == "--all":
+            scope = "all"
+        elif arg in ("--baseline", "--update-baseline"):
+            return subprocess.call(["/usr/bin/python3", str(guardrails), "--repo", str(repo_root), "--write-baseline"])
+        else:
+            extra.append(arg)
+
+    rc = subprocess.call(
+        ["/usr/bin/python3", str(guardrails), "--repo", str(repo_root), "--stage", stage, "--scope", scope] + extra
+    )
+    if rc != 0:
+        return rc
+
+    if stage == "full" and control_app.exists():
+        subprocess.run(["/usr/bin/python3", str(control_app), "--repo", str(repo_root), "doctor", "--quiet"], check=False)
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

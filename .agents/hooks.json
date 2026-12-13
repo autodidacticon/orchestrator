@@ -1,0 +1,25 @@
+{
+  "agent-rig-safety-firewall": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|write_file|edit_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 ./hooks/pre_tool_dispatch.py --harness agy",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "agent-rig-turn-gate": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "/usr/bin/python3 ./hooks/stop_dispatch.py --harness agy",
+        "timeout": 15
+      }
+    ]
+  }
+}

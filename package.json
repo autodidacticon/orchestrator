@@ -43,6 +43,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
+    "verify:guardrails": ".agents/bin/verify --full",
     "test": "vitest run",
     "test:watch": "vitest",
     "eval:plugin": "node --import tsx test/plugin-eval/cli.ts",

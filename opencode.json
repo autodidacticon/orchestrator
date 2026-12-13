@@ -1,0 +1,24 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "instructions": [
+    "AGENTS.md"
+  ],
+  "command": {
+    "verify": {
+      "description": "Run full Stage 2 mechanical guardrails, compiler checks, and doctor preflight",
+      "template": "Run `.agents/bin/verify --full` and `.agents/bin/control-app.py doctor`, fix any mechanical or runtime issues, and report the proof."
+    },
+    "verify-fast": {
+      "description": "Run fast Stage 1 diff-scoped mechanical guardrails",
+      "template": "Run `python3 .agents/bin/guardrails.py --stage fast` and fix all reported violations."
+    },
+    "poteto-mode": {
+      "description": "Dispatch task through Lauren Tan's pstack engineering playbooks",
+      "template": "Read `.agents/skills/poteto-mode/SKILL.md` and `.agents/docs/harness/README.md`, match the task below to the right playbook, and execute it with runtime verification:\n\n$ARGUMENTS"
+    },
+    "blind-eval": {
+      "description": "Run disguised blind worktree evaluation and hill-climb loop",
+      "template": "Read `.agents/skills/blind-eval/SKILL.md` and evaluate:\n\n$ARGUMENTS"
+    }
+  }
+}

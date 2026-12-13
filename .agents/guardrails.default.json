@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "mode": "strict",
+  "orchestrator_compat": false,
+  "stacks": ["auto"],
+  "ignore_globs": [
+    ".git/**",
+    ".orchestrator/**",
+    ".agents/**",
+    ".claude/**",
+    ".codex/**",
+    ".cursor/**",
+    ".opencode/**",
+    "node_modules/**",
+    "dist/**",
+    "build/**",
+    "out/**",
+    ".next/**",
+    "target/**",
+    ".venv/**",
+    "venv/**",
+    "__pycache__/**",
+    "*.min.js",
+    "*.d.ts",
+    "*.generated.*"
+  ],
+  "rules": {
+    "no_narrative_comments": true,
+    "allow_openspec_traceability": false,
+    "no_unjustified_suppressions": true,
+    "no_escape_hatches": true,
+    "no_react_use_effect": true,
+    "no_rust_unwrap_in_prod": true,
+    "require_rust_safety_comment": true,
+    "feature_encapsulation": true,
+    "layer_boundaries": true,
+    "max_file_lines": 600
+  },
+  "architecture": {
+    "feature_roots": [
+      "src/features",
+      "features",
+      "app/features",
+      "packages/*/src/features"
+    ],
+    "feature_public_entrypoints": [
+      "index",
+      "public",
+      "mod",
+      "lib",
+      "__init__",
+      "api",
+      "contract",
+      "types"
+    ],
+    "forbidden_layer_imports": [
+      {
+        "name": "renderer-cannot-import-main-or-server",
+        "from_globs": [
+          "**/electron-renderer/**",
+          "**/renderer/**",
+          "**/client/**",
+          "**/ui/**",
+          "**/components/**"
+        ],
+        "cannot_import_globs": [
+          "**/electron-main/**",
+          "**/server/**",
+          "**/db/**"
+        ],
+        "reason": "UI/renderer code must not pull main-process, server, or DB I/O onto the UI frame budget."
+      },
+      {
+        "name": "core-framework-cannot-import-app",
+        "from_globs": [
+          "**/dune/**",
+          "**/core/**",
+          "**/framework/**"
+        ],
+        "cannot_import_globs": [
+          "**/features/**",
+          "**/app/**",
+          "**/routes/**",
+          "**/pages/**"
+        ],
+        "reason": "Core/framework packages must never import application or feature code."
+      }
+    ]
+  },
+  "stage2_commands": {
+    "typescript": [],
+    "python": [],
+    "rust": [],
+    "custom": []
+  },
+  "firewall": {
+    "enabled": true,
+    "block_no_verify": true,
+    "block_force_push_protected": true,
+    "protected_branches": ["main", "master", "production", "prod", "release"],
+    "sensitive_file_globs": [
+      ".env",
+      ".env.*",
+      "*.pem",
+      "*.key",
+      "*id_rsa*",
+      "*id_ed25519*",
+      "*credentials*.json",
+      "*service-account*.json"
+    ],
+    "allowed_env_templates": [
+      ".env.example",
+      ".env.sample",
+      ".env.template",
+      ".env.test"
+    ],
+    "custom_blocked_command_patterns": []
+  }
+}

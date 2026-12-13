@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "/usr/bin/python3 .agents/hooks/pre_tool_dispatch.py --harness cursor-shell",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ],
+    "preToolUse": [
+      {
+        "command": "/usr/bin/python3 .agents/hooks/pre_tool_dispatch.py --harness cursor-tool",
+        "matcher": "Write|Edit",
+        "timeout": 10,
+        "failClosed": true
+      }
+    ],
+    "stop": [
+      {
+        "command": "/usr/bin/python3 .agents/hooks/stop_dispatch.py --harness cursor",
+        "timeout": 15,
+        "loop_limit": 2
+      }
+    ]
+  }
+}
