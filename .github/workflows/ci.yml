@@ -35,6 +35,12 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Set up Helm for offline chart tests
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+        with:
+          version: v4.2.2
+          checksum-policy: required
+
       - name: Set up PostgreSQL and OpenSpec for tests
         run: |
           pg_config --bindir >> "$GITHUB_PATH"
@@ -43,4 +49,6 @@ jobs:
       - name: Test
         env:
           ORCH_TEST_PG: required
-        run: npm test
+        run: |
+          unset XDG_CONFIG_HOME XDG_DATA_HOME
+          npm test
