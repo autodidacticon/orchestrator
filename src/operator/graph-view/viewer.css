@@ -25,6 +25,12 @@ h1, h2, h3, p { margin: 0; }
 h1 { font-size: clamp(30px, 3vw, 44px); font-weight: 650; letter-spacing: -.045em; }
 h2 { font-size: 16px; font-weight: 650; }
 #summary { color: var(--muted); margin-top: 7px; font-size: 14px; }
+.refresh-controls { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }
+#connection { color: var(--teal); font-size: 13px; font-weight: 600; }
+#connection:empty { display: none; }
+#connection::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
+#connection.retrying { color: #925512; }
+#refresh { white-space: nowrap; }
 #refresh, #auth button { padding: 8px 14px; background: white; border: 1px solid #a8b6b1; border-radius: 6px; font-weight: 600; }
 #refresh:hover, #auth button:hover { background: #e9efec; }
 #refresh span { margin-right: 4px; }

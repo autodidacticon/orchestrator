@@ -28,8 +28,7 @@ let zoom = 100;
 let zoomBeforeFit;
 let startId;
 let selectedPath = [];
-let token = '';
-let loading = false;
+let revision;
 let positionTree;
 
 function cardKey(path) {
@@ -62,9 +61,17 @@ function stateLabel(node) {
   return node.state[0].toUpperCase() + node.state.slice(1);
 }
 
-function badge(node) {
+function badge(node, card) {
   const el = element('span', 'state', stateLabel(node));
+  el.dataset.id = node.id;
   el.dataset.state = node.state;
+  if (card) {
+    const summary = element('span', 'overview-label', el.textContent);
+    summary.dataset.id = node.id;
+    summary.setAttribute('aria-hidden', 'true');
+    card.title = [node.id, node.title, el.textContent].filter(Boolean).join(' · ');
+    el.append(summary);
+  }
   return el;
 }
 
@@ -171,6 +178,8 @@ function updateStatusPicker(all) {
   const current = statusFilter.value;
   const labels = new Set(all.map(stateLabel));
   if (current) labels.add(current);
+  if (statusFilter.length === labels.size + 1 &&
+      [...statusFilter.options].every(option => !option.value || labels.has(option.value))) return;
   statusFilter.replaceChildren(new Option('All statuses', ''));
   for (const label of [...labels].sort()) statusFilter.append(new Option(label, label));
   statusFilter.value = current;
@@ -178,13 +187,7 @@ function updateStatusPicker(all) {
 
 function matchingBranches(label) {
   if (!label) return null;
-  const parents = new Map([[startId, null]]);
-  // INVARIANT: Breadth-first discovery keeps one shortest path per node in a shared prerequisite graph.
-  for (const id of parents.keys()) {
-    for (const dep of nodes.get(id).deps) {
-      if (!parents.has(dep)) parents.set(dep, id);
-    }
-  }
+  const parents = prerequisiteParents(nodes, startId);
   const matches = new Set();
   const children = new Map();
   for (const id of [...parents.keys()].reverse()) {
@@ -242,6 +245,14 @@ function relations(heading, ids) {
   return section;
 }
 
+function revealPath(path) {
+  for (let depth = 1; depth < path.length; depth++) {
+    if (filtered) collapsedMatches.delete(path[depth - 1]);
+    else setBranchOpen(path.slice(0, depth), true);
+  }
+  selectedPath = path;
+}
+
 function followRelation(id) {
   const current = nodes.get(selectedPath.at(-1));
   if (filtered && !(folderLayout.checked ? filtered.children : filtered.treeChildren).has(id)) {
@@ -249,21 +260,13 @@ function followRelation(id) {
     filtered = null;
   }
   if (filtered) {
-    const path = [id];
-    for (let parent = filtered.parents.get(id); parent !== null; parent = filtered.parents.get(parent)) {
-      collapsedMatches.delete(parent);
-      path.push(parent);
-    }
-    selectedPath = path.reverse();
+    revealPath(prerequisitePath(filtered.parents, id));
   } else if (current.deps.includes(id)) {
-    for (let depth = 1; depth <= selectedPath.length; depth++) {
-      setBranchOpen(selectedPath.slice(0, depth), true);
-    }
-    selectedPath = [...selectedPath, id];
+    revealPath([...selectedPath, id]);
   } else if (selectedPath.at(-2) === id) {
     selectedPath = selectedPath.slice(0, -1);
   } else {
-    const visible = [...cards.values()].find(card => card.path.at(-1) === id);
+    const visible = visibleCard([id]);
     if (visible) selectedPath = visible.path;
     else {
       startId = id;
@@ -297,7 +300,6 @@ function showDetails() {
 
 function drawGraph({ openAll = false } = {}) {
   const stillOpen = new Set();
-  const selectedKey = cardKey(selectedPath);
   const shared = !folderLayout.checked;
   const filteredDeps = shared ? filtered?.treeChildren : filtered?.children;
   const openIds = new Set();
@@ -327,13 +329,7 @@ function drawGraph({ openAll = false } = {}) {
     const identity = element('span', 'identity');
     identity.append(element('span', 'kind', node.gated ? 'Gated milestone' : node.kind));
     if (node.title) identity.append(element('code', '', node.id));
-    const status = badge(node);
-    const summary = element('span', 'overview-label', status.textContent);
-    summary.dataset.id = node.id;
-    summary.setAttribute('aria-hidden', 'true');
-    button.title = [node.id, node.title, status.textContent].filter(Boolean).join(' · ');
-    status.append(summary);
-    button.append(identity, element('span', 'node-title', node.title || node.id), status);
+    button.append(identity, element('span', 'node-title', node.title || node.id), badge(node, button));
     if (deps.length) {
       if (open) openIds.add(node.id);
       else closedIds.add(node.id);
@@ -396,13 +392,17 @@ function drawGraph({ openAll = false } = {}) {
     expandedIds = openIds;
     if (!shared) expandedPaths = stillOpen;
   }
-  const selected = cards.get(selectedKey) ??
-    [...cards.values()].find(card => card.path.at(-1) === selectedPath.at(-1));
+  const selected = visibleCard(selectedPath);
   selectedPath = selected?.path ?? [];
   selected?.button.setAttribute('aria-current', 'true');
   showDetails();
   positionTree?.();
   fitGraph();
+}
+
+function visibleCard(path) {
+  if (!path.length) return;
+  return cards.get(cardKey(path)) ?? [...cards.values()].find(card => card.path.at(-1) === path.at(-1));
 }
 
 function preferredStart(all) {
@@ -437,6 +437,7 @@ start.addEventListener('change', () => {
 });
 
 function notice(message, needToken = false) {
+  revision = undefined;
   workspace.hidden = true;
   byId('notice').hidden = false;
   byId('message').textContent = message;
@@ -445,10 +446,51 @@ function notice(message, needToken = false) {
   if (needToken) byId('token').focus();
 }
 
+function redrawSnapshot() {
+  const { scrollLeft, scrollTop } = viewport;
+  const focused = document.activeElement;
+  const card = focused.matches('.node') && [...cards.values()].find(item => item.button === focused);
+  const relation = focused.matches('.relation') && focused.querySelector('.state').dataset.id;
+  filtered = matchingBranches(statusFilter.value);
+  drawGraph();
+  if (!zoomBeforeFit) viewport.scrollTo(scrollLeft, scrollTop);
+  if (card) visibleCard(card.path)?.button.focus({ preventScroll: true });
+  if (relation) {
+    const badge = [...details.querySelectorAll('.relation .state')].find(el => el.dataset.id === relation);
+    badge?.parentElement.focus({ preventScroll: true });
+  }
+}
+
+function updateStates(all) {
+  const changed = new Set();
+  let matchesChanged = false;
+  for (const node of all) {
+    const previous = nodes.get(node.id);
+    if (previous.state === node.state && previous.satisfied === node.satisfied) continue;
+    if (filtered && (stateLabel(node) === statusFilter.value || filtered.matches.has(node.id))) matchesChanged = true;
+    changed.add(node.id);
+    nodes.set(node.id, node);
+  }
+  if (!changed.size) return;
+  updateStatusPicker(all);
+  if (matchesChanged) return redrawSnapshot();
+  for (const el of workspace.querySelectorAll('.state')) {
+    const id = el.dataset.id;
+    if (changed.has(id)) el.replaceWith(badge(nodes.get(id), el.closest('.node')));
+  }
+  positionTree?.();
+  fitGraph();
+}
+
 function render(snapshot) {
+  if (!auth.hidden) {
+    auth.hidden = true;
+    refresh.focus();
+  }
   if (!snapshot.rev) return notice('No graph is loaded for this run.');
   if (!snapshot.nodes.length) return notice('The active graph contains no nodes.');
   const all = snapshot.nodes;
+  if (snapshot.rev === revision) return updateStates(all);
   nodes = new Map(all.map(node => [node.id, node]));
   dependents = new Map(all.map(node => [node.id, []]));
   let links = 0;
@@ -456,15 +498,12 @@ function render(snapshot) {
     for (const dep of node.deps) dependents.get(dep).push(node.id);
     links += node.deps.length;
   }
-  if (selectedPath.length && !selectedPath.every((id, i) => nodes.has(id) &&
-      (i === 0 || nodes.get(selectedPath[i - 1]).deps.includes(id)))) {
-    const id = selectedPath.at(-1);
-    selectedPath = nodes.has(id) ? [id] : [];
-    if (selectedPath.length) {
-      startId = id;
-      resetBranches();
-    }
+  const restored = restorePath(nodes, selectedPath);
+  if (restored.length && restored[0] !== startId) {
+    startId = restored[0];
+    resetBranches();
   }
+  if (restored !== selectedPath) revealPath(restored);
   if (!nodes.has(startId)) {
     startId = preferredStart(all).id;
     resetBranches();
@@ -473,47 +512,31 @@ function render(snapshot) {
   workspace.hidden = false;
   updateStartPicker(all);
   updateStatusPicker(all);
-  filtered = matchingBranches(statusFilter.value);
-  drawGraph();
+  redrawSnapshot();
   byId('summary').textContent = nodes.size + (nodes.size === 1 ? ' node' : ' nodes') + ' · ' +
     links + (links === 1 ? ' dependency' : ' dependencies');
   byId('revision').textContent = snapshot.rev.slice(0, 12);
   byId('revision').title = snapshot.rev;
+  revision = snapshot.rev;
 }
 
-async function load() {
-  if (loading) return;
-  loading = true;
-  refresh.setAttribute('aria-disabled', 'true');
-  try {
-    const response = await fetch('/v1/graph', {
-      mode: 'same-origin', redirect: 'error', cache: 'no-store',
-      headers: token ? { Authorization: 'Bearer ' + token } : {},
-    });
-    if (response.status === 401) {
-      const message = token ? 'The operator token was not accepted.' : 'Enter your operator token to view this run.';
-      token = '';
-      notice(message, true);
-    } else if (!response.ok) {
-      notice('Could not read the task graph (HTTP ' + response.status + '). Try refreshing.');
-    } else {
-      const wasEnteringToken = !auth.hidden;
-      render(await response.json());
-      if (wasEnteringToken) refresh.focus();
+const live = watchGraph({
+  render, notice,
+  connection(label) {
+    const indicator = byId('connection');
+    if (indicator.textContent === label) return;
+    indicator.textContent = label;
+    indicator.classList.toggle('retrying', label === 'Reconnecting…');
+    if (label === 'Reconnecting…' && workspace.hidden && byId('notice').hidden) {
+      notice('Could not read the task graph. Retrying automatically.');
     }
-  } catch {
-    notice('Could not read the task graph. Check the daemon connection and refresh.');
-  } finally {
-    loading = false;
-    refresh.removeAttribute('aria-disabled');
-  }
-}
+  },
+});
 
-refresh.addEventListener('click', load);
+refresh.addEventListener('click', live.refresh);
 auth.addEventListener('submit', (event) => {
   event.preventDefault();
-  token = byId('token').value.trim();
-  byId('token').value = '';
-  void load();
+  const input = byId('token');
+  void live.authenticate(input.value.trim());
+  input.value = '';
 });
-void load();

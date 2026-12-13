@@ -1,5 +1,30 @@
 'use strict';
 
+function prerequisiteParents(nodes, startId) {
+  const parents = new Map([[startId, null]]);
+  // INVARIANT: Breadth-first discovery keeps one shortest path per node in a shared prerequisite graph.
+  for (const id of parents.keys()) {
+    for (const dep of nodes.get(id).deps) {
+      if (!parents.has(dep)) parents.set(dep, id);
+    }
+  }
+  return parents;
+}
+
+function prerequisitePath(parents, id) {
+  const path = [id];
+  for (let parent = parents.get(id); parent != null; parent = parents.get(parent)) path.push(parent);
+  return path.reverse();
+}
+
+function restorePath(nodes, path) {
+  const selected = path.at(-1);
+  if (!nodes.has(selected)) return [];
+  if (!nodes.has(path[0])) return [selected];
+  if (path.every((id, i) => i === 0 || nodes.get(path[i - 1]).deps.includes(id))) return path;
+  return prerequisitePath(prerequisiteParents(nodes, path[0]), selected);
+}
+
 function treePlan(startId, addCard) {
   const vertices = new Map();
   function visit(path) {

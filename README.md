@@ -162,7 +162,9 @@ Choose a **Status** to search the starting node and all its prerequisites, inclu
 
 Choose **Expand all** and then **Fit** to see the whole tree. **Collapse all** returns to the starting node. Fit adjusts as you expand branches, filter, switch layouts or resize the window. Below 50%, cards show IDs and statuses. Hover over a card for its full title. Choose **Fit** again to restore your previous zoom.
 
-Use the toolbar’s **−** and **+** to zoom manually from 50% to 200%. Click the percentage to reset to 100%. **Refresh** updates statuses and keeps your zoom, filter and open branches that still exist. Browsing uses `GET /v1/graph` and leaves the run’s idle timer and task state untouched.
+Use the toolbar’s **−** and **+** to zoom manually from 50% to 200%. Click the percentage to reset to 100%.
+
+While **Live** is shown, the viewer checks for changes every second. Cards, node details and status matches update automatically. Your zoom, layout and open branches stay in place. Checks pause in a hidden tab and resume when you return. **Reconnecting…** means the viewer is showing the last available graph while it retries. Choose **Refresh** to check immediately. These reads use `GET /v1/graph` and leave the run’s idle timer and task state untouched.
 
 ### Tests
 

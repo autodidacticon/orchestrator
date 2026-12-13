@@ -45,6 +45,20 @@ The daemon SHALL serve a browser viewer at `/graph` with a directed dependency m
 - **THEN** the viewer identifies its ID, title when available, kind and current state and lists its direct prerequisites and dependents with their IDs and states
 - **AND** external satisfaction follows the graph flag and a submitted gated milestone displays as awaiting review
 
+#### Scenario: Follow status changes
+
+- **WHEN** a task changes status while the viewer is visible, even at the same graph revision
+- **THEN** the viewer automatically updates the task's visible cards, node details, relationship badges and status matches
+- **AND** it retains the layout, zoom mode, filter, open branches and selection where still visible
+- **AND** an unchanged snapshot requires no graph body transfer or redraw
+
+#### Scenario: Resume live updates
+
+- **WHEN** a graph read fails temporarily
+- **THEN** the viewer keeps the last graph visible, indicates that it is reconnecting and retries with backoff
+- **AND** automatic checks pause when the tab is hidden and resume immediately when it becomes visible
+- **AND** a request for operator authentication hides the graph and stops automatic retries until the operator responds
+
 #### Scenario: Refresh the view
 
 - **WHEN** a task changes state or the daemon accepts a new revision
