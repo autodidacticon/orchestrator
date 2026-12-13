@@ -27,4 +27,4 @@ An adopted legacy policy appears in the `legacyRouting` field of the run respons
 
 Older workers can continue using their claim, heartbeat and report endpoints for eligible launches. When the daemon predates `POST /v1/run`, the new client reports `destinationProtocolUnsupported`. Continue that run with the existing daemon and workers. Upgrade the daemon before selecting a destination. Operator controls and worker programs remain available during migration.
 
-See the [routing diagram](diagrams/worker-destinations.md) and the [run contract](../openspec/changes/run-worker-destination/specs/operator-control/spec.md) and [dispatch requirements](../openspec/changes/dispatch-graph-ready-launches/specs/destination-dispatch/spec.md).
+See the [routing diagram](diagrams/worker-destinations.md) and the [run contract](../openspec/specs/operator-control/spec.md) and [dispatch requirements](../openspec/specs/destination-dispatch/spec.md).

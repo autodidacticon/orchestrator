@@ -1,6 +1,6 @@
 # Deploying the orchestrator on a public cloud cluster
 
-This page covers the cloud-specific part of a deployment made with the Helm chart in `deploy/chart/orchestrator`: the opt-in TLS Ingress for the operator API, the provider-neutral example `examples/cloud.yaml`, how to validate a cloud values file offline, the inputs only the operator can supply, and the live verification checklist. `docs/kubernetes.md` is the runbook for everything else (images, Secrets, install, scaling, operating, upgrades). The specification is `openspec/changes/m7-cloud-chart` until it is archived into `openspec/specs/cluster-runtime/spec.md`.
+This page covers the cloud-specific part of a deployment made with the Helm chart in `deploy/chart/orchestrator`: the opt-in TLS Ingress for the operator API, the provider-neutral example `examples/cloud.yaml`, how to validate a cloud values file offline, the inputs only the operator can supply, and the live verification checklist. `docs/kubernetes.md` is the runbook for everything else (images, Secrets, install, scaling, operating, upgrades). See the [cluster runtime specification](../openspec/specs/cluster-runtime/spec.md) for the deployment requirements.
 
 The original offline chart validation made no live-cloud acceptance claim. The GKE acceptance run later exercised the chart, remote workers and independent verifier against a temporary GitHub integration branch. See the [GH-41 live evidence](cloud-deployment-gh41.md) for the versions, recovery drills and results. Issue #37 tracks KEDA and metrics.
 

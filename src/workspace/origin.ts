@@ -65,7 +65,7 @@ export function classifyPushFailure(stderr: string, timedOut = false): 'lease' |
  * a timeout or a text not named here included, is `unreachable` and retried without a limit, because a network
  * failure must not block a task. A missing local path ("does not appear to be a git repository") and git's ssh hint
  * ("Could not read from remote repository ... the repository exists") stay `unreachable`: git prints them for
- * failures that are not refusals. The texts checked per host are listed in openspec/changes/fetch-refusal-texts.
+ * failures that are not refusals. The texts checked per host are listed in openspec/changes/archive/2026-12-13-fetch-refusal-texts.
  * See specs/integration-pipeline "Fetch failures are classified".
  */
 export function classifyFetchFailure(stderr: string, timedOut = false): 'refused' | 'unreachable' {

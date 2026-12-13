@@ -477,8 +477,8 @@ The daemon SHALL expose `POST /v1/attachments` with `{ id, pids }`, where `pids`
 - **THEN** OpenCode closes the server's stdio, the server posts the end of its own attachment with reason `sessionEnded`, and the next reconcile releases the launch with `keep` and `attempts` unchanged; were the server killed instead, its dead first pid ends the attachment at the next reconcile
 
 #### Scenario: Codex session end by ancestry
-- **WHEN** a Codex SessionEnd hook posts `{ pids, reason: "other" }`, where its second pid is the codex process and an attachment's chain is the operator server, its launcher, and that codex process
-- **THEN** the attachment is recorded as ended with reason `other`, and the next reconcile releases its launch with `keep` and `attempts` unchanged
+- **WHEN** a legacy ancestry-only end names a shared Codex process and the attachments have Codex session identities
+- **THEN** the identified attachments stay live; only a matching session identity or own transport/process end releases their launches
 
 #### Scenario: Nested session end leaves the outer session attached
 - **WHEN** an attachment's chain is `[S, L, C, T, 1]` (operator server, launcher, session, terminal) and it holds a claimed launch, and a session nested under a shell inside C ends, so its hook posts `[H, N, B, C, T]` (hook, nested session, shell, C, T)
@@ -971,7 +971,7 @@ The daemon SHALL expose `POST /v1/attachments/:id/end` with `{ reason }`, record
 - **THEN** the response is `{ ended: true }`, and after the next reconcile `status.attachments` is empty
 
 ### Requirement: Session attachments: end by ancestry
-The daemon SHALL expose `POST /v1/attachments/ended` with `{ pids, reason }`, where `pids` is the posting hook's own pid followed by its ancestors, recording the end of every live attachment for which the nearest pid in `pids` that is also in the attachment's chain is the hook's parent or grandparent (`pids[1]` or `pids[2]`). pid 1 SHALL never match.
+The daemon SHALL expose `POST /v1/attachments/ended` with `{ pids, reason }`, where `pids` is the posting hook's own pid followed by its ancestors, recording the end of every live attachment without a session identity for which the nearest pid in `pids` that is also in the attachment's chain is the hook's parent or grandparent (`pids[1]` or `pids[2]`). pid 1 SHALL never match.
 
 #### Scenario: End by the hook's parent
 - **WHEN** an attachment's chain ends with pid 424242 and a hook posts `{ pids: [777777, 424242], reason: "clear" }`
@@ -1843,3 +1843,166 @@ Before a graph is loaded, the status body and the digest SHALL carry `workByKind
 #### Scenario: No graph, paused
 - **WHEN** `POST /v1/pause` is called before a graph is loaded
 - **THEN** both bodies carry every kind with the verdict `paused`
+
+### Requirement: Container mode: in-flight requests drained
+On SIGTERM or SIGINT, a shutdown through the route, or the idle exit, the daemon SHALL drain its API before the server closes: it stops accepting connections at once and closes the idle kept-alive connections; a request reaching it on a kept-alive connection afterwards is not started (its socket is closed unanswered, which a client retries); and every request dispatched before is answered in full, with `connection: close`, a write's answer still waiting for its durability.
+
+#### Scenario: A request in flight at SIGTERM
+- **WHEN** a request's headers and half its body have arrived, the daemon receives SIGTERM, and the rest of the body arrives after `shutting down` is logged
+- **THEN** the request is answered in full with `connection: close`, a new connection meanwhile gets no answer, the daemon logs `drained` and exits 0 within eight seconds
+
+### Requirement: Container mode: drain and long waits
+The drain SHALL NOT wait for a `block` that waits for its answer: the request is parked, and the agent asks again with the same `seq` after the restart. `GET /v1/events?wait=` SHALL end its wait when the drain begins and answer what it has.
+
+#### Scenario: A long poll at SIGTERM
+- **WHEN** `GET /v1/events?after=<beyond the last>&wait=60000` is waiting and the daemon receives SIGTERM
+- **THEN** it answers 200 with no events before the daemon exits, not after 60 seconds
+
+#### Scenario: A block waiting for its answer
+- **WHEN** an agent's `block` is waiting for an operator's answer and the server drains
+- **THEN** the drain does not wait for it, and the close cuts its connection
+
+### Requirement: Container mode: drain bound
+The drain SHALL run while the tick loop stops and SHALL end at most 5 seconds after the shutdown began, inside the 8-second stop limit; the server then closes every connection still open. A drain cut short SHALL log `drain bound elapsed; cutting the requests still in flight` with the number still running; a complete one logs `drained`.
+
+#### Scenario: A request that does not finish
+- **WHEN** a dispatched request is still running when the drain's bound is reached
+- **THEN** the drain reports it as still running, and the close cuts its connection
+
+### Requirement: API authentication
+The daemon SHALL read `ORCH_OPERATOR_TOKEN`, `ORCH_WORKER_TOKEN` and `ORCH_METRICS_TOKEN` from its environment, treating blank values as unset. Any configured token SHALL enable authentication for all three classes. Protected requests SHALL send an accepted token in `Authorization: Bearer` or receive 401 `{ error: "unauthorized" }` before the daemon reads the body or runs the handler.
+
+#### Scenario: Operator routes
+- **WHEN** both tokens are set and an operator route (`GET /v1/config`, `GET /v1/events`, `POST /v1/pause`, `GET /v1/proposals`, `GET /v1/outbox`, `POST /v1/tasks/:id/nudge`, `PUT /v1/runner`, `POST /v1/attachments/ended`, `POST /v1/shutdown`) is called with no header, an empty token, a wrong token, the worker token, the operator token with one character added or removed
+- **THEN** each answers 401 `{ error: "unauthorized" }` and nothing changes (the run is not paused), while the operator token is answered by the route
+
+#### Scenario: Worker routes
+- **WHEN** both tokens are set and `POST /v1/claims`, `POST /v1/launches/:id/release`, `POST /v1/launches/:id/usage` or a route under `/v1/verify/` is called with no header, a wrong token, the operator token, or the worker token with a character added
+- **THEN** each answers 401, while with the worker token a claim is granted, a release answered by its handler, and a verify claim with nothing offered answers 404
+
+#### Scenario: Agent routes, probes and status
+- **WHEN** both tokens are set
+- **THEN** an agent route answers its launch token and refuses the operator token, the worker token and no header with 401; `/healthz` and `/readyz` answer 200 with no header; `GET /v1/status` answers 401 with no header or a wrong token and 200 with either token, and carries no launch token
+
+#### Scenario: Laptop mode
+- **WHEN** the operator, worker and metrics tokens are all unset
+- **THEN** status, configuration, a worker claim and a verify claim are answered with no `Authorization` header, as before this change
+
+#### Scenario: One token set alone
+- **WHEN** only `ORCH_OPERATOR_TOKEN` is set, and again when only `ORCH_WORKER_TOKEN` is set
+- **THEN** the routes of the class without a token answer 401 to every request, its own class's token and no header included
+
+### Requirement: API authentication: route classes
+Worker routes SHALL include claims and preview, ready and Codex dispatch, launch release and usage, and all verify routes. Agent routes SHALL keep their per-launch bearer. Health and readiness probes SHALL stay open. Status SHALL accept the operator or worker token. Metrics SHALL accept the operator or metrics token. Routes without an explicit class SHALL require the operator token when authentication is enabled.
+
+#### Scenario: A route registered without a class
+- **WHEN** a route is added with `addRoute` and no class, and both tokens are set
+- **THEN** it answers only the operator token
+
+#### Scenario: Worker and agent route selection
+- **WHEN** authentication is enabled
+- **THEN** the worker token authorizes `/v1/claims`, `/v1/claims/preview`, `/v1/dispatch/ready`, `/v1/dispatch/codex/{batch,bootstrap}`, `POST /v1/launches/:id/release`, `POST /v1/launches/:id/usage` and `/v1/verify/*`
+- **AND** only the launch bearer authorizes `POST /v1/launches/:id/{heartbeat,report,block,log,renew}` and `GET /v1/launches/:id/inbox`
+
+### Requirement: API authentication: constant-time comparison
+Every secret the API compares SHALL be compared in constant time: the operator, worker and metrics tokens, the launch token of an agent route, the verify job token, and a verify claim's `claimKey`. Both values SHALL be reduced to SHA-256 digests and compared with `crypto.timingSafeEqual`, so neither the length nor the content of the expected value shows in the time taken; an empty or missing value SHALL never match. A route that accepts two classes SHALL compare the presented token with both.
+
+#### Scenario: Comparison helper
+- **WHEN** `secretEquals` compares `abc` with `abc`, `abd`, `abcd`, and an empty or missing value on either side
+- **THEN** only `abc` with `abc` matches
+
+### Requirement: API authentication: clients
+`orchestrator-ctl`, the operator MCP server, the daemon lifecycle helpers (`health`, configuration reads and writes, the runner mode, shutdown) and the session hooks of the three hosts SHALL send `Authorization: Bearer` with `ORCH_WORKER_TOKEN` on a worker route and with `ORCH_OPERATOR_TOKEN` on every other route, read from their own environment; with the variable unset they SHALL send no header. A call that carries a launch token (an agent route) SHALL send that token instead.
+
+#### Scenario: Which token a client sends
+- **WHEN** `clientAuthHeaders` is asked for `/v1/claims`, `/v1/launches/L1/release`, `/v1/launches/L1/usage` and `/v1/verify/claims` with both variables set, and for `/v1/status`, `/v1/config`, `/v1/launches/L1/renew` and `/v1/shutdown`
+- **THEN** the first four get the worker token and the others the operator token; with the variable of the route's class unset no header is sent
+
+#### Scenario: A daemon that refuses the client's token
+- **WHEN** a live daemon with tokens answers the lifecycle probe 401 because the client has no token or a wrong one
+- **THEN** `daemonState` reports it alive, not healthy and `unauthorized`, and `startDaemon` and `reviveDaemon` throw `DaemonUnauthorizedError` naming `ORCH_OPERATOR_TOKEN` rather than start a second daemon
+
+### Requirement: API authentication: deploy notes
+`deploy/README.md` SHALL describe the two tokens, which routes each covers, laptop mode, and how to supply each token from a Kubernetes Secret through the environment (`valueFrom.secretKeyRef`): `ORCH_OPERATOR_TOKEN` and `ORCH_WORKER_TOKEN` on the daemon, `ORCH_WORKER_TOKEN` on the worker and verifier pods, and `ORCH_OPERATOR_TOKEN` on an operator's client. It SHALL say that the reference manifests set no token, so their API stays open until a deployment adds them.
+
+#### Scenario: A reader looks for how to turn authentication on
+- **WHEN** a reader opens "API authentication" in `deploy/README.md`
+- **THEN** it names both variables, the route classes, the Secret and the `secretKeyRef` patch for each Deployment, and that the agent of a worker pod never receives the worker token
+
+### Requirement: Container mode: port-forwarded daemon
+When `ORCH_REMOTE` is `1` or `true` (case and surrounding space ignored) and `ORCH_URL` is set, a client SHALL treat `ORCH_URL` as a remote daemon URL, even on `localhost`, `*.localhost`, `127.0.0.0/8` or `::1` (a `kubectl port-forward`). Start, revival and the operator MCP server then behave as for any remote daemon URL. Any other value leaves the loopback rule unchanged.
+
+#### Scenario: Loopback URL marked remote
+- **WHEN** `ORCH_URL` is `http://127.0.0.1:18080/` and `ORCH_REMOTE` is `1`, `true`, `TRUE` or ` 1 `
+- **THEN** the remote daemon URL is `http://127.0.0.1:18080`, and with `ORCH_REMOTE` empty, `0`, `false` or `yes` there is none
+
+#### Scenario: Operator server through a port-forward
+- **WHEN** a daemon with both API tokens answers on `http://127.0.0.1:<port>`, and the operator MCP client has that `ORCH_URL`, `ORCH_REMOTE=1`, `ORCH_OPERATOR_TOKEN` and an empty `ORCH_HOME`, and calls `GET /v1/status`
+- **THEN** the call answers 200 with no attachment, `ORCH_HOME` stays empty, and without `ORCH_REMOTE` the same client looks for a daemon of its own repository instead
+
+#### Scenario: Unreachable port-forward spawns nothing
+- **WHEN** `ORCH_URL` is `http://127.0.0.1:9`, nothing answers there, `ORCH_REMOTE` is `1`, and revival or `start` is called for a run whose daemon crashed
+- **THEN** both fail naming `127.0.0.1:9 (ORCH_URL)` as unreachable, and no `daemon.pid` is written and no daemon is alive
+
+### Requirement: Container mode: remote flag withheld from children
+`ORCH_REMOTE` SHALL be removed from every child environment, as `ORCH_URL`, `ORCH_REPO` and `ORCH_DATA_DIR` are.
+
+#### Scenario: Removed from children
+- **WHEN** an isolation environment is built for a child
+- **THEN** its `ORCH_REMOTE` is empty
+
+### Requirement: Session attachments: Codex identity
+Attachment registration SHALL accept optional `session: { host: "codex", id }` and return it with `nativeWorkers: 1`. Status SHALL expose that identity. A live identity SHALL NOT be erased or changed by registration, and an ended attachment SHALL NOT be revived before reconcile releases its claims. Invalid identities SHALL be refused without mutation.
+
+#### Scenario: Distinct threads under one process
+- **WHEN** a coordinator and two children register different session IDs with the same Codex ancestor
+- **THEN** their identities remain distinct in status and survive a daemon restart
+
+#### Scenario: Registration cannot undo an end
+- **WHEN** an ended attachment registers before reconcile
+- **THEN** registration is refused and its existing live claim is released with keep at reconcile
+
+### Requirement: Session attachments: end by identity
+`POST /v1/attachments/ended` with `session: { host: "codex", id }` SHALL end only attachments with that identity, regardless of shared ancestry. It SHALL NOT fall back to ancestry for an unknown identity. An ancestry-only end SHALL leave identified attachments live. Closing an attachment's own transport or losing its own process SHALL still release its claims with keep.
+
+#### Scenario: Delayed child end
+- **WHEN** a delayed end names child A while child B and the coordinator share its process ancestry and hold claims
+- **THEN** only A's attachments end and B's and the coordinator's claims stay live
+
+#### Scenario: Coordinator closes
+- **WHEN** the coordinator identity ends while it owns two native claims
+- **THEN** both claims are released with keep without spending an attempt and unrelated threads stay attached
+
+### Requirement: Native Codex child binding
+A coordinator SHALL be able to bind one child thread ID to its locally claimed Codex launch. Binding SHALL require its live identified attachment and matching worker. A child SHALL belong to only one launch, and a launch to only one child. Identical retries SHALL be idempotent; conflicting bindings SHALL be refused. Worker status SHALL include the child and coordinator IDs.
+
+#### Scenario: Fresh child per launch
+- **WHEN** a coordinator binds child A to launch L and tries binding A to launch M or child B to L
+- **THEN** the first binding is stored durably and both conflicting requests are refused
+
+#### Scenario: Ownership checked
+- **WHEN** another attachment or worker attempts to bind or collect a native launch
+- **THEN** the request is refused without changing its mapping or usage
+
+### Requirement: Destination-aware run
+The CLI and operator MCP SHALL start or resume by verified repository or run identity, accepting an optional worker destination, repository-relative graph path, graph content or graph nodes. Each run SHALL retain its chosen destination, source, session owner or pool and any explicit fallback independently of model, effort, workspace access, verification and concurrency. The command SHALL return these facts and a compact graph result.
+
+#### Scenario: New graph from an attached chat
+- **WHEN** a native session starts a new run without a configured or explicit destination
+- **THEN** the daemon selects this-session, binds the repository, run, host and session, and admits only that owner's native workers
+
+#### Scenario: Standalone terminal or configured destination
+- **WHEN** a terminal starts a new run
+- **THEN** an explicit destination wins over runner.destination, with headless as the default when both are absent
+
+#### Scenario: Session capability unavailable
+- **WHEN** this-session is requested without a verified attachment
+- **THEN** the command reports the capability and remediation before dispatch, using headless only with an explicit headless fallback
+
+#### Scenario: Resume without a graph
+- **WHEN** either entry point resumes an existing run by repository or run ID
+- **THEN** it keeps the destination, imports supplied graph input only when the run lacks a graph, and leaves held launches under their existing owners
+
+#### Scenario: Conflicting destination or another session
+- **WHEN** a caller requests another destination or opens the command in another chat
+- **THEN** the daemon refuses the conflict before dispatch or returns observation access to the persisted session destination

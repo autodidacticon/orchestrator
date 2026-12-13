@@ -524,7 +524,7 @@ describe('origin failure paths', () => {
     }
   }, 30_000);
 
-  it('ORC-107: fetch failure texts per host and transport (see openspec/changes/fetch-refusal-texts)', () => {
+  it('ORC-107: fetch failure texts per host and transport (see openspec/changes/archive/2026-12-13-fetch-refusal-texts)', () => {
     const refused = [
       // git over https, HTTP 404 with a text body: observed against a local fake server.
       "remote: Repository not found.\nfatal: repository 'http://127.0.0.1:5000/nf/o/r.git/' not found\n",

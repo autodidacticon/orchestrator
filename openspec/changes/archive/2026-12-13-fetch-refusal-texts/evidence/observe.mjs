@@ -1,5 +1,5 @@
 // Observe what this machine's git prints for local fake remotes, under LC_ALL=C with prompts off (as Origin runs it).
-// Usage: node openspec/changes/fetch-refusal-texts/evidence/observe.mjs
+// Usage: node openspec/changes/archive/2026-12-13-fetch-refusal-texts/evidence/observe.mjs
 // The HTTP server stands in for a host over https that answers 404 (the "repository not found" answer), 401 or 403.
 import { execFile } from 'node:child_process';
 import http from 'node:http';

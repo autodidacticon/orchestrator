@@ -3,7 +3,7 @@
  * worker and verifier loops' children take only allowlisted variables from the parent environment. An unrelated
  * sentinel secret never reaches them; the built-in lists and the configured `runner.env`, `verifier.env` and
  * `git.env` names do; the check never gets a model API, operator or git credential; git authenticates with a
- * mounted key through `GIT_SSH_COMMAND`. See openspec/changes/m6-environment-hygiene.
+ * mounted key through `GIT_SSH_COMMAND`. See openspec/changes/archive/2026-12-13-m6-environment-hygiene.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
