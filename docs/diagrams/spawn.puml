@@ -1,0 +1,27 @@
+@startuml
+!theme plain
+hide footbox
+title Spawn mode
+
+actor "Operator or CLI" as Operator
+participant "Daemon" as Daemon #DCEBFA
+participant "Headless worker" as Worker #DAF1E3
+
+Operator -> Daemon: Start or resume a run with a task graph
+Daemon -> Daemon: Admit a ready task and prepare its worktree and brief
+Daemon -> Worker: Spawn the configured runner with the brief
+
+opt Worker needs a decision
+    Worker -> Daemon: Report blocker
+    Operator -> Daemon: Read question and supply answer
+    Daemon --> Worker: Return answer on resume
+end
+
+Worker -> Daemon: Submit completed work and evidence
+Daemon -> Daemon: Verify the sealed change against the integration branch
+Daemon -> Daemon: Publish on success and mark the task done
+
+opt Gated milestone ready for review
+    Operator -> Daemon: Inspect the pinned revision and accept or reject it
+end
+@enduml
