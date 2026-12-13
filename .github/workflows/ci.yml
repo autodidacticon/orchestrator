@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Build, typecheck and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out full history for replay tests
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Set up Helm for offline chart tests
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e
+        with:
+          version: v4.2.2
+          checksum-policy: required
+
+      - name: Set up PostgreSQL and OpenSpec for tests
+        run: |
+          pg_config --bindir >> "$GITHUB_PATH"
+          npm install --global --ignore-scripts @fission-ai/openspec@2.1.0
+
+      - name: Test
+        env:
+          ORCH_TEST_PG: required
+        run: |
+          unset XDG_CONFIG_HOME XDG_DATA_HOME
+          npm test
