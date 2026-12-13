@@ -1,6 +1,20 @@
 # M26 destination acceptance
 
-The graph has independent A and B and a dependent C. The gate remains **open**. The installed Codex path published all three results in one parent turn. The operator accepted the single final model response after a bounded empty receive, provided it ends the turn with zero tool calls, zero spawns and no renewed polling. The December 3 Desktop capture verifies all three workers in the installed public run. C’s submission in that run received HTTP 401, leaving its publication pending.
+The graph has independent tasks A and B and a dependent task C. **The December 13 Desktop check passed.** All three workers appeared in the Subagents panel and published in the same run.
+
+## Desktop visibility and publication on December 13, 2026
+
+The [Subagents panel](2026-12-13/codex-desktop-done.png) shows five completed workers. The top three rows match the [successful run](2026-12-13/codex-desktop.json). The two older rows belong to an earlier attempt that stopped when approval review denied B's command. The user authorized a fresh run in the same chat.
+
+| Panel entry | Starting commit | Published commit |
+| --- | --- | --- |
+| A 99b08900fa964146bd49f8516a69d27c | `c907a81` | `fe00a1e` |
+| B ac377d7118b842efb950266eae94acd0 | `c907a81` | `c9d5f6c` |
+| C 43bcb9f6507140f38bd07c18d8ef49f3 | `c9d5f6c` | `a31d64d` |
+
+The parent received A and B together, then C after both publications. Each worker used a distinct worktree and published one task file. The verifier matched all three panel labels to the daemon's launch records, checked Git ancestry and read all three files at the final commit. Substituting the older B label failed verification.
+
+Desktop's registered tool list lacked the batch operations. A direct MCP client called the disposable installation's public `run`, `codex_ready_batch`, `codex_bootstrap` and `launch_report` tools using each chat's host-provided `CODEX_THREAD_ID`. This check establishes native worker visibility and publication through that path. The December 2 controls below cover request metadata, parent inference and timeout behavior separately.
 
 ## Results on December 2, 2026
 
@@ -52,7 +66,7 @@ ORCH_TEST_PG=off ORCH_TEST_EVIDENCE_DIR=/tmp/orch-m26-evidence npx vitest run \
   test/host/claude-native-dispatch.test.ts test/host/codex-host.test.ts
 ```
 
-This run passed 81 tests. Three opt-in Codex host tests were skipped. The batch tests exercise redelivery, lost B spawn, startup lease fencing, foreign chat refusal, fresh replacement worktree, same-owner reconnect and negotiated-profile recovery after restart. The destination tests reopen an old SQLite store with an in-flight launch twice. Dispatch tests hold C under budget until an explicit override and verify the task-level exact-policy veto. Work-verdict tests leave an open question waiting and a gated milestone awaiting human review. The daemon runs the full suite independently.
+The December 2 run passed 81 tests. The December 13 rerun passed 84 tests across ten suites. Both skipped three opt-in Codex host tests. The batch tests exercise redelivery, lost B spawn, startup lease fencing, foreign chat refusal, fresh replacement worktree, same-owner reconnect and negotiated-profile recovery after restart. The destination tests reopen an old SQLite store with an in-flight launch twice. Dispatch tests hold C under budget until an explicit override and verify the task-level exact-policy veto. Work-verdict tests leave an open question waiting and a gated milestone awaiting human review. The daemon runs the full suite independently.
 
 With a stock OpenCode 1.18.30 binary on PATH, run `python3 test/fixtures/opencode/native/stock_tui.py`. For Claude Code 2.1.333, load `hosts/claude-code` with `--plugin-dir` in a disposable authenticated session and use the recorded slash command, A/B/C graph, capacity and worker profile in the [Claude run record](../claude/native-session-2026-12-02.md). Inspect `/tasks` during the first wave.
 
@@ -73,4 +87,19 @@ Run `python3 test/fixtures/codex/installed-identity.py "$HOST_CODEX" --prepare-d
 
 > Run graph.yaml in this session at capacity two using the installed orchestrator. Spawn A and B, receive C in the same turn after both publications, spawn C, then finish. Each worker creates its single task file in its own worktree and submits. Use the native work skill.
 
-Open the Desktop Subagents panel while the first wave is active. Record its parent and visible children, then confirm C in the same panel and preserve a redacted screenshot or independently observed UI record. Correlate the three host UUIDs with that run's daemon records. Explicitly label any approval, manual resume, or timer-induced inference. This can establish the missing GUI observation.
+Open the Desktop Subagents panel while the first wave is active. Record its parent and visible children, then confirm C in the same panel and preserve a redacted screenshot or independently observed UI record. Correlate the three host UUIDs with that run's daemon records. Explicitly label any approval, manual resume, or timer-induced inference.
+
+### Check the observed workers against Git
+
+Copy the parent thread ID from the fixture chat and the three full worker labels from its Subagents panel. The checker accepts the displayed form (`A 99b08900fa964146bd49f8516a69d27c`) or the native name (`a_99b08900fa964146bd49f8516a69d27c`) in any order. Exclude rows from earlier attempts. Use the `runtimeWorkspaceRoot` printed by `--prepare-desktop` for `FIXTURE_ROOT`. Run this command from the orchestrator checkout after publication.
+
+```sh
+node --import tsx test/fixtures/codex/verify-desktop.ts \
+  "$FIXTURE_ROOT" "$PARENT_THREAD_ID" "$A_NAME" "$B_NAME" "$C_NAME"
+```
+
+The checker derives the run ID from the fixture repository and reads its SQLite store. If Desktop uses a different run directory, set `ORCH_HOME` to the directory containing `runs/`. Use a fresh fixture with one launch per task. A run with a replacement launch belongs in the recovery checks, even if it eventually publishes all three results.
+
+The checker matches each observed name to its parent and launch. It requires three distinct children, worktrees and publications on one graph revision. A and B must share a starting commit. C must start from a commit containing both publications. Each publication must descend from its starting commit and reach the fixture's current HEAD. Save the JSON alongside the independent panel observation and the parent trace showing a single turn with batch sizes two and one. The database and Git history alone cannot establish what the panel showed or how many turns ran.
+
+The `GH-273` test in `test/slice/codex-native-mcp.test.ts` exercises this path with real MCP clients, a local daemon and Git publications, using synthetic worker identities. It checks the failure cases for an unpublished C, an unrelated parent and a mismatched panel entry. Keep this result separate from the installed Desktop observation.

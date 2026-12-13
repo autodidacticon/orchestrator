@@ -1,0 +1,152 @@
+{
+  "date": "2026-12-13",
+  "issue": "GH-273",
+  "checkout": "92761dc1388fc1b37f23503ef50281738bb5f2d1",
+  "host": "codex-cli 0.177.1",
+  "plugin": "orchestrator-codex@orchestrator",
+  "version": "0.8.0",
+  "destination": "this-session",
+  "capacity": 2,
+  "fixtureRun": "168bb1ec66127edd",
+  "transport": "Direct MCP SDK client against the installed local build. Native Desktop children supplied their per-chat CODEX_THREAD_ID. The Desktop tool catalog lacked the batch tools.",
+  "parent": "01a26e1b-0df2-7570-b248-66092b0cc923",
+  "parentTurn": "01a26e29-fbea-7a30-ab4d-c8f20c47ab38",
+  "waves": [
+    [
+      "A",
+      "B"
+    ],
+    [
+      "C"
+    ]
+  ],
+  "panel": {
+    "active": 0,
+    "done": 5,
+    "screenshot": "codex-desktop-done.png",
+    "sha256": "4885ea183697b3717038d5c278ee5063499901a5d0fad31448ff417f530f9378",
+    "matched": [
+      "C 43bcb9f6507140f38bd07c18d8ef49f3",
+      "B ac377d7118b842efb950266eae94acd0",
+      "A 99b08900fa964146bd49f8516a69d27c"
+    ],
+    "earlierAttempt": [
+      "B 7081610313904e23b0a43d2a0a06907b",
+      "A 0019fe7b955f42de923786880488c1ad"
+    ]
+  },
+  "workers": [
+    {
+      "task": "A",
+      "launch": "99b08900-fa96-4146-bd49-f8516a69d27c",
+      "child": "01a26e2b-64cf-7a01-8817-1a08411949b3",
+      "name": "a_99b08900fa964146bd49f8516a69d27c",
+      "label": "A 99b08900fa964146bd49f8516a69d27c",
+      "sha": "fe00a1e0e493bfea2cc7ae953873d86aec74dde9",
+      "graph": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "base": "c907a81a9117bd3320de0ca112a7fef0350ccf4e",
+      "worktree": "home/orchestrator/runs/168bb1ec66127edd/worktrees/99b08900-fa96-4146-bd49-f8516a69d27c",
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "createdAt": 1797144649694,
+      "publishedAt": 1797144679434,
+      "endReason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 43258,
+        "cachedInput": 40192,
+        "cacheWriteInput": 0,
+        "output": 224,
+        "reasoningOutput": 0
+      }
+    },
+    {
+      "task": "B",
+      "launch": "ac377d71-18b8-42ef-b950-266eae94acd0",
+      "child": "01a26e2b-982c-7951-8443-3dfc26b800c3",
+      "name": "b_ac377d7118b842efb950266eae94acd0",
+      "label": "B ac377d7118b842efb950266eae94acd0",
+      "sha": "c9d5f6c72460a0f8e540492a945172c06e00f287",
+      "graph": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "base": "c907a81a9117bd3320de0ca112a7fef0350ccf4e",
+      "worktree": "home/orchestrator/runs/168bb1ec66127edd/worktrees/ac377d71-18b8-42ef-b950-266eae94acd0",
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "createdAt": 1797144649745,
+      "publishedAt": 1797144690213,
+      "endReason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 43248,
+        "cachedInput": 30976,
+        "cacheWriteInput": 0,
+        "output": 226,
+        "reasoningOutput": 0
+      }
+    },
+    {
+      "task": "C",
+      "launch": "43bcb9f6-5071-40f3-8bd0-7c18d8ef49f3",
+      "child": "01a26e2c-75f2-7de1-95c2-f93de06a5bbb",
+      "name": "c_43bcb9f6507140f38bd07c18d8ef49f3",
+      "label": "C 43bcb9f6507140f38bd07c18d8ef49f3",
+      "sha": "a31d64d643dbea81b83d350b5cd090834b1051f7",
+      "graph": "b7bbcf577b1b2f1c8edf3acabe932fab417960a8b69132aa6018f4388aaf37fc",
+      "base": "c9d5f6c72460a0f8e540492a945172c06e00f287",
+      "worktree": "home/orchestrator/runs/168bb1ec66127edd/worktrees/43bcb9f6-5071-40f3-8bd0-7c18d8ef49f3",
+      "model": "gpt-6.2-sol",
+      "effort": "low",
+      "createdAt": 1797144690239,
+      "publishedAt": 1797144749687,
+      "endReason": "reported",
+      "usageSource": "worker",
+      "tokens": {
+        "input": 43311,
+        "cachedInput": 40192,
+        "cacheWriteInput": 0,
+        "output": 238,
+        "reasoningOutput": 0
+      }
+    }
+  ],
+  "head": "a31d64d643dbea81b83d350b5cd090834b1051f7",
+  "calls": [
+    {
+      "caller": "parent",
+      "tool": "run"
+    },
+    {
+      "caller": "parent",
+      "tool": "codex_ready_batch"
+    },
+    {
+      "caller": "A",
+      "tool": "codex_bootstrap"
+    },
+    {
+      "caller": "A",
+      "tool": "launch_report"
+    },
+    {
+      "caller": "B",
+      "tool": "codex_bootstrap"
+    },
+    {
+      "caller": "B",
+      "tool": "launch_report"
+    },
+    {
+      "caller": "parent",
+      "tool": "codex_ready_batch"
+    },
+    {
+      "caller": "C",
+      "tool": "codex_bootstrap"
+    },
+    {
+      "caller": "C",
+      "tool": "launch_report"
+    }
+  ],
+  "observation": "The user authorized a fresh run after the first attempt stopped at B. A and B published before C launched. All three completed in the panel and published once. The two older panel entries belong to the earlier attempt. This check measures visibility and publication. The December 2 benchmark measures parent inference."
+}
