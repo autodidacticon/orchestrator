@@ -28,6 +28,7 @@ import { nativeSessionSchema } from '../runs/session.js';
 import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
 import { metricsResponse } from './metrics.js';
+import { registerGraphView } from './graph-view.js';
 
 /** The digest and outbox use the same durable page and current assignment checks. */
 function listableEffects(orch: Orchestrator, afterId: number, limit: number) {
@@ -247,6 +248,7 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
  * See specs/operator-control "API authentication".
  */
 export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, startScheduler?: () => Promise<void>): void {
+  registerGraphView(server, orch);
   server.addRoute('POST', /^\/v1\/run$/, async (req, body) => {
     const parsed = selectionSchema.safeParse(body);
     if (!parsed.success) return { status: 400, body: { error: parsed.error.message } };
