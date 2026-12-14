@@ -1,6 +1,6 @@
 # Profile equivalence: offline contract evidence for the open-weight cells
 
-This page covers task 6.5 of `openspec/changes/provider-profile-equivalence`. It describes the offline fixtures that pin
+This page covers task 6.5 of `openspec/changes/archive/2026-12-13-provider-profile-equivalence`. It describes the offline fixtures that pin
 the catalog, gateway and adapter contract of the twelve coding-v1 open-weight cells, and states what they do and do not
 prove.
 

@@ -2,7 +2,7 @@
 
 `POST /v1/claims/preview` (operator MCP tool `claims_preview`) tells one worker what it could claim right now and gives
 it its own work verdict. It does not claim anything. It is part of provider-profile-equivalence task 2.3. See
-`openspec/changes/provider-profile-equivalence/specs/pull-runner/spec.md`, "Worker-specific claim preview" and
+`openspec/specs/pull-runner/spec.md`, "Worker-specific claim preview" and
 "Alternate worker discovery".
 
 ## Authorization

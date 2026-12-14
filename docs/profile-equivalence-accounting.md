@@ -1,6 +1,6 @@
 # Accounting for negotiated launches
 
-Provider profile equivalence (task 5.2 of `openspec/changes/provider-profile-equivalence`) can bind a pull launch to
+Provider profile equivalence (task 5.2 of `openspec/changes/archive/2026-12-13-provider-profile-equivalence`) can bind a pull launch to
 a profile other than the one its task requested. This page explains how usage of such a launch is priced and what the
 daemon records. Equivalence stays off by default. A launch without a final negotiated binding (exact, legacy, spawn
 and mixed launches) keeps the existing rules in specs/health-monitoring "Run cost budget" and pull-runner "Worker

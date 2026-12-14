@@ -93,7 +93,7 @@ The same file checks that the default configuration has `profileEquivalence.mode
 
 ## Historical results (task 6.2, before review v1)
 
-These runs predate the review v1 repairs. They are kept as a record and are superseded by "Current results" above. At that time `--run` did not check the Vitest exit status, and the manifest counted task-4.4 helper fixtures as proof of worker execution. The full results are in `openspec/changes/provider-profile-equivalence/evidence/task-6.2.md`.
+These runs predate the review v1 repairs. They are kept as a record and are superseded by "Current results" above. At that time `--run` did not check the Vitest exit status, and the manifest counted task-4.4 helper fixtures as proof of worker execution. The full results are in `openspec/changes/archive/2026-12-13-provider-profile-equivalence/evidence/task-6.2.md`.
 
 | Run | Commit | Result |
 | --- | --- | --- |

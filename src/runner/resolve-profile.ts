@@ -1,23 +1,19 @@
 /**
  * The pure, mode-aware profile resolver (task 1.3): for one task and one worker, the existing exact selection or a
- * translated execution profile under `runner.profileEquivalence`. See openspec/changes/provider-profile-equivalence
+ * translated execution profile under `runner.profileEquivalence`. See openspec/changes/archive/2026-12-13-provider-profile-equivalence
  * design §1, §3 and §5, and specs/model-selection "Pull mode translates explicit profiles", "Spawn and mixed preserve
  * requested profiles", "Portable source profile capture", and "Mapping failures do not consume work".
  *
- * Everything here is a function of its arguments: no store, clock, randomness, discovery, or process. Preview (2.3)
- * and the claim's transactional recheck (3.x) are meant to call the same `resolveProfile`. Nothing in the claim,
- * admission, or spawn paths calls it yet, so with the default policy (mode off) behavior is unchanged; only
- * `exactSelection`, the existing selection rule lifted out of the orchestrator, is live.
+ * Admission, preview and the claim's transactional recheck share source capture. Preview and claim both call
+ * `resolveProfile` with the task's original selectors.
  *
  * Resolution order:
  * 1. Gate. Policy off, run mode spawn or mixed, or a `profilePolicy: exact` task keeps the existing selection for a
  *    worker of that runner (or no worker); any other worker is refused (`mode-not-pull`, `exact-policy`).
- * 2. Capture the portable source from the task's raw selectors before any kind fallback: identify the model through
- *    the explicit registry; with no runner selector, the selector's registered runner is the source runner; an explicit
- *    effort stays as written (ultra stays ultra); missing model or effort come from the source kind's leaves, and an
- *    unconfirmed leaf leaves the source unresolved (`missing-source-default`) for every worker.
- * 3. A legacy worker, or a negotiating worker on the source runner that lists the source model, gets the exact source
- *    selection with the kind's existing effort fallback. Unknown or contradictory sources stop here for other workers.
+ * 2. Capture the original selectors before fallback. Infer an absent runner from registered model metadata.
+ *    Unconfirmed source defaults yield `missing-source-default` for every worker.
+ * 3. Legacy workers keep the exact source selection. Negotiating workers must support the selected model and
+ *    effort under both the matrix and the route policy.
  * 4. Otherwise, per route the worker's inventory offers: the most specific exact rule, else same-author preservation,
  *    else the role cell (`targetModel`); then the run's allowed targets, inventory membership, and the effort mapping
  *    against the cell's controls intersected with the inventory entry's. Several equally preferred routes that bind
@@ -90,9 +86,6 @@ export interface SourceDefault extends KindDefault {
   effortConfirmed: boolean;
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The existing exact selection
-
 /** A selection and whether its model and effort came from the task. See specs/model-selection "Profile sources of a task". */
 export interface ExactSelection {
   selection: Selection;
@@ -109,12 +102,17 @@ function kindEffort(runner: RunnerKind, requested: Effort, fallbackDefault: Effo
 }
 
 /**
- * The existing selection rule, unchanged: the task's runner selector over the run kind, then its model and effort
- * selectors over that kind's own leaves. A model of another kind's shape is not bound and the kind's default applies;
- * an effort the kind lacks takes the kind's fallback (claude-code and opencode `ultra -> max`) and records
- * `effortRequested`. The orchestrator's `selectionFor` delegates here. See specs/model-selection.
+ * Select the exact launch profile. Only a portable pull can infer the runner from the registered selector.
+ * Other tasks retain the explicit runner or run kind and its model and effort fallbacks.
  */
-export function exactSelection(task: TaskSelectors, kind: RunnerKind, defaults: Readonly<Record<RunnerKind, KindDefault>>): ExactSelection {
+export function exactSelection(task: TaskSelectors, kind: RunnerKind, defaults: Readonly<Record<RunnerKind, KindDefault>>, pullPolicy?: ProfileEquivalencePolicy): ExactSelection {
+  if (pullPolicy?.mode === 'pull-equivalent' && task.profilePolicy !== 'exact' && !isRunnerKind(task.runner) && task.model !== undefined) {
+    const registry = buildAliasRegistry(pullPolicy.aliases);
+    const source = registry.ok && provisionalSource(task, kind, defaults, registry.value);
+    if (source && !source.unresolved) {
+      return { selection: sourceSelection(source, defaults), modelFromTask: source.sources.model === 'task', effortFromTask: source.sources.effort === 'task' };
+    }
+  }
   const runner: RunnerKind = isRunnerKind(task.runner) ? task.runner : kind;
   const d = defaults[runner];
   const asked = isEffort(task.effort);
@@ -127,9 +125,6 @@ export function exactSelection(task: TaskSelectors, kind: RunnerKind, defaults: 
     effortFromTask: asked && (fits || fallsBack),
   };
 }
-
-// ---------------------------------------------------------------------------------------------------------------
-// Portable source capture (design §5 step 1)
 
 export type ProfileKey = 'model' | 'effort';
 
@@ -226,8 +221,11 @@ function sourceSelection(cap: CapturedSource, defaults: Readonly<Record<RunnerKi
   return { runner: cap.runner, model: cap.model, effort, ...(effort !== cap.effort ? { effortRequested: cap.effort } : {}) };
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The resolver
+/** The hold checks provenance after provisional selection. Claims supply confirmed leaves directly to `captureSource`. */
+function provisionalSource(task: TaskSelectors, runKind: RunnerKind, defaults: Readonly<Record<RunnerKind, KindDefault>>, registry: AliasRegistry): CapturedSource {
+  const confirmed = ({ model, effort }: KindDefault): SourceDefault => ({ model, effort, modelConfirmed: true, effortConfirmed: true });
+  return captureSource(task, runKind, { 'claude-code': confirmed(defaults['claude-code']), codex: confirmed(defaults.codex), opencode: confirmed(defaults.opencode) }, registry);
+}
 
 export interface ProfileResolutionInput {
   /** The run's mode in force. */
@@ -259,7 +257,6 @@ export function resolveProfile(input: ProfileResolutionInput): ResolutionResult 
   const { policy, task, runKind, defaults, worker } = input;
   const legacy = exactSelection(task, runKind, defaults).selection;
 
-  // 1. Gate: no translation outside pull-equivalent pull mode or for an exact task.
   const gate: ExactBasis | undefined = policy.mode === 'off' ? 'equivalence-off' : input.mode === 'spawn' ? 'spawn' : input.mode === 'mixed' ? 'mixed' : task.profilePolicy === 'exact' ? 'exact-policy' : undefined;
   if (gate !== undefined) {
     if (!worker || worker.runner === legacy.runner) return { outcome: 'exact', basis: gate, selection: legacy };
@@ -268,7 +265,6 @@ export function resolveProfile(input: ProfileResolutionInput): ResolutionResult 
     return unavailable('mode-not-pull', `${why}; the task runs ${legacy.runner}, not ${worker.runner}`);
   }
 
-  // 2. Capture the portable source.
   let registry = input.registry;
   if (!registry) {
     const r = buildAliasRegistry(policy.aliases);
@@ -281,31 +277,30 @@ export function resolveProfile(input: ProfileResolutionInput): ResolutionResult 
   const source = sourceProfileOf(cap);
   const pinned = sourceSelection(cap, defaults);
 
-  // 3. Exact: a legacy worker, or a negotiating worker on the source runner that lists the source model.
   if (!worker) return { outcome: 'exact', basis: 'legacy-worker', selection: pinned, ...(source ? { source } : {}) };
   if (worker.runner === cap.runner) {
-    // The worker lists the model as written or, on Claude Code and Codex, under another registered alias of it (`haiku`
-    // and `claude-haiku-5-5`). An OpenCode ID names its serving route, so only the exact selector matches there.
-    const same = cap.identity && !cap.unresolved && cap.runner !== 'opencode' ? cap.identity.model.ids[cap.runner] : [];
-    const entry = worker.inventory.find((e) => e.model === pinned.model) ?? worker.inventory.find((e) => same.includes(e.model));
+    const entry = inventoryEntry(worker.inventory, pinned.model, cap.runner, cap.unresolved ? undefined : cap.identity);
     if (entry) {
-      // A negotiated claim's selected entry satisfies the allowed-target policy, exact or not (pull-runner "Negotiated claim execution profile").
       const allowed = input.policy.allowedTargets.some((t) => routeKey(routeOf(t)) === routeKey(routeOf(entry)) && t.provider === entry.author);
       if (!allowed) return unavailable('disallowed-target', `${routeName(routeOf(entry))}: ${entry.author} is not an allowed target of this run`);
-      // An exact OpenCode binding still runs on its endpoint policy, so the route must be enforceable (task 2.5).
       const reviewed = policy.targets.find((c) => routeKey(routeOf(c)) === routeKey(routeOf(entry)) && c.model === entry.model)?.deployment;
       const routeOk = checkRouteEligibility(entry, policy.endpointPolicies, reviewed ? { deployment: reviewed } : {});
       if (!routeOk.ok) return unavailable('route-policy', `${routeName(routeOf(entry))}: ${routeOk.detail}`);
-      const supported = entry.effortControl.kind === 'levels' && entry.effortControl.levels.includes(pinned.effort);
-      if (supported) return { outcome: 'exact', basis: 'matching-worker', selection: pinned, ...(source ? { source } : {}) };
+      const control = intersectControl(declaredControl(policy, registry, routeOf(entry), entry.model), entry.effortControl);
+      if (control.kind === 'levels' && control.levels.includes(pinned.effort)) return { outcome: 'exact', basis: 'matching-worker', selection: pinned, ...(source ? { source } : {}) };
       // An unsupported level falls through to translation, where an exact same-model remap or omission rule may bind it.
       if (cap.unresolved || !source) return unavailable('unsupported-effort', `the worker lists ${pinned.model} without the ${pinned.effort} level`);
     }
   }
   if (cap.unresolved || !source || !cap.identity) return unavailable(cap.unresolved?.reason ?? 'unknown-source', cap.unresolved?.detail ?? `${cap.model} has no registered identity`);
 
-  // 4. Translate per route.
   return translate(input, registry, cap, cap.identity, source, worker);
+}
+
+function inventoryEntry(entries: readonly InventoryEntry[], model: string, runner: RunnerKind, identity?: IdentifiedSource): InventoryEntry | undefined {
+  const exact = entries.find((entry) => entry.model === model);
+  if (exact || runner === 'opencode' || !identity) return exact;
+  return entries.find((entry) => identity.model.ids[runner].includes(entry.model));
 }
 
 /** A candidate binding on one route, with its precedence: an exact rule, then same-author, then a role cell. */
@@ -355,15 +350,21 @@ export function matchRule(
 }
 
 /** The controls the matrix or policy declares for a target model on a route, before the worker's inventory narrows them. */
-function declaredControl(policy: ProfileEquivalencePolicy, route: Route, model: string, cell?: TargetCell): EffortControl | undefined {
-  if (cell?.effortControl) return cell.effortControl;
-  const selected = policy.targets.find((c) => routeKey(routeOf(c)) === routeKey(route) && c.model === model);
-  if (selected?.effortControl) return selected.effortControl;
+function declaredControl(policy: ProfileEquivalencePolicy, registry: AliasRegistry, route: Route, model: string, cell?: TargetCell): EffortControl | undefined {
   if (route.runner !== 'opencode') {
-    const row = CODING_V1_REFERENCE_ROWS.find((r) => (route.runner === 'codex' ? r.openai : r.anthropic) === model);
-    return row ? referenceTargetCell(row.role, route.runner).effortControl : undefined;
+    const registered = identifySource(registry, model)?.model;
+    const ids = registered?.ids[route.runner] ?? [model];
+    const row = CODING_V1_REFERENCE_ROWS.find((r) => (route.runner === 'codex' ? r.openai : r.anthropic) === (registered?.model ?? model));
+    let control = row ? referenceTargetCell(row.role, route.runner).effortControl : undefined;
+    for (const target of policy.targets) {
+      if (target.runner === route.runner && ids.includes(target.model) && target.effortControl) {
+        control = intersectControl(control, target.effortControl);
+      }
+    }
+    return control;
   }
-  // Gateway controls belong to the gateway route; a local serving declares its own.
+  const selected = cell ?? policy.targets.find((c) => routeKey(routeOf(c)) === routeKey(route) && c.model === model);
+  if (selected?.effortControl) return selected.effortControl;
   if (route.servingProvider === 'openrouter') {
     const c = openWeightCandidate(model);
     if (c && c.selector === model) return CODING_V1_EFFORT_CLASSES[c.effortClass].control;
@@ -439,7 +440,7 @@ function resolveRouteTarget(
   if (!tm.ok) return { ok: false, reason: tm.reason, detail: `${where}: ${tm.detail}`, alternatives: alternativesOf(tm.candidates, cap.effort) };
   const t = tm.value;
   if (!allowedAuthors.has(t.author)) return { ok: false, reason: 'disallowed-target', detail: `${where}: ${t.author} is not an allowed author on this route`, alternatives: [], targeted: true };
-  const entry = entries.find((e) => e.model === t.model);
+  const entry = inventoryEntry(entries, t.model, route.runner, t.via === 'same-author' ? identity : undefined);
   if (!entry) return { ok: false, reason: 'missing-target-metadata', detail: `${where}: the worker does not list ${t.model} and its variants`, alternatives: alternativesOf(t.cell ? [t.cell] : [], cap.effort), targeted: true };
   if (entry.author !== t.author) return { ok: false, reason: 'incompatible-execution', detail: `${where}: the worker lists ${t.model} as ${entry.author}'s, not ${t.author}'s`, alternatives: [], targeted: true };
   // The route's endpoint policy: pinned digest, adapter enforcement, required controls, and the reviewed deployment (task 2.5).
@@ -447,7 +448,7 @@ function resolveRouteTarget(
   const routeCheck = (effortOmitted: boolean) => checkRouteEligibility(entry, policy.endpointPolicies, { ...(reviewed ? { deployment: reviewed } : {}), effortOmitted });
   const pre = routeCheck(false);
   if (!pre.ok) return { ok: false, reason: 'route-policy', detail: `${where}: ${pre.detail}`, alternatives: [], targeted: true };
-  const control = intersectControl(declaredControl(policy, route, t.model, t.cell), entry.effortControl);
+  const control = intersectControl(declaredControl(policy, registry, route, t.model, t.cell), entry.effortControl);
   const em = mapEffort(cap.effort, { runner: route.runner, author: t.author, model: t.model, effortControl: control }, {
     allowLossyEffort: policy.allowLossyEffort,
     ...(rule ? { rule: { id: rule.id, ...(rule.target.effort !== undefined ? { effort: rule.target.effort } : {}), effortAction: rule.target.effortAction } } : {}),
@@ -462,7 +463,7 @@ function resolveRouteTarget(
   const effective: EffectiveProfile = {
     runner: route.runner,
     author: t.author,
-    model: t.model,
+    model: entry.model,
     ...(route.servingProvider !== undefined ? { servingProvider: route.servingProvider } : {}),
     ...(route.endpointPolicy !== undefined ? { endpointPolicy: route.endpointPolicy } : {}),
     ...(entry.endpointPolicyDigest !== undefined ? { endpointPolicyDigest: entry.endpointPolicyDigest } : {}),
@@ -626,8 +627,7 @@ export function spawnAlternatives(input: SpawnAlternativesInput): SpawnAlternati
   const reg = buildAliasRegistry(policy.aliases);
   if (!reg.ok) return none('unknown-source', `the policy's aliases do not form a registry: ${reg.issues.map((i) => `${i.path}: ${i.message}`).join('; ')}`);
   const registry = reg.value;
-  const confirmed = (d: KindDefault): SourceDefault => ({ ...d, modelConfirmed: true, effortConfirmed: true });
-  const cap = captureSource(task, runKind, { 'claude-code': confirmed(defaults['claude-code']), codex: confirmed(defaults.codex), opencode: confirmed(defaults.opencode) }, registry);
+  const cap = provisionalSource(task, runKind, defaults, registry);
   if (cap.unresolved || !cap.identity) return none(cap.unresolved?.reason ?? 'unknown-source', cap.unresolved?.detail ?? `${cap.model} has no registered identity`);
   const identity = cap.identity;
   const alternatives: SpawnAlternative[] = [];
@@ -658,7 +658,7 @@ export function spawnAlternatives(input: SpawnAlternativesInput): SpawnAlternati
         continue;
       }
       const t = tm.value;
-      const control = declaredControl(policy, route, t.model, t.cell);
+      const control = declaredControl(policy, registry, route, t.model, t.cell);
       if (!control) {
         miss('missing-target-metadata', `${t.model} has no declared effort control in ${policy.matrix} or the policy`);
         continue;

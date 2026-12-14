@@ -17,7 +17,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const SCRIPT = path.join(root, 'scripts/verify-profile-equivalence.mjs');
 const MANIFEST = path.join(root, 'test/fixtures/equivalence/e2e/acceptance-manifest.json');
-const CHANGE = path.join(root, 'openspec/changes/provider-profile-equivalence');
+const CHANGE = path.join(root, 'openspec/changes/archive/2026-12-13-provider-profile-equivalence');
 type Entry = { spec: string; requirement: string; scenario: string; evidence: Array<{ file: string; test: string }>; note?: string };
 const manifest = JSON.parse(readFileSync(MANIFEST, 'utf8')) as { entries: Entry[] };
 

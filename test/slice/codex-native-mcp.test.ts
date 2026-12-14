@@ -41,12 +41,23 @@ async function connect(env: Record<string, string>) {
   return operator;
 }
 describe('native Codex through the real stdio MCP server', () => {
-  it('receives and redeems private batch references through per-chat MCP servers', async () => {
+  it('refuses batch and bootstrap calls without a request or per-chat identity', async () => {
+    h = await makeSlice({ kind: 'codex', graph: 'nodes: []', config: { runner: { mode: 'pull' } } });
+    client = await connect({ HOME: h.dir, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex') });
+    expect(await tool('codex_ready_batch', { capacity: 1 })).toMatchObject({
+      status: 409, error: 'Ready batches require the calling Codex thread identity.',
+    });
+    expect(await tool('codex_bootstrap', { launchId: randomUUID(), bootstrap: randomUUID() })).toMatchObject({
+      status: 409, error: 'Missing calling Codex child identity.',
+    });
+    expect(h.store.listAttachments()).toHaveLength(0);
+  });
+  it('prefers request identity for batches and bootstrap and falls back to the per-chat identity', async () => {
     h = await makeSlice({ kind: 'codex', graph: 'nodes:\n  - { id: A, deps: [], scope: [src/a], description: "Shared format v1", acceptanceCriteria: [a] }', config: { runner: { mode: 'pull' } } });
-    const env = { ...process.env as Record<string, string>, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex'), CODEX_THREAD_ID: parent };
+    const env = { HOME: h.dir, ORCH_HOME: path.join(h.dir, 'home'), CODEX_HOME: path.join(h.dir, 'codex'), CODEX_THREAD_ID: parent };
     vi.stubEnv('CODEX_HOME', env.CODEX_HOME);
     client = await connect(env);
-    const leaf = await connect({ ...env, CODEX_THREAD_ID: '' });
+    const leaf = await connect(env);
     try {
       const attached = await tool('attach_session', { threadId: parent });
       setRunId(h.store, 'test');

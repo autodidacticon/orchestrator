@@ -1,7 +1,7 @@
 # OpenCode profile adapter: bound models, variants and endpoint policy
 
 This guide covers how a negotiated OpenCode binding reaches the installed `opencode` CLI. It is part of
-provider-profile-equivalence: see `openspec/changes/provider-profile-equivalence/` design §2–§4 and task 4.4. Profile
+provider-profile-equivalence: see `openspec/changes/archive/2026-12-13-provider-profile-equivalence/` design §2–§4 and task 4.4. Profile
 equivalence is off by default. Nothing here changes an exact, legacy, spawn or mixed launch: a launch without a route
 gets exactly the config and command it got before.
 
@@ -58,7 +58,7 @@ From these it generates a route that the launch config (`OPENCODE_CONFIG_CONTENT
 The route is refused, and the target is ineligible, in these cases:
 
 - tools are required but not supported;
-- the context is too small or a required input modality is missing;
+- the adapter caller supplies `minContext` or `inputModalities` and the route cannot meet them. These are adapter inputs only. The task graph and worker claim do not specify these requirements.
 - omission is requested under a policy that requires reasoning;
 - a level has no reasoning control in its options;
 - the gateway allowlist is empty or `requireParameters` is off;

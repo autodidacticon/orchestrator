@@ -7,8 +7,6 @@ import { DEFAULT_MODEL_BY_KIND, type RunnerKind } from '../../src/runner/selecti
 import { parseGraph } from '../../src/graph/load.js';
 import { ImportError, mapIssues } from '../../src/import/mapping.js';
 
-// See openspec/changes/provider-profile-equivalence task 1.3, design §1, §3, §5 and specs/model-selection.
-
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Json = any;
 
@@ -261,6 +259,31 @@ describe('source capture happens before legacy effort fallbacks', () => {
       outcome: 'exact',
       selection: { runner: 'claude-code', model: 'haiku', effort: 'max', effortRequested: 'ultra' },
     });
+  });
+
+  it('a matching Luna worker cannot expand the model effort levels through its inventory or an alias', () => {
+    const aliases = [{ alias: 'luna', author: 'openai', model: 'gpt-6-luna', runner: 'codex', role: 'economical', harnessIds: {} }];
+    for (const [model, listed] of [['gpt-6-luna', 'gpt-6-luna'], ['luna', 'luna'], ['gpt-6-luna', 'luna'], ['luna', 'gpt-6-luna']] as const) {
+      const w = worker('codex', [codexEntry(listed)]);
+      const request = { model, effort: 'ultra' };
+      expect(unavailable(resolveProfile(input(request, { worker: w, policy: { aliases } }))).reason).toBe('lossy-effort-disallowed');
+      const mapped = translated(resolveProfile(input(request, { worker: w, policy: { aliases, allowLossyEffort: true } })));
+      expect(mapped.effective).toMatchObject({ model: listed, effort: 'max', effortAction: 'remap' });
+      expect(mapped.source.model).toBe(model);
+      expect(mapped.effortRuleId).toBe(CODING_V1_ULTRA_TO_MAX_RULE);
+      expect(mapped.warning.effortLoss).toEqual({ requested: 'ultra', effective: 'max', direction: 'down' });
+      expect(resolveProfile(input({ model, effort: 'max' }, { worker: w, policy: { aliases } }))).toMatchObject({ outcome: 'exact', basis: 'matching-worker' });
+    }
+  });
+
+  it('intersects the registered model, selected target and advertised effort levels across aliases', () => {
+    const model = 'gpt-6-luna';
+    const aliases = [{ alias: 'luna', author: 'openai', model, runner: 'codex', role: 'economical', harnessIds: {} }];
+    const targets = [{ id: 'luna-policy', runner: 'codex', author: 'openai', role: 'economical', model, effortControl: { kind: 'levels', levels: ['max', 'ultra'] } }];
+    const opts = { worker: worker('codex', [codexEntry('luna')]), policy: { aliases, targets } };
+    expect(unavailable(resolveProfile(input({ model: 'luna', effort: 'high' }, opts))).reason).toBe('unsupported-effort');
+    expect(unavailable(resolveProfile(input({ model, effort: 'ultra' }, opts))).reason).toBe('lossy-effort-disallowed');
+    expect(resolveProfile(input({ model, effort: 'max' }, opts))).toMatchObject({ outcome: 'exact', basis: 'matching-worker' });
   });
 
   it('a missing key uses the source kind’s leaf, not the run kind’s or the worker’s', () => {
