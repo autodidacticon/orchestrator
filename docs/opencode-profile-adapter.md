@@ -1,7 +1,7 @@
 # OpenCode profile adapter: bound models, variants and endpoint policy
 
 This guide covers how a negotiated OpenCode binding reaches the installed `opencode` CLI. It is part of
-provider-profile-equivalence: see `openspec/changes/provider-profile-equivalence/` design §2–§4 and task 4.4. Profile
+provider-profile-equivalence: see `openspec/changes/archive/2026-12-13-provider-profile-equivalence/` design §2–§4 and task 4.4. Profile
 equivalence is off by default. Nothing here changes an exact, legacy, spawn or mixed launch: a launch without a route
 gets exactly the config and command it got before.
 

@@ -214,10 +214,10 @@ Exact claims SHALL choose the oldest parked launch matching the runner filter, o
 - **THEN** the clone succeeds and `origin/<integrationBranch>` in it equals the claim's `baseSha`
 
 ### Requirement: Worker identity
-workerId SHALL be an opaque identity unique within a run, and a worker SHALL hold at most one live launch. An exact re-claim SHALL return that launch and token when taskId is absent or matches, and 409 otherwise. Negotiated claims SHALL additionally require the bound credential, claim key, and execution-profile digest. Status SHALL list each worker with its launch.
+workerId SHALL be opaque and unique within a run. Each worker SHALL hold at most one live launch. An exact replay SHALL return that launch and token if taskId is absent or matches, else 409. Receipt-bound destinations SHALL require the original private receipt and credential. Negotiated replays SHALL require the bound credential, claim key and execution-profile digest. Status SHALL list each worker with its launch.
 
 #### Scenario: Idempotent re-claim
-- **WHEN** profile equivalence is off and a worker claims, the response is lost, and it claims again with the same worker id
+- **WHEN** profile equivalence is off, a worker claims without a selected destination, the response is lost, and it claims again with the same worker id
 - **THEN** it receives the same launch id and token, and the lease and worker record are unchanged
 
 #### Scenario: Re-claim carries the answer
@@ -243,7 +243,7 @@ When no eligible launch exists for the request, or the run is paused, POST /v1/c
 - **THEN** both answers are 404, the first with `paused: false` and the second with `paused: true`
 
 ### Requirement: Claim: launch handed over
-A successful claim SHALL make the launch live with worker id/claimedAt, no pid, and a lease expiring leaseTtlMs after handover. Its response SHALL retain launchId, taskId, token, worktree, briefPath, brief, baseSha, apiUrl, runner, commitPolicy, model, and effort. Exact claims SHALL use preparation-time values; negotiated claims SHALL expose only their durably finalized profile and matching artifacts.
+Handover SHALL make the launch live with worker id, claimedAt, no pid and a lease of leaseTtlMs. Return launchId, taskId, token, brief, baseSha, apiUrl, runner, commitPolicy and model. Include worktree and briefPath only for local claims, and effort unless the negotiated rule omits it. Exact claims SHALL use prepared values. Negotiated claims SHALL expose only the durably finalized profile and matching artifacts.
 
 #### Scenario: Local claim response names the brief
 - **WHEN** profile equivalence is off and a worker claims T1's parked launch on a local pull run

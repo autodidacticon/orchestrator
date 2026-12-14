@@ -1,6 +1,6 @@
 # Spawn-runner availability
 
-Provider-profile-equivalence task 2.4. In spawn mode the daemon runs each task's requested runner itself. When that runner is known to be missing, the daemon holds the task before launch: it creates no launch and spends no attempt. It then warns and proposes concrete alternative profiles. It never applies an alternative itself. See `openspec/changes/provider-profile-equivalence` (design §7, and the specs/model-selection requirements "Spawn and mixed preserve requested profiles" and "Spawn availability diagnostics").
+Provider-profile-equivalence task 2.4. In spawn mode the daemon runs each task's requested runner itself. When that runner is known to be missing, the daemon holds the task before launch: it creates no launch and spends no attempt. It then warns and proposes concrete alternative profiles. It never applies an alternative itself. See `openspec/changes/archive/2026-12-13-provider-profile-equivalence` (design §7, and the specs/model-selection requirements "Spawn and mixed preserve requested profiles" and "Spawn availability diagnostics").
 
 Code: `src/runner/availability.ts` (the check and its cache), `spawnAlternatives` in `src/runner/resolve-profile.ts` (the proposals), and `Orchestrator.runnerProbeInputs`, `hasUnavailableRunner`, `runnerUnavailable` and `noteRunnerHold` in `src/loop/orchestrator.ts`. The admission and spawn gates are in `src/loop/tick.ts`.
 

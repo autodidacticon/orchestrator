@@ -1,6 +1,6 @@
 /**
  * The pure, mode-aware profile resolver (task 1.3): for one task and one worker, the existing exact selection or a
- * translated execution profile under `runner.profileEquivalence`. See openspec/changes/provider-profile-equivalence
+ * translated execution profile under `runner.profileEquivalence`. See openspec/changes/archive/2026-12-13-provider-profile-equivalence
  * design §1, §3 and §5, and specs/model-selection "Pull mode translates explicit profiles", "Spawn and mixed preserve
  * requested profiles", "Portable source profile capture", and "Mapping failures do not consume work".
  *

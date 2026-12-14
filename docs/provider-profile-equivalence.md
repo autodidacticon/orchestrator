@@ -2,7 +2,7 @@
 
 This is the operator guide to provider profile equivalence, for every host: Claude Code, Codex and OpenCode. It covers
 when an issue's runner, model and effort may be translated, how to turn translation on, how to describe a worker, and
-what happens when a spawn runner is missing. The design is in `openspec/changes/provider-profile-equivalence/`
+what happens when a spawn runner is missing. The design is in `openspec/changes/archive/2026-12-13-provider-profile-equivalence/`
 (design.md and the three delta specs). Pages with more detail:
 
 | Topic | Page |

@@ -128,7 +128,7 @@ Open-weight effort metadata SHALL distinguish named levels, toggles, token budge
 - **THEN** the target remains unavailable and no unsupported max variant is sent
 
 ### Requirement: Explicit effort omission
-Only negotiated OpenCode bindings with a model-specific effortAction omit rule and allowLossyEffort SHALL omit final effort. They SHALL retain the requested level, report effective effort as null and control as unadjustable in provenance, and emit no effort parameter or variant. Missing source defaults SHALL still hold. Task/config effort enums and exact spawn/mixed behavior SHALL remain unchanged.
+Only negotiated OpenCode bindings with a model-specific effortAction omit rule and allowLossyEffort SHALL omit final effort. This exception applies to launch, live status and claim effort fields. Provenance SHALL retain the requested level, null effective effort and unadjustable control. Workers SHALL emit no effort parameter or variant. Missing source defaults SHALL still hold. Task/config effort enums and exact spawn/mixed behavior SHALL remain unchanged.
 
 #### Scenario: Non-thinking target without omission policy
 - **WHEN** a high request targets Qwen3 Coder Next without an explicit omission rule
@@ -233,7 +233,7 @@ Claude Code and Codex models SHALL match `^[A-Za-z0-9][A-Za-z0-9._:-]*$`. OpenCo
 - **THEN** every surface accepts its syntax consistently and a flat override still follows existing runner-kind binding rules
 
 ### Requirement: Task selectors
-A task MAY carry runner, model, and effort in its payload. A present runner SHALL be a supported runner kind; invalid selector shapes SHALL fail graph validation naming the node and key. Before negotiated pull binding, a missing selector SHALL use the run default for that key, with model and effort taken from the source kind. Negotiated pull equivalence SHALL preserve these requested values while choosing the effective profile under its separate rules.
+A task MAY specify runner, model and effort. Graph validation SHALL reject unknown runners and invalid selector shapes, naming the node and key. Without a runner, a portable pull task with a registered model SHALL use its registered runner. Other tasks without a runner SHALL use the run kind. Missing model or effort SHALL use that source kind's defaults. Negotiation SHALL preserve the request separately from the effective profile.
 
 #### Scenario: Selectors load from the graph file
 - **WHEN** profile equivalence is off and a node declares `model: claude-sonnet-5-5` and `effort: low`
