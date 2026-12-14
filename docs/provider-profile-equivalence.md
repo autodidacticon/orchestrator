@@ -86,8 +86,12 @@ profileEquivalence }` before the import. A launch parked before the policy appli
 in the preview's `incompatible`). A matching worker can still claim it, and a released launch is prepared again under
 the policy in force.
 
-`allowLossyEffort: false` means a requested effort the target cannot run at, such as `ultra` on a Claude model, makes
-the task ineligible for that worker. It is not silently lowered.
+In portable pull mode, a registered model without a runner uses its source runner's defaults. For example, a task
+requesting GPT-6.2 Astra at `ultra` on a Claude Code run keeps the Codex effort through preparation and claim.
+
+The worker inventory can narrow the effort levels supported by the model and policy. Registered aliases share
+those limits. GPT-6 Luna cannot accept `ultra` even if the worker advertises it. The bundled mapping to `max`
+requires `allowLossyEffort: true` and records the loss.
 
 ## Describing a worker: the execution profile
 

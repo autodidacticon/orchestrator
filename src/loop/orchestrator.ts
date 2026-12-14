@@ -1017,21 +1017,21 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /**
-   * The task's runner selector over the run kind in force, then the model and effort selectors over that
-   * kind's own defaults. The graph validated the selectors' shape at load; the effort is checked against the
-   * kind's set before its fallback applies (claude-code `ultra -> max`), and `effortRequested` records the
-   * value asked for when it differed. See specs/model-selection.
+   * The task's runner selector, then the registered model's runner for portable pulls, then the run kind.
+   * Model and effort override that kind's defaults. A fallback records the original `effortRequested`.
    */
   selectionFor(taskId: Id): Selection {
     return this.selectionOf(taskId).selection;
   }
 
   /** `selectionFor`, and whether its model and effort came from the task's payload. See specs/model-selection "Profile sources of a task". */
-  private selectionOf(taskId: Id): { selection: Selection; modelFromTask: boolean; effortFromTask: boolean } {
+  private selectionOf(taskId: Id, mode?: RunnerMode): { selection: Selection; modelFromTask: boolean; effortFromTask: boolean } {
     const payload = this.payloadOf(this.requireNode(taskId));
     const eff = this.effective();
-    // The rule itself is pure (src/runner/resolve-profile.ts), shared with the profile-equivalence resolver.
-    return exactSelection(payload, eff.kind.value, { 'claude-code': eff.config.runner.claude, codex: eff.config.runner.codex, opencode: eff.config.runner.opencode });
+    const policy = eff.profileEquivalence.value;
+    const portable = policy.mode === 'pull-equivalent' && (mode ?? this.effectiveMode()) === 'pull';
+    const { claude, codex, opencode } = eff.config.runner;
+    return exactSelection(payload, eff.kind.value, { 'claude-code': claude, codex, opencode }, portable ? policy : undefined);
   }
 
   // ---- profile hold (specs/model-selection "Profile hold at admission") ----
@@ -1068,7 +1068,7 @@ export class Orchestrator implements OrchestratorCore {
 
   /** The profile a launch of the task would be prepared with, the source of each key, and the keys missing under the hold. */
   profileOf(taskId: Id, ctx: ProfileContext = this.profileContext()): TaskProfile {
-    const { selection, modelFromTask, effortFromTask } = this.selectionOf(taskId);
+    const { selection, modelFromTask, effortFromTask } = this.selectionOf(taskId, ctx.mode);
     const facts = this.kindFacts(selection.runner);
     const modelSource: ProfileSource = modelFromTask ? 'task' : facts.modelSource;
     const effortSource: ProfileSource = effortFromTask ? 'task' : facts.effortSource;

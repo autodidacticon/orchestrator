@@ -58,7 +58,7 @@ From these it generates a route that the launch config (`OPENCODE_CONFIG_CONTENT
 The route is refused, and the target is ineligible, in these cases:
 
 - tools are required but not supported;
-- the context is too small or a required input modality is missing;
+- the adapter caller supplies `minContext` or `inputModalities` and the route cannot meet them. These are adapter inputs only. The task graph and worker claim do not specify these requirements.
 - omission is requested under a policy that requires reasoning;
 - a level has no reasoning control in its options;
 - the gateway allowlist is empty or `requireParameters` is off;

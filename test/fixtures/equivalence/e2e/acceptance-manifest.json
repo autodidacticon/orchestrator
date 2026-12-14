@@ -342,6 +342,14 @@
     {
      "file": "test/provider-profile-equivalence/task-4.3/examples.test.ts",
      "test": "the Codex README profile takes a Claude Code task as gpt-6.2-astra; the Claude Code README profile takes a Codex Sol task as Sonnet and refuses ultra without allowLossyEffort"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "a matching Luna worker cannot expand the model effort levels through its inventory or an alias"
+    },
+    {
+     "file": "test/runner/resolve-profile.test.ts",
+     "test": "intersects the registered model, selected target and advertised effort levels across aliases"
     }
    ],
    "note": "The preview names lossy-effort-disallowed (task 4.3 example test); the resolver detail names the loss policy."
@@ -762,6 +770,14 @@
     {
      "file": "test/runner/resolve-profile.test.ts",
      "test": "a Codex worker receives ultra rather than the prior Claude fallback to max"
+    },
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "keeps implicit Codex ultra through preparation, preview and negotiated claim on a Claude run"
+    },
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "requires confirmation of the inferred source effort and uses its own default"
     }
    ]
   },
@@ -792,6 +808,10 @@
     {
      "file": "test/runner/nested-opencode-model.test.ts",
      "test": "accepts valid nested and one-slash selectors for opencode and for an unknown kind"
+    },
+    {
+     "file": "test/loop/profile-hold.test.ts",
+     "test": "admits a registered nested route without a runner under the profile hold"
     }
    ]
   },

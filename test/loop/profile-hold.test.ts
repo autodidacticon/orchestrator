@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, assert, describe, expect, it } from 'vitest';
 import type { ConfigInput } from '../../src/config.js';
 import { digestOf } from '../../src/operator/routes.js';
 import { makeHarness, type Harness } from './harness.js';
@@ -27,6 +29,71 @@ function harness(graph: string, config: ConfigInput = HOLD): Harness {
 const launches = (h: Harness, id: string) => h.store.listLaunches({ taskId: id });
 const created = (h: Harness, id: string) => h.store.listEvents({ kind: 'launch.created', taskId: id });
 const entryOf = (h: Harness, id: string) => h.orch.status().profiles.find((p) => p.sample.includes(id));
+
+describe('portable profile admission', () => {
+  const runner: ConfigInput['runner'] = {
+    mode: 'pull',
+    kind: 'claude-code',
+    confirmProfile: true,
+    profileEquivalence: { mode: 'pull-equivalent', allowedTargets: [{ runner: 'codex', provider: 'openai' }] },
+  };
+  const route = 'openrouter/deepseek/deepseek-v4.1-flash-1017';
+  const model = 'gpt-6.2-astra';
+
+  it('admits a registered nested route without a runner under the profile hold', async () => {
+    const h = harness(graphOf(task('A', `model: ${route}, effort: high`)), { runner });
+    await h.orch.loadGraph();
+    const source = { runner: 'opencode', model: route, effort: 'high' };
+    expect(entryOf(h, 'A')).toMatchObject({ ...source, modelSource: 'task', effortSource: 'task', held: false, missing: [] });
+    await h.orch.tick();
+    expect(launches(h, 'A')).toMatchObject([{ ...source, status: 'claimable', portable: true }]);
+    expect(h.orch.status().claimableByKind).toEqual({ 'claude-code': 0, codex: 0, opencode: 1 });
+  });
+
+  it('keeps implicit Codex ultra through preparation, preview and negotiated claim on a Claude run', async () => {
+    const h = harness(graphOf(task('A', `model: ${model}, effort: ultra`)), { runner });
+    const source = { runner: 'codex', model, effort: 'ultra' };
+    await h.orch.tick();
+    const [launch] = launches(h, 'A');
+    assert.isDefined(launch);
+    expect(launch).toMatchObject({ ...source, status: 'claimable', portable: true, commitPolicy: 'daemon' });
+    expect(created(h, 'A')[0]?.payload).not.toHaveProperty('effortRequested');
+    await mkdir(path.join(launch.worktree, '.orchestrator'), { recursive: true });
+    const executionProfile = { protocol: 1, runner: 'codex', inventory: [{ runner: 'codex', author: 'openai', model, effortControl: { kind: 'levels', levels: ['ultra'] } }] };
+    const workerId = 'codex-1';
+    expect(h.orch.previewClaims({ workerId, executionProfile }).body).toMatchObject({ eligible: [{ outcome: 'exact', source, effective: source }] });
+    const claim = () => h.orch.claim({ workerId, negotiation: { executionProfile, claimKey: 'k'.repeat(24) } });
+    expect((await claim()).status).toBe(202);
+    expect(launches(h, 'A')[0]?.pendingBinding).toMatchObject({ outcome: 'exact', source, target: { ...source, effortAction: 'preserve' } });
+    await h.orch.tick();
+    expect(await claim()).toMatchObject({ status: 200, body: { ...source, profileResolution: { stage: 'final' } } });
+  });
+
+  it('requires confirmation of the inferred source effort and uses its own default', async () => {
+    const h = harness(graphOf(task('A', `model: ${model}`)), { runner });
+    expect(h.orch.setConfig({ claude: { effort: 'low' } })).toMatchObject({ ok: true });
+    await h.orch.tick();
+    expect(entryOf(h, 'A')).toMatchObject({ runner: 'codex', model, effort: 'medium', modelSource: 'task', effortSource: 'default', held: true, missing: ['effort'] });
+    expect(launches(h, 'A')).toEqual([]);
+    expect(h.orch.setConfig({ codex: { effort: 'ultra' } })).toMatchObject({ ok: true });
+    await h.orch.tick();
+    expect(launches(h, 'A')).toMatchObject([{ runner: 'codex', model, effort: 'ultra', status: 'claimable' }]);
+  });
+
+  it('keeps exact selection for pins, conflicting runners and unregistered routes', async () => {
+    const h = harness(graphOf(task('A', `profilePolicy: exact, model: ${model}, effort: ultra`), task('B', `runner: claude-code, model: ${model}, effort: ultra`), task('C', 'model: custom/unregistered/id')), { runner });
+    await h.orch.loadGraph();
+    for (const id of ['A', 'B']) expect(h.orch.selectionFor(id)).toEqual({ runner: 'claude-code', model, effort: 'max', effortRequested: 'ultra' });
+    expect(h.orch.profileOf('C')).toMatchObject({ runner: 'claude-code', model: 'claude-opus-5-5', missing: ['model', 'effort'] });
+  });
+
+  it.each(['spawn', 'mixed', 'off'] as const)('keeps the run kind with %s', async mode => {
+    const config: ConfigInput = { runner: mode === 'off' ? { ...runner, profileEquivalence: { mode } } : { ...runner, mode } };
+    const h = harness(graphOf(task('A', `model: ${model}, effort: ultra`)), config);
+    await h.orch.loadGraph();
+    expect(h.orch.selectionFor('A')).toEqual({ runner: 'claude-code', model, effort: 'max', effortRequested: 'ultra' });
+  });
+});
 
 describe('profile hold: off by default', () => {
   it('criterion 1: with no key nothing is held; the default profile is listed and the first tick launches', async () => {
