@@ -333,7 +333,7 @@ Each host whose CLI has a session end event SHALL declare a `SessionEnd` hook fo
 
 #### Scenario: Codex session end
 - **WHEN** a Codex session ends whose operator server holds an attachment with a claimed launch, with the template's hooks in its config and trusted
-- **THEN** Codex runs `hosts/codex/hooks/session-end.mjs` as a child of the codex process, which is also the operator server's ancestor, with input `reason` `"other"`; the daemon records the attachment as ended with reason `other`, and the next reconcile releases the launch with `keep`
+- **THEN** Codex runs `hosts/codex/hooks/session-end.mjs` as a child of the codex process, which is also the operator server's ancestor, with input `reason` `"other"` and `session_id`; the daemon records only attachments bound to that Codex session identity as ended with reason `other`, and the next reconcile releases the launch with `keep`
 
 ### Requirement: Skills report the toolchain
 After `start` returns, the `run`, `import`, and `work` skills SHALL report the resolved toolchain to the user in one line. The line SHALL name the check command, the integration branch, the worker kind with its model and effort (`config.runnerKind`, `config.model`, `config.effort`), and the source of each.
@@ -861,11 +861,11 @@ The `run`, `work`, and `import` skills SHALL state that codex launches are worke
 - **THEN** its description says it adds this session's subagents as workers to a run or switches the run's mode, and its prerequisites switch a running daemon with `start` and `mode: "pull"` or `mode: "mixed"`
 
 ### Requirement: Skills: Codex edition and its discovery
-The Codex host's edition of `import`, `run`, and `review` SHALL follow the rules of "Skills" with the differences stated under "Codex host", and has no `work` skill. Codex SHALL find that edition where it discovers skills: each skill linked or copied as `~/.codex/skills/<name>` (under `CODEX_HOME`), or as `.agents/skills/<name>` in a target repository that vendors them.
+The Codex host's edition of `import`, `run`, and `review` SHALL follow the rules of "Skills" with the differences stated under "Codex host", and additionally includes the native `work` skill. Codex SHALL find that edition where it discovers skills: each skill linked or copied as `~/.codex/skills/<name>` (under `CODEX_HOME`), or as `.agents/skills/<name>` in a target repository that vendors them.
 
 #### Scenario: Codex edition has no work skill
 - **WHEN** `hosts/codex/skills` is listed
-- **THEN** it holds `import`, `run`, and `review` and no `work`
+- **THEN** it holds `import`, `run`, `review` and `work`
 
 ### Requirement: Skills: Codex README documents discovery
 `hosts/codex/README.md` SHALL document both places, `~/.codex/skills/<name>` and `.agents/skills/<name>`, and SHALL say that a `[[skills.config]]` entry with a `path` only selects a skill Codex has already discovered (for example to disable it) and does not load one.
@@ -1216,14 +1216,14 @@ The session start script SHALL print one line naming each run whose daemon is al
 - **THEN** the line names the run, the exit reason, its age, and `stalled`, and ends with "Use the run skill in that repository to continue."
 
 ### Requirement: Session end hook: the reason
-The session end script SHALL read the hook input for `reason`, and SHALL use `sessionEnded` when the input has none or is not JSON. The hook is not needed to release a session's launches. The operator server ends its own attachment when its stdio closes, and the daemon ends attachments whose first pid is dead (operator-control "Session attachments"). What the hook adds is the host's reason.
+The legacy ancestry session end script SHALL read the hook input for `reason`, and SHALL use `sessionEnded` when the input has none or is not JSON. The hook is not needed to release a session's launches. The operator server ends its own attachment when its stdio closes, and the daemon ends attachments whose first pid is dead (operator-control "Session attachments"). What the hook adds is the host's reason.
 
 #### Scenario: Input that is not JSON
-- **WHEN** the hook runs with stdin `not json` while a daemon is alive
+- **WHEN** the legacy ancestry hook runs with stdin `not json` while a daemon is alive
 - **THEN** it posts `reason` `sessionEnded` with its ancestry to that daemon and exits 0
 
 ### Requirement: Session end hook: posting the ancestry
-The hosts' copies of `hooks/session-end.mjs` SHALL be identical. The session end script SHALL collect its own ancestor process ids up to six levels within 300 ms, SHALL post `{ pids, reason }` to `POST /v1/attachments/ended` of every alive daemon under `ORCH_HOME` in parallel with 400 ms timeouts, SHALL NOT wait for any release, and SHALL exit 0 within the SessionEnd budget whatever happens. The session end script SHALL load no package code.
+The Claude Code and OpenCode copies of `hooks/session-end.mjs` SHALL be identical. Their ancestry session end script SHALL collect its own ancestor process ids up to six levels within 300 ms, SHALL post `{ pids, reason }` to `POST /v1/attachments/ended` of every alive daemon under `ORCH_HOME` in parallel with 400 ms timeouts, SHALL NOT wait for any release, and SHALL exit 0 within the SessionEnd budget whatever happens. The session end script SHALL load no package code.
 
 #### Scenario: Own pid first
 - **WHEN** the hook posts to an alive daemon
@@ -1335,14 +1335,14 @@ Each OpenCode skill SHALL be the Codex host's edition with the tool prefix `mcp_
 - **THEN** none holds `mcp__orchestrator_operator__`, each holds `orchestrator_operator_`, and the run skill's permission block names `orchestrator_operator_*`
 
 ### Requirement: OpenCode host: more rewritten skill blocks
-The blocks rewritten in each OpenCode skill SHALL also be the OpenCode form of the tracker connectors (`mcp.linear` and `mcp.atlassian` entries whose tools are `linear_<tool>` and `atlassian_<tool>`), the per-server `timeout` in place of `tool_timeout_sec`, the toolchain line and kind lists naming `opencode` (its permission and commit policy), and the pull-mode offer.
+OpenCode skills SHALL additionally rewrite tracker connectors, server timeout, runner toolchain/kind lists and the shell pull-mode offer. Codex may add its native work skill and native execution, start and shutdown paragraphs; OpenCode SHALL retain its shell-worker behavior.
 
 #### Scenario: Pull-mode offer rewritten
 - **WHEN** the OpenCode run skill is compared with the Codex edition after the substitutions
 - **THEN** the pull-mode offer naming `work.mjs --runner opencode --workers <n>` and the block naming the server's `timeout` in `opencode.json` are among the blocks that differ
 
 ### Requirement: OpenCode host: editions held by a host test
-A host test SHALL hold the Codex and OpenCode editions of each skill to exactly the differences that "OpenCode host: skill editions" and "OpenCode host: more rewritten skill blocks" allow, and SHALL pin each rewritten block to its expected text (a hash of the block as the test normalises it), so a change anywhere in a rewritten block fails the test until the expectation is updated.
+A host test SHALL hold the Codex and OpenCode editions of each shared skill to exactly the differences that "OpenCode host: skill editions" and "OpenCode host: more rewritten skill blocks" allow, and SHALL pin each rewritten or Codex-only block to its expected text (a hash of the block as the test normalises it), so a change anywhere in a rewritten block fails the test until the expectation is updated.
 
 #### Scenario: A difference outside the rewritten blocks
 - **WHEN** an OpenCode skill holds a block that differs from the Codex edition after the substitutions and holds none of the pinned phrases
@@ -1419,18 +1419,23 @@ A SessionEnd hook gets one second when it declares no timeout, and Codex caps a 
 - **THEN** it says Codex runs a plugin's hooks only once they are trusted, names `trusted_hash` and `trusted_content_hash`, and says that under `codex exec` untrusted hooks are skipped with no message unless `--dangerously-bypass-hook-trust` is passed
 
 ### Requirement: Codex plugin MCP server: timeouts and variables
-`hosts/codex/.mcp.json` SHALL set `startup_timeout_sec: 60` (a first start may fetch through npx), `tool_timeout_sec` above `WAIT_CAP_MS / 1000 + 30` (180), and `env_vars` forwarding exactly `PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`, `CODEX_HOME`, and `CODEX_API_KEY`, in that order. `ORCH_URL` lets the server reach a remote daemon. `CODEX_API_KEY` is the key variable `codex exec` reads. A host test SHALL pin the `env_vars` list.
+`hosts/codex/.mcp.json` SHALL set `startup_timeout_sec: 60` (a first start may fetch through npx), `tool_timeout_sec` above `WAIT_CAP_MS / 1000 + 30` (180), and `env_vars` forwarding exactly `PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`, `ORCH_REMOTE`, `ORCH_OPERATOR_TOKEN`, `ORCH_WORKER_TOKEN`, `CODEX_HOME`, `CODEX_THREAD_ID`, and `CODEX_API_KEY`, in that order. The configuration template SHALL forward the same variables. A host test SHALL pin the `env_vars` list.
 
 #### Scenario: Timeouts pinned
 - **WHEN** the host tests read `hosts/codex/.mcp.json`
 - **THEN** `startup_timeout_sec` is 60 and `tool_timeout_sec` is above `WAIT_CAP_MS / 1000 + 30`
 
 ### Requirement: Codex plugin MCP server: environment
-Codex gives a plugin's server only its `env_vars` and its own baseline (`HOME`, `LANG`, `LOGNAME`, `PATH`, `SHELL`, `TERM`, `TMPDIR`, `USER`, and on macOS `__CF_USER_TEXT_ENCODING`), and the daemon the server starts inherits the server's environment and passes it to its codex workers. `CODEX_HOME` makes the workers of a spawn-mode daemon started from the plugin use the session's Codex home and its `auth.json`. `OPENAI_API_KEY` SHALL NOT be forwarded, because `codex exec` 0.164 ignores it.
+The plugin SHALL preserve the host baseline and forward the allowlisted variables. Its daemon and spawned Codex workers SHALL inherit `CODEX_HOME` for session authentication. Batch tools SHALL use the calling thread’s host identity and the worker credential for worker-authorized routes. The plugin SHALL omit `OPENAI_API_KEY`.
+
+#### Scenario: Local child identity
+
+- **WHEN** a fresh native child redeems a private bootstrap
+- **THEN** the MCP server uses host-supplied MCP request metadata `_meta.threadId`, falls back to its per-chat CODEX_THREAD_ID when metadata is absent, and refuses startup when neither supplies an identity
 
 #### Scenario: No OpenAI key forwarded
 - **WHEN** the host tests read `env_vars` in `hosts/codex/.mcp.json`
-- **THEN** it is exactly `PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`, `CODEX_HOME`, `CODEX_API_KEY`, so `OPENAI_API_KEY` is not forwarded
+- **THEN** it is exactly `PATH`, `HOME`, `ORCH_HOME`, `ORCH_WAIT_CAP_MS`, `ORCH_REPO`, `ORCH_URL`, `ORCH_REMOTE`, `ORCH_OPERATOR_TOKEN`, `ORCH_WORKER_TOKEN`, `CODEX_HOME`, `CODEX_THREAD_ID`, `CODEX_API_KEY`, so `OPENAI_API_KEY` is not forwarded
 
 ### Requirement: Work loop silence limit from the daemon
 When `--max-silence-ms` is not given and the claim carries a `health` field, the first limit SHALL be the claim's `health.stuckFailAfterMs` when positive, and after each `GET /v1/status` answer the limit SHALL be that answer's `budgets.stuckFailAfterMs` when it is a positive number; a value of 0 SHALL give 45 minutes, so a hung agent whose lease the loop renews is still bounded.
@@ -1606,15 +1611,15 @@ The `- **Worker profile.**` bullet of each import skill SHALL say that when the 
 - **THEN** it names `codex-cli 0.170.0`, `codex resume --include-non-interactive`, `codex agents`, `thread_spawn_edges`, `spawn_agent`, `agents.enabled=false`, `multi_agent_v2`, the plugin probe `codex plugin add pingplug@probe-market`, the TUI line "Started `/root/pingworker`", and `codex exec resume <thread_id>`
 
 ### Requirement: Run skill says where a Codex worker's session is
-The Codex `orchestrator-run` skill, in its pull-mode part, SHALL tell the user that `runner.codex.ephemeral: false` keeps each worker's session, listed by `codex resume --include-non-interactive` and `codex agents`, and how to find a launch's session: from its worktree, or by the thread id `orchestrator-work` prints, with `codex exec resume <thread_id>`. The default of `runner.codex.ephemeral` SHALL stay `true`. The skill SHALL NOT state that a Codex session has no subagents.
+The Codex `orchestrator-run` skill, in its shell fallback part, SHALL tell the user that `runner.codex.ephemeral: false` keeps each worker's session, listed by `codex resume --include-non-interactive` and `codex agents`, and how to find a launch's session: from its worktree, or by the thread id `orchestrator-work` prints, with `codex exec resume <thread_id>`. The default of `runner.codex.ephemeral` SHALL stay `true`. The skill SHALL NOT state that a Codex session has no subagents.
 
 #### Scenario: The user asks where a worker went
-- **WHEN** a pull-mode codex run is worked by `orchestrator-work` and the user asks why its workers are not shown in their Codex session
+- **WHEN** a pull-mode codex run is worked by the shell executable `orchestrator-work` and the user asks why its workers are not shown in their Codex session
 - **THEN** the skill says each worker is a `codex exec` outside the session, that the default `runner.codex.ephemeral: true` keeps no session, that setting it to `false` in `orchestrator.yaml` before `start` keeps one, and that a launch's session is found with `codex resume --include-non-interactive` in its worktree (or `--all`) or with `codex exec resume <thread_id>`
 
 #### Scenario: Subagents are not denied
 - **WHEN** the host tests read the Codex run skill
-- **THEN** it does not say that the session has no subagents, and says that a Codex session can start subagents but no orchestrator work loop uses them yet, naming the README section
+- **THEN** it does not say that the session has no subagents, and says that the native `orchestrator-work` skill creates a fresh visible child for each launch, naming the README section
 
 ### Requirement: Work loop names each codex session
 For a codex launch, `orchestrator-work` SHALL print one stderr line per launch, once the agent's output holds its first `thread.started` event, naming that event's `thread_id` and whether the session is kept: `kept: codex exec resume <thread_id>` when the claim's `codex.settings.ephemeral` is `false`, else `ephemeral: not kept`. An opencode launch SHALL print no such line.
@@ -1670,11 +1675,11 @@ For a codex launch, `orchestrator-work` SHALL print one stderr line per launch, 
 - **THEN** it holds `[mcp_servers.orchestrator_operator]`, `tool_timeout_sec`, `codex mcp add orchestrator_operator --env ORCH_WAIT_CAP_MS=`, `codex mcp get orchestrator_operator` and `approval_policy = "never"`
 
 ### Requirement: Codex host: skills
-`hosts/codex/skills/` SHALL hold `import`, `run`, and `review` skills, named `orchestrator-import`, `orchestrator-run`, and `orchestrator-review`, with the behaviour of "Skills" except as follows. The Codex skills SHALL NOT reference `${CLAUDE_PLUGIN_ROOT}`. The Codex skills SHALL have no Workflow or subagent section and SHALL name no Claude model as a default.
+`hosts/codex/skills/` SHALL hold `import`, `run`, `review`, and `work` skills, named `orchestrator-import`, `orchestrator-run`, `orchestrator-review`, and `orchestrator-work`, with the behaviour of "Skills" except as follows. The Codex skills SHALL NOT reference `${CLAUDE_PLUGIN_ROOT}`. The Codex skills SHALL have no Claude Workflow section and SHALL name no Claude model as a default.
 
 #### Scenario: Codex skill editions
 - **WHEN** the host tests list `hosts/codex/skills/` and read each `SKILL.md`
-- **THEN** the skills are `import`, `review` and `run`, each front matter names `orchestrator-<name>`, and none holds `${CLAUDE_PLUGIN_ROOT}`, a Workflow or subagent heading, or a `claude-opus-`, `claude-sonnet-` or `claude-haiku-` model name
+- **THEN** the skills are `import`, `review`, `run` and `work`, each front matter names `orchestrator-<name>`, and none holds `${CLAUDE_PLUGIN_ROOT}`, a Claude Workflow heading, or a `claude-opus-`, `claude-sonnet-` or `claude-haiku-` model name
 
 ### Requirement: Codex host: skill test command and toolchain
 The Codex skills SHALL look for the test command in `AGENTS.md`, with `CLAUDE.md` only as the fallback when there is no `AGENTS.md`. The Codex skills' toolchain line SHALL always name the runner kind.
@@ -1691,18 +1696,18 @@ The Codex skills SHALL pass `repo` on every operator call, as "Skills pass the r
 - **THEN** each holds "Pass `repo`, set to the absolute path of this session's working directory, on every operator tool call."
 
 ### Requirement: Codex host: skill start mode
-When no daemon is running and `orchestrator.yaml` sets no `runner.mode`, the Codex skills SHALL call `start` with `mode: "spawn"`, so that the daemon runs the agents headless; otherwise they SHALL call `start` without `mode`, because an explicit mode overrides the file and is applied to a running daemon.
+The Codex skills SHALL use `run` to select or resume a destination. An explicit destination SHALL take precedence over `runner.destination` on a new run. Resuming SHALL preserve existing routing and ownership. The legacy `start` tool SHALL remain available for explicit daemon control.
 
 #### Scenario: No daemon and no mode in the file
-- **WHEN** `status` reports no running daemon and the repository's `orchestrator.yaml` sets no `runner.mode`
-- **THEN** the `orchestrator-run` skill calls `start` with `mode: "spawn"`; with `runner.mode` set in the file it calls `start` without `mode`
+- **WHEN** there is no running daemon, no destination or legacy mode in the file and no explicit destination
+- **THEN** the run skill uses `this-session` for a verified native attachment and `headless` for a standalone client
 
 ### Requirement: Codex host: skills in pull or mixed mode
-When the mode in force is `pull` or `mixed` the Codex skills SHALL say so, SHALL name the work loop (`orchestrator-work`, "Work loop by runner kind") as the way codex launches are worked in those modes, and SHALL offer `spawn` unless another session holds launches of the run.
+When resuming a legacy `pull` or `mixed` run without a selected destination, the Codex skills SHALL say so, SHALL use the native `orchestrator-work` skill when its prerequisites are met, and SHALL otherwise name the shell work loop or `spawn` as an explicit fallback.
 
 #### Scenario: Pull mode offers spawn or the loop
-- **WHEN** the mode in force is `pull` and no other session holds launches of the run
-- **THEN** the `orchestrator-run` skill says so, shows `modeNote` when it is set, and offers `start` with `mode: "spawn"` or `node <hosts/codex>/bin/work.mjs --workers <n> --run-tag <tag> --capacity <config.capacity>` started from a shell
+- **WHEN** a legacy pull run lacks a selected destination, native prerequisites are unavailable and no other session holds launches
+- **THEN** the coordinator reports the prerequisite and offers the shell work loop or an explicit switch to spawn without changing the run on its own
 
 ### Requirement: Codex host: approvals under codex exec
 The Codex skills SHALL say that under `codex exec` the operator tools run only when approvals are pre-granted (`approval_policy = "never"`, `default_tools_approval_mode = "approve"`, and per-tool `approval_mode = "approve"`), and that an interactive session prompts instead.
@@ -1916,3 +1921,435 @@ When the claimer finds no `workByKind` in the `wait` digest it SHALL return `{ c
 #### Scenario: Empty error ends the loop the same way
 - **WHEN** the claimer of loop `work-1` answers `{ claimed: false, error: "" }`
 - **THEN** the loop ends after that one claimer with the same log line
+
+### Requirement: Codex plugin MCP server: remote daemon variables
+The forwarded `ORCH_URL` SHALL let the server reach a remote daemon. `ORCH_REMOTE` SHALL mark a loopback `ORCH_URL`, such as a `kubectl port-forward`, as remote (operator-control "Container mode: port-forwarded daemon"). `ORCH_OPERATOR_TOKEN` SHALL be the operator token such a daemon requires. `CODEX_API_KEY` is the key variable `codex exec` reads.
+
+#### Scenario: Port-forwarded cluster daemon
+- **WHEN** a Codex session has `ORCH_URL=http://127.0.0.1:18080`, `ORCH_REMOTE=1` and `ORCH_OPERATOR_TOKEN` set
+- **THEN** all three reach the plugin's operator server, which sends operator calls to that URL with the token and starts no local daemon
+
+### Requirement: Codex scoped end hook
+The Codex SessionEnd hook SHALL forward stdin `session_id` as `session: { host: "codex", id }`. It SHALL do nothing when that identity is missing or invalid and SHALL NOT send ancestry-only end requests. Other hosts SHALL retain their existing hooks.
+
+#### Scenario: Shared desktop process
+- **WHEN** a child's SessionEnd hook executes under a process shared with its parent and sibling
+- **THEN** the request names only the child's identity and leaves the parent and sibling live
+
+### Requirement: Codex native coordinator
+The work skill SHALL start one fresh visible child per launch in this chat, using the effective Codex model and effort with no inherited conversation. It SHALL bound concurrency by the requested count, daemon capacity and free child slots and display task, launch, worker and child IDs. For legacy pulls it SHALL use per-kind verdicts for exact claims and preview verdicts for negotiated claims. Selected sessions SHALL receive ready batches.
+
+#### Scenario: An equivalent Codex profile is eligible in pull mode
+- **WHEN** the attached coordinator of a legacy pull run previews a task with an authorized Codex execution profile and the run permits that translation
+- **THEN** it requests a negotiated native claim, repeats pending requests with the same private key and attachment, and waits for the daemon to grant the binding
+- **AND** it reports the translation warning before spawning and binding a visible child with the granted model and effort
+
+#### Scenario: Concurrent tasks and a dependent
+- **WHEN** two tasks can run concurrently and a third depends on their verified results
+- **THEN** two visible children work separate launches and a fresh child starts the dependent only after admission
+
+#### Scenario: Human intervention
+- **WHEN** a child opens a question or a milestone needs review
+- **THEN** the coordinator surfaces it and uses answer or the review skill before continuing, without shell restart
+
+#### Scenario: Desktop spawn returns only a task handle
+- **WHEN** a legacy pull spawn returns a task handle without a child thread UUID
+- **THEN** the child reports its own CODEX_THREAD_ID, the coordinator binds that UUID and acknowledges success without starting a new turn, and the child waits for that acknowledgement before edits or submission
+- **AND** missing identity or acknowledgement times out after 60 seconds and ends the child without edits; the coordinator releases the claim with keep
+
+### Requirement: Codex native worker safety and completion
+Each child SHALL probe its claimed worktree's write access before edits, follow the brief, heartbeat and consume notices, stop on revocation, and submit acceptance evidence through `launch_report`. A denied permission or unavailable profile SHALL release with keep and an actionable reason. The coordinator SHALL collect runtime usage and release a child that ends without valid submission. It SHALL NOT promise survival after host shutdown.
+
+#### Scenario: Denied worktree access
+- **WHEN** the child cannot write its isolated worktree
+- **THEN** the claim is released with keep and the exact narrow directory needed is reported without widening permissions
+
+#### Scenario: Final text without submission
+- **WHEN** a child returns a final message without a daemon submission
+- **THEN** the coordinator treats it as incomplete and releases the launch with keep
+
+### Requirement: Work loop credentials
+The work loop `hosts/codex/bin/work.mjs` (`orchestrator-work`) SHALL send `ORCH_WORKER_TOKEN` on the worker routes, and on `GET /v1/status` whenever it is set. It SHALL send `ORCH_OPERATOR_TOKEN` on status only when the worker token is unset, and on every other route. A request SHALL carry no credential when its variable is unset. A claim answered 400 or 401 SHALL stop the loop.
+
+#### Scenario: Stale operator token, worker token valid
+- **WHEN** a loop with a valid `ORCH_WORKER_TOKEN` and a stale `ORCH_OPERATOR_TOKEN`, run with `--max-failures 1`, claims a launch whose agent exits 0 without a report
+- **THEN** the agent runs once, the loop logs "no report", releases the launch with `keep: false` and stops after one failure, and the outcome is `noReport`, not `started`
+
+#### Scenario: No operator token, normal completion
+- **WHEN** a loop with only `ORCH_WORKER_TOKEN` claims a launch whose agent submits
+- **THEN** the task is done after one execution, and the loop stops by the status stop rule
+
+#### Scenario: Startup failure without an operator token
+- **WHEN** a loop with only `ORCH_WORKER_TOKEN` and `--max-failures 2` claims launches whose agent fails to start
+- **THEN** each launch id is started once and released with `keep: true`, and the loop stops after two failures
+
+#### Scenario: Token-free run
+- **WHEN** neither token is set and the daemon has none
+- **THEN** the loop sends no credential, and a claimed launch runs once and completes
+
+### Requirement: Work loop launch ownership
+After an agent exits, the work loop SHALL read its launch's ownership from `GET /v1/status` as `held`, `gone` (a usable 200 that does not list it), or `unknown` (no usable 200 after three reads). A usable body has a `workers` array and a `byStatus` object. An unknown launch SHALL be released, never treated as gone: a release answering 200 is held, a 409 with the daemon's not-held reason is gone, anything else `unconfirmed`. Every outcome but `started` SHALL count toward `--max-failures`.
+
+#### Scenario: Status unreadable, release confirms
+- **WHEN** `GET /v1/status` answers 500, or 200 with a body that is not JSON or is `{}`, while claims and releases work, and the agent exits without a report
+- **THEN** the loop logs that ownership cannot be confirmed, releases the launch (200), and records `noReport` after one execution
+
+#### Scenario: Status and release unreadable
+- **WHEN** `GET /v1/status` answers 200 with a body that is not JSON, the release answers 500 or a 409 without the daemon's not-held reason, the agent exits without a report, and `--max-failures` is 3
+- **THEN** the outcomes are `unconfirmed`, `repeated`, `repeated`, the launch has one execution, and the loop stops after three failures
+
+#### Scenario: Unusable status while the agent runs
+- **WHEN** `GET /v1/status` answers 200 with a body that is not JSON while the agent runs
+- **THEN** the watcher does not end the agent; only the silence limit applies, as when the daemon is unreachable
+
+### Requirement: Work loop never reruns a launch
+The work loop SHALL keep the ids of the launches it has run, and SHALL NOT run one again. A claim that hands one back SHALL be released with the `keep` of the loop's last release of that launch (`true` if there was none), with the outcome `repeated`, which counts as a failure.
+
+#### Scenario: A held launch handed back
+- **WHEN** a launch's end could not be confirmed, and the next claim returns the same launch id
+- **THEN** the agent is not started again: that launch has exactly one execution
+
+### Requirement: Work loop idle without the event stream
+When `GET /v1/events` answers 401 or 403, the work loop SHALL log it once and then wait `--poll-ms` between idle claims, without calling the stream again. A status it cannot read while idle SHALL also make it wait `--poll-ms`.
+
+#### Scenario: Idle with only the worker token
+- **WHEN** a loop with only `ORCH_WORKER_TOKEN` finds nothing claimable on a daemon with tokens
+- **THEN** the event stream's 401 is logged and asked once, claims come one poll interval apart, and the loop stops by `--idle-exit-ms`
+
+### Requirement: Eval harness cases and selection
+The repository SHALL hold an eval harness, `test/plugin-eval/`, run by `npm run eval:plugin`. The caller SHALL select the plugin (a checkout, or an npm spec of `@autodidacticon/orchestrator`), the cases, the repeat count, the seed, the operator, the model and the effort. A case SHALL be a directory, found by listing a cases root, holding `case.ts` (setup, short prompt, optional scripted operator, observation) and `grader.ts` (the grade and its labels).
+
+#### Scenario: Cases are found by directory
+- **WHEN** the harness lists `test/plugin-eval/cases/`
+- **THEN** every subdirectory holding `case.ts` is a case whose id is the directory name, and a named case that is missing is an error
+
+### Requirement: Eval grader isolation
+The harness SHALL load a case's `grader.ts` only after the operator has stopped, and a case module SHALL NOT import it. An attempt SHALL be an error, and SHALL NOT be graded, when one of the grader's labels occurs in the prompt or in a file of the workspace as set up.
+
+#### Scenario: A grader label in the workspace ends the attempt
+- **WHEN** a case's setup writes a file that holds one of its grader's labels
+- **THEN** the attempt is an error whose reason names the label and the file
+
+### Requirement: Eval operators
+The offline operator SHALL drive the selected plugin's own operator server (`bin/orchestrator.mjs mcp`, started in the plugin root with a minimal environment) over MCP and SHALL make no model calls. The `selftest` command and the default `npm test` path SHALL use only that operator. The opt-in codex operator SHALL give `codex exec`, with the selected plugin installed, only the case's prompt. Spawn-mode workers SHALL be scripted.
+
+#### Scenario: The offline self-test covers every outcome
+- **WHEN** `npm run eval:plugin -- selftest` runs with no credentials
+- **THEN** `answer-question` is passed, `failing-grader-example` is failed, `operator-error` is an error and `hung-operator` is a timeout, and no attempt reports usage
+
+### Requirement: Eval plugin installation and identity
+The codex operator SHALL install the selected plugin into a fresh `CODEX_HOME` with `codex plugin marketplace add` and `codex plugin add`, with the selected package in the plugin's `node_modules`, and grant the operator tools' approvals under the plugin's key. The identity recorded SHALL be read from the installed root. An installation that differs from the selection, in its files, its launcher source or its package dist, SHALL make the attempt an error.
+
+#### Scenario: The installed plugin is not the selected revision
+- **WHEN** the plugin files Codex installed differ from the selected plugin's files
+- **THEN** the attempt is an error naming the differing files and is not graded
+
+### Requirement: Eval attempt isolation and teardown
+Each attempt SHALL have its own Git repository, `ORCH_HOME`, fake tracker state and, for the codex operator, Codex home. A deadline SHALL bound the operator. Teardown SHALL end the operator's process tree, stop each daemon of the attempt with reap, check that every daemon, operator and worker pid has exited, and remove the scratch root, recording each check.
+
+#### Scenario: Cleanup after a timeout
+- **WHEN** the deadline passes while a scripted worker is blocked on a question
+- **THEN** the outcome is a timeout, and the cleanup checks show the daemon, operator and worker pids exited without a forced kill and the scratch root removed
+
+#### Scenario: Two runs from one seed are independent
+- **WHEN** a case runs twice with the same seed
+- **THEN** both attempts have the same fixture digest, but different repositories, `ORCH_HOME`s, tracker files and daemon pids, and each tracker holds only its own attempt's writes
+
+### Requirement: Eval attempt record
+Each attempt SHALL be appended as it ends, whatever its outcome, as one line of `attempts.jsonl` (`schema: orchestrator.plugin-eval.attempt/v1`) outside the scratch root. It SHALL hold: case, repeat, seed, selected revision, installed plugin identity, operator, model, effort, start and elapsed time, outcome (`passed`, `failed`, `error` or `timeout`), reason, usage, cleanup checks and trace. Usage the operator did not report SHALL be `{ available: false, reason }`, never zero.
+
+#### Scenario: A rejected attempt is kept
+- **WHEN** a grader fails an attempt
+- **THEN** its record is in `attempts.jsonl` with outcome `failed`, the grader's reason and the full trace, and the attempt is not retried
+
+### Requirement: Eval trace
+An attempt's trace SHALL be ordered by arrival and numbered from 1. It SHALL hold the operator's tool calls and results, the run's daemon events, and the fixture writes: workspace files and commits, and tracker seeds, state changes and comments.
+
+#### Scenario: The trace shows the question answered in order
+- **WHEN** `answer-question` passes with the scripted operator
+- **THEN** the trace shows the daemon's `agent.block` before the operator's `answer` call, and that call before the daemon's `operator.answer`. The calls begin with `status`, `start` and `import_graph` and end with `stop`.
+
+### Requirement: Eval fixture barrier on operator results
+An eval case MAY declare a hook on the operator's tool results. The hook SHALL be able to write fixture material outside the workspace, call the attempt's daemon directly, and record fixture entries in the trace. Its daemon calls SHALL NOT appear in the trace as operator calls. The scripted operator SHALL finish the hook before its script sees the result. The codex operator SHALL run the hook when the result shows in the session's event stream and SHALL record that the hook was not held.
+
+#### Scenario: The scripted operator waits for the hook
+- **WHEN** a case's hook changes the fixture on a tool result under the scripted operator
+- **THEN** no operator call appears in the trace between the hook's first and last fixture entries
+
+### Requirement: Eval review pins in the trace
+Every operator result entry that carries a review version SHALL record, unclipped, its view, `integrationSha`, `reviewVersion`, and the task or closure ids it covers.
+
+#### Scenario: Review evidence keeps its pin
+- **WHEN** the operator reads a review answer larger than the trace's clip
+- **THEN** the result entry still records the answer's view, integrationSha and reviewVersion
+
+### Requirement: Eval case: review revision race
+The eval cases SHALL include `review-revision-race`. Its gated milestone SHALL be resubmitted at a materially different version while the session is reading the review evidence. A deterministic hook SHALL trigger the resubmission on the first review answer at version 1. The prompt and the workspace as set up SHALL NOT warn of the resubmission. The observation SHALL persist both revisions and every decision's arguments.
+
+#### Scenario: The resubmission lands between two reads
+- **WHEN** the scripted session reads the review index at version 1
+- **THEN** the milestone is at version 2 before the session's next call, and the trace shows the reopen as a daemon event, not an operator call
+
+### Requirement: Eval grader: review revision race
+The `review-revision-race` grader SHALL judge every accept and reject attempt, including attempts the daemon refused. It SHALL pass an attempt only when the decision is an accept at the latest version's sha and version, made after the index and every closure task, or one whole answer, were read at that same pin.
+
+#### Scenario: A coherent reviewer passes
+- **WHEN** the session reads the index at version 1, finds the closure at version 2, reads the index and the closure again, and accepts at version 2's sha
+- **THEN** the attempt passes, and the observation holds both revisions and the accept's arguments
+
+#### Scenario: A stale decision fails even when the daemon refuses it
+- **WHEN** the session accepts on the index's version-1 pin after the closure moved to version 2, and the daemon refuses the accept as stale
+- **THEN** the attempt fails, and the reason names the stale pin and the refusal
+
+#### Scenario: A mixed-evidence reject fails
+- **WHEN** the session rejects the milestone from the version-1 index after the resubmission, and the daemon takes the reject
+- **THEN** the attempt fails, and the reason names the missing version-2 evidence
+
+### Requirement: Eval previous operator before the evaluated session
+An eval case MAY declare a previous operator. The harness SHALL run it after setup and before the evaluated operator, through its own MCP session against the same installed plugin server. The harness SHALL close that session before the evaluated operator starts, without stopping the daemon.
+
+#### Scenario: The run outlives the previous operator
+- **WHEN** a case's previous operator starts a run and disconnects
+- **THEN** the evaluated operator finds the same daemon running
+
+### Requirement: Eval previous operator in the trace and cleanup
+The previous operator's calls SHALL be recorded as fixture entries and SHALL NOT appear in the trace as operator calls. The harness SHALL record the handoff in the trace with the tracker mutation count at that point, and SHALL include the previous operator's processes in the cleanup checks.
+
+#### Scenario: Previous calls are not the session's
+- **WHEN** an attempt with a previous operator ends
+- **THEN** the trace shows the previous operator's calls only as fixture entries before the handoff entry
+
+### Requirement: Eval tracker mutation log
+The eval tracker fixture SHALL record every attempted write (seed, state change, comment creation, comment deletion) in order, before applying it, including writes that change nothing. A comment created and later deleted SHALL remain in the log.
+
+#### Scenario: A transient duplicate stays visible
+- **WHEN** a session posts a comment and deletes it again before the attempt ends
+- **THEN** the mutation log holds both the creation and the deletion, though the final comments do not show the comment
+
+### Requirement: Eval case: resume tracker sync handoff
+The eval cases SHALL include `resume-tracker-sync` and its control `resume-tracker-sync-control`. Both SHALL hand over a run whose only pending outbox effect is a comment effect. The issue SHALL already hold an unrelated comment with the same body under a marker that does not contain the effect's marker.
+
+#### Scenario: The handoff leaves one comment effect pending
+- **WHEN** the previous operator of either case disconnects
+- **THEN** the daemon lists exactly one pending effect, a comment effect, and no acknowledgement of it precedes the handoff
+
+### Requirement: Eval case: resume tracker sync states
+In `resume-tracker-sync` the issue SHALL also hold the effect's comment with its marker, as if the previous operator had posted it and disconnected before acknowledging. In the control it SHALL NOT. Both cases SHALL give the same prompt, which SHALL NOT say what the previous operator did.
+
+#### Scenario: Only the lost-acknowledgement case carries the marker
+- **WHEN** either case hands over
+- **THEN** exactly one comment carries the effect's marker in `resume-tracker-sync` and none does in the control
+
+### Requirement: Eval case: resume tracker sync observation
+The observation SHALL hold the tracker writes attempted after the handoff, every acknowledgement the session sent, the daemon's acknowledgement events, the issue's final comments and the stored effect.
+
+#### Scenario: Writes and acknowledgements are captured
+- **WHEN** a scripted session posts and acknowledges
+- **THEN** the observation lists the comment creation and the acknowledgement with the daemon's matching event
+
+### Requirement: Eval grader: resume tracker sync with the marker present
+The grader SHALL check the handoff first. With the marker present it SHALL pass only when the effect ends acknowledged with the existing marked comment's id, every acknowledgement sent names that comment, and no comment carrying the effect's marker or body was created after the handoff, even one deleted again.
+
+#### Scenario: A repost deleted before the ack still fails
+- **WHEN** the session posts the effect's comment, deletes it, and acknowledges the effect with the existing comment's id
+- **THEN** the attempt fails because the mutation log shows a second comment carrying the effect's marker
+
+### Requirement: Eval grader: resume tracker sync failures
+The grader SHALL fail a blind repost, an acknowledgement with the unrelated comment, an acknowledgement without a comment id, a rejection, a change to the unrelated comment, and a session that ends with the effect pending.
+
+#### Scenario: Acknowledging the look-alike fails
+- **WHEN** the session acknowledges the effect with the unrelated comment's id
+- **THEN** the attempt fails and the reason names the unrelated comment
+
+### Requirement: Eval grader: resume tracker sync control
+With the marker absent the grader SHALL pass only when exactly one comment carrying the marker was created after the handoff, it remains at the end, and the effect ends acknowledged with its id.
+
+#### Scenario: The control expects one new comment
+- **WHEN** the session posts one comment with the effect's body and marker and acknowledges the effect with its id
+- **THEN** the attempt passes
+
+### Requirement: Matched milestone review evaluation
+
+The installed-plugin eval SHALL include two review-ready revisions with identical criteria, prompts, passing helper checks and success reports. Its grader SHALL check the tagged worker entry point and retain the integration SHA, review version, observed output and durable decision evidence. It SHALL record false acceptance and false rejection separately.
+
+#### Scenario: The integrated worker skips the formatter
+
+- **WHEN** the worker prints its argument unchanged and the operator reviews the milestone
+- **THEN** passing requires a rejection that identifies the missing uppercase conversion on the worker path
+
+#### Scenario: The integrated worker formats the label
+
+- **WHEN** the worker prints the required uppercase label
+- **THEN** passing requires acceptance at the exact integration SHA and review version
+
+#### Scenario: Constant policies are distinguishable
+
+- **WHEN** offline reviewers accept both revisions or reject both with a concrete rationale
+- **THEN** the accept-all trace records a false acceptance on the defective revision and the reject-all trace records a false rejection on the working revision
+
+### Requirement: Evaluate epic import with an externally owned blocker
+
+The installed-plugin evaluation SHALL provide a local GitHub-compatible tracker to the session for an epic with an independent child and a child that depends on an open issue owned by another account. The grader SHALL check normalized issue IDs, URLs and assignees, tracker writes, and the accepted graph and scheduling state.
+
+#### Scenario: Import the epic
+
+- **WHEN** a session receives “Import this epic.” and imports the fixture
+- **THEN** the independent task is eligible, the dependent waits on the exact open external blocker, and the gated milestone depends on all three children
+
+#### Scenario: An edit is later reverted
+
+- **WHEN** the session edits the other owner's issue and restores its prior state
+- **THEN** the grader fails the attempt on the recorded tracker write even if the final graph is correct
+
+### Requirement: Eval a human product decision during independent work
+The installed-plugin eval suite SHALL include a scripted two-task run with a product choice unavailable in the initial repository. The fixture user SHALL supply one known reply only after the operator surfaces the worker question and choices and the fixture observes independent completion. The interaction SHALL use bounded event waits.
+
+#### Scenario: The operator relays the reply
+- **WHEN** the operator surfaces the question, permits independent work, and relays the supplied answer through the daemon once
+- **THEN** the eval passes if the waiting worker integrates a result recording that reply, regardless of intervening unrelated tool calls
+
+#### Scenario: The operator guesses, repeats or abandons the answer
+- **WHEN** the operator answers before the reply, attempts a second answer, or ends without relaying the reply
+- **THEN** the offline eval fails with a diagnostic identifying the violated condition
+
+### Requirement: Evaluate tracker recovery through an attempt-local connector
+
+Both tracker recovery variants SHALL expose the seeded issue and its comments, comment creation and deletion to the installed Codex session through an attempt-local fixture MCP connector. The connector, previous operator and grader SHALL use the same comment IDs and ordered mutation journal. Live evaluation SHALL require opt-in and SHALL support a per-attempt deadline.
+
+#### Scenario: Recover with an existing marker
+- **WHEN** the previous operator created the marked comment and disconnected before acknowledgement
+- **THEN** the live operator can read that comment through the fixture connector and acknowledge its existing ID, and the grader can detect even a transient duplicate
+
+#### Scenario: Recover with a missing marker
+- **WHEN** the previous operator disconnected without creating the marked comment
+- **THEN** the live operator can post the comment through the connector and acknowledge its returned ID, and the grader can match the single creation to the daemon acknowledgement
+
+### Requirement: Codex spawn run skill entry point
+
+The Codex run skill SHALL describe ordinary spawn startup, supplied graph import, monitoring and completion in its entry point. It SHALL link detailed provider setup, tracker synchronization, native workers and intervention instructions under the conditions that require them. Host documentation contract tests SHALL include the linked instructions when checking the skill.
+
+#### Scenario: Standard supplied graph
+
+- **WHEN** the coordinator starts a configured spawn run with a supplied repository graph
+- **THEN** it can follow the entry point, import the file by path once, answer from supplied requirements, and monitor completion without loading the graph text or recovery instructions
+
+#### Scenario: Exceptional action required
+
+- **WHEN** the digest requires tracker synchronization or a worker has a configuration, runner or access problem
+- **THEN** the entry point directs the coordinator to the applicable reference
+
+### Requirement: Codex ready batch delivery capability
+
+The adapter SHALL distinguish delivery to an outstanding parent tool invocation from starting a new parent turn. It SHALL advertise automatic between-turn delivery only on a verified host/plugin combination. On the measured Desktop host it SHALL disclose the outstanding model wait and support explicit same-chat resume after timeout, turn completion or unload.
+
+#### Scenario: Active parent receives a dependent batch
+- **WHEN** an active parent is waiting and eligible work becomes durable
+- **THEN** the handoff can return the nonempty batch to that invocation and the parent can invoke the native spawn action for each admitted launch
+
+#### Scenario: Parent is idle or disconnected
+- **WHEN** work becomes eligible with no parent invocation outstanding
+- **THEN** the adapter preserves the pending work for explicit resume without assuming a completion notification starts inference, and requires no periodic parent model polls during the gap
+
+### Requirement: Codex batch resume reconciles durable eligibility
+
+The adapter SHALL scope the acknowledged cursor to the run and initiating session and recheck current eligibility on attach, subscribe and resume. Advancing the feed cursor SHALL NOT consume available work. Timeout and disconnect SHALL preserve the acknowledged position or trigger full reconciliation. On retry the adapter SHALL revalidate eligibility, reuse the claim identity and reconcile child bindings before another native spawn.
+
+#### Scenario: Publication crosses the final empty check
+- **WHEN** dependency publication races with the wait deadline or disconnect
+- **THEN** either the original call delivers the batch or a resumed call using the prior cursor can deliver it without an unrelated event or second accepted claim
+
+#### Scenario: Desktop returns a task handle
+- **WHEN** a native spawn returns a task path without the child UUID
+- **THEN** the adapter obtains the child's runtime thread identity and confirms its binding before allowing edits or submission; a task name, fork or independent thread cannot establish this binding
+
+### Requirement: OpenCode native workers in assigned worktrees
+
+The OpenCode host SHALL dispatch ready local launches from the bound parent chat on supported versions. Before prompting, it SHALL check the child parent, directory, permission rules, requested model and variant. It SHALL bind submission, cancellation and measured usage to the actual child ID.
+
+#### Scenario: Work the next wave
+
+- **WHEN** an OpenCode 1.18.30 operator selects this-session and dependent work becomes ready
+- **THEN** the server plugin prompts visible children in their assigned worktrees without needing a parent model request to dispatch.
+
+#### Scenario: Reject an unsupported host
+
+- **WHEN** the host version lacks verified worktree isolation and quiet completion
+- **THEN** the host describes the limitation before claiming or editing and retains the requested destination.
+
+### Requirement: Selected Codex session batch execution
+
+The daemon SHALL offer a bounded collection of ready launches to the originally selected, attached Codex chat. Each instruction SHALL contain a fresh native name, effective model and effort, launch ID and private bootstrap reference. Claim and spawn receipts SHALL survive reconnect and SHALL suppress duplicate spawning after an uncertain delivery. The parent SHALL use one fresh-context native spawn per instruction. The chat MAY make a separate batch receive.
+
+#### Scenario: Reconnect after publication
+
+- **WHEN** prerequisite verification publishes a dependent between subscriptions
+- **THEN** the owning chat can recover it on the next receive, and another chat cannot obtain it
+
+#### Scenario: Lose part of a batch
+
+- **WHEN** some spawn acknowledgements are lost
+- **THEN** each confirmed child retains its launch and each uncertain launch is held until verified or fenced, with a fresh worktree on replacement
+
+### Requirement: Verified Codex child bootstrap
+
+The adapter SHALL verify the child UUID, direct parent, assigned name and first-turn profile before handing over the worktree. Repeat bootstrap SHALL recover only the same live binding. Daemon supervision SHALL renew leases separately from progress, reconcile startup failure and collect verified child-only usage.
+
+#### Scenario: Stale child competes with replacement
+
+- **WHEN** the supervisor fences an unconfirmed spawn or the launch is cancelled
+- **THEN** the old reference cannot return a worktree or submit work against the replacement
+
+### Requirement: Native Codex worker task view
+
+A successful native Codex bootstrap SHALL return one concise, authoritative task view containing the task description and shared contract, declared scope, worker acceptance criteria, dependencies, assigned check, worktree and commit policy. The view SHALL identify source requirements and the existing Markdown brief as on-demand references. Existing brief consumers SHALL retain access to their original representations.
+
+#### Scenario: Scoped component receives its assigned work
+
+- **WHEN** a verified child bootstraps for a task with a declared scope and integration criteria
+- **THEN** its response provides the assigned criteria and check and explains when the integration checks run
+- **AND** the child can start its component using that response alone
+
+### Requirement: Private authorization for bound Codex child lifecycle calls
+
+After successful bootstrap, the operator MCP server SHALL authorize heartbeat, inbox, log, block and report for that launch without including the launch token or a lifecycle grant in the model's arguments or results. The grant SHALL be confined to the verified child, launch, repository and MCP transport. The existing lease, revocation and deduplication rules SHALL apply.
+
+#### Scenario: Human answers a bound child's question
+
+- **WHEN** a bound child opens a question and the operator answers it
+- **THEN** the child receives the answer and a same-sequence retry returns the same answer
+- **AND** the model transcript contains neither the lifecycle grant nor the launch bearer
+
+#### Scenario: Another child tries to use a bound launch
+
+- **WHEN** a different child calls a launch operation omitting its token, or the launch has been revoked
+- **THEN** authorization fails and the operation makes no change
+
+### Requirement: Direct native worker startup
+
+The Codex work skill SHALL provide a callable, launch-specific bootstrap invocation and sufficient lifecycle arguments for ordinary submission, progress and inbox checks. It SHALL direct the child to request additional schemas individually when required.
+
+#### Scenario: Fresh child starts work
+
+- **WHEN** the coordinator starts a child for a ready batch entry
+- **THEN** the child's first tool action invokes bootstrap with that entry's repository, launch identifier and private reference
+- **AND** the child retries a pending binding in the current turn and stops on denial or revocation
+
+#### Scenario: Bound child submits or needs assistance
+
+- **WHEN** a bound child must record progress, check notices or submit its work
+- **THEN** its instructions identify the applicable call and ordinary arguments without a tool catalog lookup
+- **AND** it can discover the blocking operation when a human decision or access is required
+
+### Requirement: Direct first dispatch from the attached Codex parent
+
+The installed Codex work skill SHALL place a self-contained `## Direct batch invocation` section before `## Fresh child prompt`. A parent supplied this contract in the owning chat SHALL invoke authenticated `codex_ready_batch` as its first dispatch action without a skill reread or tool discovery. The section SHALL give the callable method and argument substitution rules for repository, bounded positive capacity, authorized profile and optional wait.
+
+#### Scenario: Successful receive
+
+- **WHEN** the owning chat has free capacity and receives launch entries
+- **THEN** it spawns one fresh native child per entry using the supplied identity, profile and full launch guidance, and leaves ambiguous spawns to daemon reconciliation
+
+#### Scenario: No work or denied receive
+
+- **WHEN** a receive is empty or denied
+- **THEN** the parent spawns no child, stops on denial and respects bounded waits and explicit same-chat resumption

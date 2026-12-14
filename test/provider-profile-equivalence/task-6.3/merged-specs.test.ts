@@ -1,9 +1,10 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 // Task 6.3 of openspec/changes/provider-profile-equivalence: final validation of the change and of the specs it
 // leaves after an archive. The archive runs only in temporary copies of openspec/; the repository is not changed.
@@ -265,10 +266,27 @@ describe.skipIf(archived)('task 6.3: the change deltas (no CLI)', () => {
   });
 });
 
+function archiveSnapshot(): Map<string, string> {
+  const files = new Map<string, string>();
+  for (const tree of ['openspec/specs', 'openspec/changes/archive']) {
+    for (const entry of readdirSync(path.join(root, tree), { encoding: 'utf8', recursive: true })) {
+      const relative = path.join(tree, entry);
+      const file = path.join(root, relative);
+      if (statSync(file).isFile()) files.set(relative, createHash('sha256').update(readFileSync(file)).digest('hex'));
+    }
+  }
+  return files;
+}
+
 const reason = cliSkipReason();
 if (reason) console.warn(`task-6.3 merged-specs: CLI checks skipped: ${reason}`);
 
 describe.skipIf(archived || Boolean(reason))('task 6.3: strict validation and temporary archives (OpenSpec CLI)', () => {
+  let before: Map<string, string>;
+  beforeAll(() => {
+    before = archiveSnapshot();
+  });
+
   it('the change validates with --strict', () => {
     const { problems, status } = strictProblems(root, ['validate', CHANGE, '--type', 'change']);
     expect(problems).toEqual([]);
@@ -339,12 +357,7 @@ describe.skipIf(archived || Boolean(reason))('task 6.3: strict validation and te
 
   it('the repository was not changed: the change is still pending and openspec/specs are untouched', () => {
     expect(existsSync(CHANGE_DIR)).toBe(true);
-    const r = spawnSync('git', ['status', '--porcelain', '--', 'openspec/specs', 'openspec/changes/archive'], {
-      cwd: root,
-      encoding: 'utf8',
-    });
-    expect(r.status).toBe(0);
-    expect(r.stdout.trim()).toBe('');
+    expect(archiveSnapshot()).toEqual(before);
     expect(readdirSync(path.join(root, 'openspec', 'changes', 'archive')).some((d) => d.endsWith(`-${CHANGE}`))).toBe(false);
   });
 });

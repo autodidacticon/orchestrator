@@ -416,7 +416,7 @@ When `start` spawns the daemon and no `mode` argument is given, `start` SHALL pa
 - **THEN** the daemon is spawned with `--default-mode pull`
 
 ### Requirement: Start mode default for a codex run
-When the runner kind for the start is `codex`, `start` SHALL pass `--default-mode spawn` instead of `--default-mode pull`, because pull-mode workers are the session's Claude subagents and claim only `claude-code` launches. When the codex default applied, the result SHALL carry a `modeNote` saying so.
+When the runner kind for the start is `codex`, `start` SHALL pass `--default-mode spawn` instead of `--default-mode pull`, unless native work is explicitly requested through a mode argument. When the codex default applied, the result SHALL carry a `modeNote` saying so.
 
 #### Scenario: No note when the mode is given
 - **WHEN** `start` is called with `runnerKind: "codex"` and `mode: "spawn"` in a repository with no run directory
@@ -569,3 +569,86 @@ The `status` and `wait` tool descriptions SHALL each name `workByKind` and say i
 #### Scenario: Descriptions
 - **WHEN** a client lists the tools
 - **THEN** the `status` and the `wait` descriptions each contain `workByKind`
+
+### Requirement: Credentials
+The operator MCP server SHALL send `ORCH_WORKER_TOKEN` from its environment as `Authorization: Bearer` on the worker routes it calls (claim and release), and `ORCH_OPERATOR_TOKEN` on every other route, attachments included. An agent operation SHALL send its launch token instead. With the variable unset it SHALL send no `Authorization` header.
+
+#### Scenario: Tools against a daemon with tokens
+- **WHEN** the daemon and the MCP server both have `ORCH_OPERATOR_TOKEN` and `ORCH_WORKER_TOKEN` set and the `status`, `claim` and `release` tools are called
+- **THEN** the status read carries the operator token, the claim and the release carry the worker token, and each is answered by its route rather than 401
+
+### Requirement: Native Codex attachment handshake
+The operator SHALL expose `attach_session` taking a Codex thread ID. It SHALL bind that identity immutably to its server and verify the daemon echoes the identity and `nativeWorkers: 1`. Missing or incompatible support SHALL fail before a native claim. Other tools SHALL retain legacy attachment behavior.
+
+#### Scenario: Old daemon
+- **WHEN** registration returns no native capability
+- **THEN** native setup fails with an upgrade instruction and no launch is claimed
+
+### Requirement: Native Codex claims and renewal
+`claim` SHALL accept `native: true` only for an identified coordinator, local access and the codex runner. The server SHALL renew each native lease at its returned interval without recording progress. Terminal or revoked claims and transport close SHALL stop renewal. Token-scoped worker tools SHALL still handle progress, notices, questions and submission.
+
+#### Scenario: Long command or human wait
+- **WHEN** a native worker is executing a command or waiting for an answer
+- **THEN** its operator server renews its lease without changing last progress or overriding the daemon's silence limits
+
+### Requirement: Native child mapping and usage tools
+The operator SHALL expose `launch_bind_child` and `launch_usage`. Both SHALL enforce coordinator ownership. Usage SHALL read only the bound child's local runtime history, verify direct parent and child identity, require a completed single turn, deduplicate response IDs, separate reasoning from output for existing pricing, and submit once through the existing usage route. Missing, unfinished or incompatible history SHALL return a reason without recording zero or partial counts.
+
+#### Scenario: Completed child accounted once
+- **WHEN** completed runtime records contain duplicate copies of a response and collection is retried
+- **THEN** tokens count each response once and the daemon records usage once with existing pricing
+
+#### Scenario: Unsupported history
+- **WHEN** history is absent, incomplete, reused or belongs to another parent
+- **THEN** collection returns pending or unmetered and records no usage
+
+### Requirement: Actionable coordinator wait
+The wait tool SHALL accept `until: actionable` for spawn monitoring. It SHALL wake for open questions, milestone review, blocked or stuck work, stalls, proposals, configuration and budget decisions, tracker work or errors, and termination. It SHALL preserve the existing timeout bounds and the durable cursor across skipped events. Its events list SHALL omit routine bookkeeping. The detailed `any` filter SHALL remain available.
+
+#### Scenario: Idle worker activity
+- **WHEN** an actionable wait sees only heartbeats, notices, usage, and post-report bookkeeping before its deadline
+- **THEN** it returns at the deadline with no routine events and the cursor advanced over them
+
+#### Scenario: A decision arrives
+- **WHEN** a question or milestone review appears during an actionable wait
+- **THEN** the wait returns promptly with the decision in its digest
+
+#### Scenario: Current tracker state
+- **WHEN** an enabled tracker has a durable pending effect visible on the default outbox page
+- **THEN** the current wait digest exposes `outboxReady: true` and actionable wait wakes, even if tracking was disabled at entry
+- **AND** when the tracker is disabled or its page is empty the digest exposes `outboxReady: false`
+- **AND** the digest identifies whether tracking and comment answers are enabled without requiring an outbox read
+
+### Requirement: Import a supplied repository graph by path
+
+The operator MCP graph import tool SHALL accept a repository-relative file path as an alternative to content or nodes. It SHALL read the regular file within the bound repository and submit its unmodified text once through the existing graph validation and adoption route. It SHALL report the route result without returning the graph document.
+
+#### Scenario: Import a repository file
+
+- **WHEN** the operator supplies the path of a valid YAML or JSON graph inside the bound repository
+- **THEN** the imported nodes, scopes and acceptance criteria equal those of an import of the same content
+
+#### Scenario: Invalid file request
+
+- **WHEN** a path escapes the bound repository, resolves to a non-file, or accompanies content or nodes
+- **THEN** the tool returns an error before submitting or replacing a graph
+
+### Requirement: Compact spawn lifecycle
+
+The operator MCP server SHALL provide a run tool that uses the destination defaults of `Destination-aware run`, preserves existing routing, and conditionally imports a supplied graph through normal validation. It SHALL return a durable cursor and effective worker setup and profiles. Repeating run in the same session for the same daemon SHALL omit unchanged setup. Full status SHALL remain available.
+
+#### Scenario: Fresh graph or resume
+
+- **WHEN** a coordinator supplies a repository-relative graph file to run with no loaded graph
+- **THEN** the operator imports the file and returns its disposition, setup and cursor
+- **AND** a later run resumes the loaded graph without reading or submitting the file again
+
+#### Scenario: Intervention during compact monitoring
+
+- **WHEN** an actionable wait requests compact output and encounters a question, hold, review, stall, failure, tracker work or configuration change
+- **THEN** it returns control to the coordinator with the decision and cursor and omits unrelated configuration
+
+#### Scenario: Finished run
+
+- **WHEN** a compact actionable wait finds the graph finished
+- **THEN** its digest reports completion and the completed node IDs

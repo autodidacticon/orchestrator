@@ -251,7 +251,7 @@ Through `shimEnv` the shim's `env` in `.orchestrator/mcp.json` SHALL also hold `
 - **THEN** origin's launch branch is the agent's commit, and the one `agent.report` event of the launch is a `submit` with `seq` 1 and `sealedSha` that commit
 
 ### Requirement: Agent command: environment and wait
-The agent command SHALL run through `/bin/sh -c` in the clone with the loop's environment plus `ORCH_API`, `ORCH_LAUNCH_ID`, `ORCH_TOKEN`, `ORCH_RETRY_WINDOW_MS`, `ORCH_TASK_ID` and `ORCH_WORKTREE` (the clone), and without the store's connection variables; the loop SHALL wait for the agent command to exit.
+The agent command SHALL run through `/bin/sh -c` in the clone with the loop's environment filtered by the runner allowlist ("Worker environment allowlists"), plus `ORCH_API`, `ORCH_LAUNCH_ID`, `ORCH_TOKEN`, `ORCH_RETRY_WINDOW_MS`, `ORCH_TASK_ID` and `ORCH_WORKTREE` (the clone), and without the store's connection variables; the loop SHALL wait for the agent command to exit.
 
 #### Scenario: Agent sees its launch
 - **WHEN** a command agent records its working directory and its `ORCH_LAUNCH_ID` and `ORCH_WORKTREE`
@@ -372,3 +372,35 @@ A status body without a verdict for any of the loop's kinds (an older daemon) SH
 #### Scenario: Older daemon
 - **WHEN** every claim answers 404 and the status is `{ finished: false }` with `ORCH_WORKER_IDLE_EXIT_MS` 120000
 - **THEN** the loop exits 0 with `idle-exit` after 121 s, and with `finished` once the status says `finished: true`
+
+### Requirement: Worker loop: worker token
+The worker loop SHALL read `ORCH_WORKER_TOKEN` (blank counts as unset) and send it as `Authorization: Bearer` on every call that carries no launch token: the claim, `GET /v1/status`, the release and the usage post. A call on an agent route (heartbeat, report, block) SHALL carry the launch token instead. The agent command's environment SHALL NOT hold `ORCH_WORKER_TOKEN` or `ORCH_OPERATOR_TOKEN`.
+
+#### Scenario: Token on the worker's own calls
+- **WHEN** the loop runs with `ORCH_WORKER_TOKEN=wtok` against a daemon that sets the same token
+- **THEN** its claim, status reads, release and usage post carry `Authorization: Bearer wtok`, its heartbeats and report carry the launch token, and the agent's environment has neither credential variable
+
+### Requirement: Worker loop: claim refused for its credential
+A claim answered 401 (no worker token, or a wrong one) SHALL end the loop as a 400 does: a `claim-refused` line, the answer on stderr, and exit 1, since waiting does not change the answer.
+
+#### Scenario: Claim answered 401
+- **WHEN** the daemon sets a worker token and the loop runs without it
+- **THEN** the first claim is answered 401, the loop prints `claim-refused` and exits 1
+
+### Requirement: Worker environment allowlists
+The worker loop SHALL give its agent only the variables of its own environment that the built-in runner list or `ORCH_RUNNER_ENV` names, and its git commands only those the built-in git list or `ORCH_GIT_ENV` names. Each setting is a list of names or `*` patterns separated by commas or white space; a malformed entry is a refused setting (exit 2).
+
+#### Scenario: Sentinel not inherited
+- **WHEN** the loop's environment holds an unrelated secret and `ORCH_RUNNER_ENV=ORCH_TEST_RUNNER_ONLY` with that variable set
+- **THEN** the agent's environment holds `ORCH_TEST_RUNNER_ONLY`, `ORCH_TOKEN` and `ORCH_WORKTREE`, and not the secret
+
+#### Scenario: Malformed list
+- **WHEN** `ORCH_RUNNER_ENV` is `A=b`
+- **THEN** the loop refuses its settings with an error naming `ORCH_RUNNER_ENV`
+
+### Requirement: Worker git key
+With `ORCH_GIT_SSH_KEY_FILE` set, the worker loop SHALL give its git commands, its agent and the shim's `env` in `.orchestrator/mcp.json` `GIT_SSH_COMMAND` naming that file (with `ORCH_GIT_KNOWN_HOSTS_FILE` as in specs/integration-pipeline "Git SSH key file"), so the shim's report can push the launch branch. Without it the agent gets no `GIT_SSH_COMMAND`.
+
+#### Scenario: Worker key reaches the agent
+- **WHEN** `ORCH_GIT_SSH_KEY_FILE=/var/run/secrets/orchestrator/git/ssh-privatekey`
+- **THEN** the agent's `GIT_SSH_COMMAND` is `ssh -i '/var/run/secrets/orchestrator/git/ssh-privatekey' -o IdentitiesOnly=yes`

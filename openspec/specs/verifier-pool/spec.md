@@ -115,11 +115,11 @@ Under `verifier.mode: remote` the daemon SHALL keep the origin sync, the declare
 - **THEN** the daemon's push loses its lease, the job is requeued once without `retry`, and it is offered again with the new head as `expectedHead`
 
 ### Requirement: Verifier loop
-The package SHALL ship the bin `orchestrator-verifier` (`dist/src/verifier/loop.js`, from `src/verifier/loop.ts`, whose first line is `#!/usr/bin/env node`). It SHALL require `ORCH_API`, claim with `POST /v1/verify/claims` and the body `{ verifierId }` and no credential, and work a claim answered 200 as one job, one job at a time. It SHALL open no store and never read `/v1/status`.
+The package SHALL ship the bin `orchestrator-verifier` (`dist/src/verifier/loop.js`, from `src/verifier/loop.ts`, whose first line is `#!/usr/bin/env node`). It SHALL require `ORCH_API`, claim with `POST /v1/verify/claims` and the body `{ verifierId, claimKey }`, and work a claim answered 200 as one job, one job at a time. It SHALL open no store and never read `/v1/status`.
 
 #### Scenario: One job per granted claim
-- **WHEN** a verifier loop claims and the daemon answers 200 with a job
-- **THEN** the claim body was exactly `{ verifierId }` with no `Authorization` header, and the loop works that job before it claims again
+- **WHEN** a verifier loop with no `ORCH_WORKER_TOKEN` claims and the daemon answers 200 with a job
+- **THEN** the claim body was exactly `{ verifierId, claimKey }` with no `Authorization` header, and the loop works that job before it claims again
 
 ### Requirement: Verifier loop: identity and settings
 The verifier id SHALL be `POD_NAME` when set and not empty, else `ORCH_VERIFIER_ID`, else the host name. The loop SHALL read `ORCH_VERIFIER_CACHE` (default `/var/cache/orchestrator`), `ORCH_VERIFIER_IDLE_EXIT_MS` (0), `ORCH_VERIFIER_MAX_JOBS` (0), `ORCH_VERIFIER_BACKOFF_MS` (1000), `ORCH_VERIFIER_BACKOFF_MAX_MS` (30000) and `ORCH_RETRY_WINDOW_MS` (60000). A missing `ORCH_API`, or a number that is not a non-negative integer, MUST stop the bin with exit 2 naming the variable.
@@ -129,11 +129,15 @@ The verifier id SHALL be `POD_NAME` when set and not empty, else `ORCH_VERIFIER_
 - **THEN** it exits 2 with a message naming that variable
 
 ### Requirement: Verifier loop: claim answers and waits
-A 404 SHALL wait: the first delay is `ORCH_VERIFIER_BACKOFF_MS`, each next one doubles up to `ORCH_VERIFIER_BACKOFF_MAX_MS`. A 400 SHALL print `claim-refused`, write the answer to stderr and end the loop with exit 1. Any other answer SHALL print `claim-refused` once until the next granted claim and wait as a 404 does. A claim with no answer within the retry window SHALL be written to stderr and wait as a 404 does; it MUST NOT end the loop.
+A 404 SHALL wait: the first delay is `ORCH_VERIFIER_BACKOFF_MS`, each next one doubles up to `ORCH_VERIFIER_BACKOFF_MAX_MS`. A 400 or a 401 SHALL print `claim-refused`, write the answer to stderr and end the loop with exit 1. Any other answer SHALL print `claim-refused` once until the next granted claim and wait as a 404 does. A claim with no answer within the retry window SHALL be written to stderr and wait as a 404 does; it MUST NOT end the loop.
 
 #### Scenario: Refusals and no answer
 - **WHEN** claims are answered 409, 409 and 503, and then a claim gets no answer within the retry window
 - **THEN** one `claim-refused` line is printed, each claim is followed by a wait and another claim, and the loop does not return
+
+#### Scenario: Claim answered 401
+- **WHEN** the first claim is answered 401 (no worker token, or a wrong one)
+- **THEN** the loop prints `claim-refused` and exits 1 after that one claim
 
 ### Requirement: Verifier loop: exits
 The loop SHALL exit 0 with `idle-exit` when no job has been granted for `ORCH_VERIFIER_IDLE_EXIT_MS` (0: never), with `max-jobs` once `ORCH_VERIFIER_MAX_JOBS` granted jobs have ended however they ended (0: no limit), and on SIGTERM or SIGINT. It MUST NOT exit because a run is finished.
@@ -213,11 +217,11 @@ A job that ends with no stored result while this verifier still holds it (an err
 - **THEN** the loop prints `result-refused` and posts one release with the job token and `reason: 'verifierError'`
 
 ### Requirement: Verifier heartbeat
-From the claim until the result post is answered, the loop SHALL send `POST /v1/verify/<jobId>/heartbeat` with the job token as `Authorization: Bearer`, every `lease.renewEveryMs` of the claim answer, else every third of `leaseTtlMs`, each timed from the answer to the one before, so two never overlap. No heartbeat SHALL be sent after the result post is answered.
+From the claim until the result post is answered, the loop SHALL send `POST /v1/verify/<jobId>/heartbeat` with the job token in the `X-Orch-Job-Token` header, every `lease.renewEveryMs` of the claim answer, else every third of `leaseTtlMs`, each timed from the answer to the one before, so two never overlap. No heartbeat SHALL be sent after the result post is answered.
 
 #### Scenario: Three heartbeats
 - **WHEN** the claim answer has `lease.renewEveryMs` 20000 and the job ends after three heartbeats
-- **THEN** each heartbeat carries the job token, each was scheduled 20000 ms after the answer to the one before, and none follows the result post's answer
+- **THEN** each heartbeat carries the job token in `X-Orch-Job-Token` and, with no worker token, no `Authorization` header; each was scheduled 20000 ms after the answer to the one before, and none follows the result post's answer
 
 ### Requirement: Verifier heartbeat: lost lease
 A heartbeat answered 401 SHALL abort the job: the check's process group is killed, a git step in flight is awaited and no further step starts, no result and no release are posted, and the loop prints `lease-lost`. Any other answer, or none within the retry window, SHALL be written to stderr, and the loop SHALL keep the job.
@@ -281,7 +285,7 @@ A verify job SHALL carry four optional fields in its JSON document, with no colu
 - **THEN** the job first reads back with all four fields, and then holds neither `verifier` nor `token` while keeping `offer` and `result`
 
 ### Requirement: Verify claim
-`POST /v1/verify/claims` with `{ verifierId }` SHALL grant the oldest claimable job, in `listJobs` order. One transaction SHALL set `token` to 48 random hex characters and `verifier` to `{ id, claimedAt: now, expiresAt: now + leaseTtlMs }`, and append `verify.claimed` with `jobId`, `verifierId` and `expectedHead`, naming the job's `taskId` and `launchId`. In M5 the claim SHALL read no credential.
+`POST /v1/verify/claims` with `{ verifierId }` and an optional `claimKey` SHALL grant the oldest claimable job, in `listJobs` order. One transaction SHALL set `token` to 48 random hex characters and `verifier` to `{ id, claimedAt: now, expiresAt: now + leaseTtlMs }`, and append `verify.claimed` with `jobId`, `verifierId` and `expectedHead`, naming the job's `taskId` and `launchId`. The claim is a worker route.
 
 #### Scenario: Grant
 - **WHEN** verifier `v1` claims an offered job
@@ -303,10 +307,10 @@ A blank `verifierId`, after trimming, SHALL answer 400 `{ error: "verifierId is 
 - **THEN** a claim answers 404 while nothing is offered and 409 `{ ok: false, reason: "no repository URL: set git.workerOriginUrl or git.originUrl" }` once a job is offered, and neither appends an event or changes the job row
 
 ### Requirement: Verify claim: repeated claim
-A verifier that holds an unapplied `checking` job with its id in `verifier.id` and no `result` SHALL get the same job and token again with `repeated: true`, also when its lease has run out but the tick has not ended it. The repeat SHALL move `verifier.expiresAt` to now plus `leaseTtlMs`, change nothing else and append no event. The claim SHALL look for a held or claimable job again after resolving the URL, and await nothing between that look and the grant.
+A verifier that holds an unapplied `checking` job with its id in `verifier.id` and no `result` SHALL get the same job and token again with `repeated: true` only when it sends the `claimKey` of its first claim, also when its lease has run out but the tick has not ended it. The repeat SHALL move `verifier.expiresAt` to now plus `leaseTtlMs`, change nothing else and append no event. The claim SHALL look again after resolving the URL and await nothing between that look and the grant.
 
 #### Scenario: Same verifier claims again
-- **WHEN** `v1` claims a job, the clock advances 1000 ms, and `v1` claims again
+- **WHEN** `v1` claims a job with a `claimKey`, the clock advances 1000 ms, and `v1` claims again with the same `claimKey`
 - **THEN** the answer names the same `jobId` and `token` with `repeated: true`, `expiresAt` and `leaseExpiresAt` are the new clock plus `leaseTtlMs`, and no second `verify.claimed` is appended
 
 #### Scenario: Another verifier while the job is held
@@ -343,14 +347,14 @@ The daemon SHALL keep in-memory waiters per job: `verifyJobChanged` SHALL resolv
 - **THEN** the waiter resolves each time
 
 ### Requirement: Verify job token
-The heartbeat, result and release routes SHALL accept a request only when the job named in the path exists, is unapplied and `checking`, and its `token` equals the `Authorization: Bearer` value; anything else SHALL answer 401 `{ error: "unauthorized" }`. A missing header SHALL read as the empty token, and a job without a token SHALL never pass.
+The heartbeat, result and release routes SHALL accept a request only when the job named in the path exists, is unapplied and `checking`, and its `token` equals the `X-Orch-Job-Token` header, compared in constant time; anything else SHALL answer 401 `{ error: "unauthorized" }`. A missing header SHALL read as the empty token, and a job without a token SHALL never pass. With authentication on, these worker routes also need the worker token.
 
 #### Scenario: Refused tokens
 - **WHEN** a heartbeat, result or release is sent with a wrong token, an empty token, for an unknown job, for a claimed job set back to `queued`, or for a claimed job dropped by a cascade with its own token
 - **THEN** each answers 401 `{ error: "unauthorized" }`, while the right token on the claimed job answers 200
 
 #### Scenario: No header over HTTP
-- **WHEN** heartbeat, result and release are sent over HTTP without an `Authorization` header
+- **WHEN** heartbeat, result and release are sent over HTTP without an `X-Orch-Job-Token` header
 - **THEN** each answers 401
 
 ### Requirement: Verify job token: only in the claim answer
@@ -544,3 +548,47 @@ A run that waited for a result and whose job, read after its outcome is written,
 #### Scenario: Failure write throws
 - **WHEN** a run throws and writing its failure throws too
 - **THEN** the error is logged as "the failure could not be written" and no "after-outcome step failed" is logged
+
+### Requirement: Verifier loop: claim key and worker token
+The loop SHALL draw one `claimKey` of 48 random hex characters when it starts and send it with every claim. It SHALL send `ORCH_WORKER_TOKEN` as `Authorization: Bearer` on every call when that variable is set (blank is unset), and no `Authorization` header otherwise; the job routes carry the job token in `X-Orch-Job-Token` beside it.
+
+#### Scenario: One key per loop
+- **WHEN** a loop claims nine times with nothing to verify
+- **THEN** every claim carries the same 48-character hex `claimKey`
+
+#### Scenario: Worker token on every call
+- **WHEN** the loop runs with `ORCH_WORKER_TOKEN=wtok` and works one job
+- **THEN** its claims and its result post carry `Authorization: Bearer wtok`, and the result post carries the job token in `X-Orch-Job-Token`
+
+### Requirement: Verify claim: claim key
+A claim MAY send `claimKey`, a string of 16 to 256 characters; anything else SHALL answer 400 naming `claimKey` before anything is written. A grant with a key SHALL store its SHA-256 hex as `verifier.keyHash`. Neither the key nor the hash SHALL appear in an answer, an event, a log line or the status.
+
+#### Scenario: Malformed claim key
+- **WHEN** a claim sends `claimKey` 12, `short`, or a string of 257 characters
+- **THEN** each answers 400 with `field: "claimKey"` and no event is appended
+
+#### Scenario: Only the hash is stored
+- **WHEN** `v1` is granted a job with a `claimKey`
+- **THEN** the row's `verifier.keyHash` is 64 hex characters, and neither the row nor any event holds the key
+
+### Requirement: Verify claim: repeated claim without the key
+A claim whose `verifierId` holds a job but that sends no `claimKey`, another key, or any key for a job granted without one SHALL answer 409 `{ ok: false, code: "claimNotOwned", reason, jobId }`, compared in constant time. It SHALL carry no token, renew no lease, grant no other job and write nothing: the public `verifierId` alone never retrieves a job token or takes over a claim.
+
+#### Scenario: The verifierId alone
+- **WHEN** `v1` holds a job claimed with a key, and a claim names `v1` with no key, another caller's key, or the key plus one character
+- **THEN** each answers 409 `claimNotOwned` with the `jobId` and no `token`, the row and the event sequence are unchanged, and a heartbeat without the token answers 401
+
+#### Scenario: A claim made without a key
+- **WHEN** `v1` was granted a job with no `claimKey` and claims again, with or without a key
+- **THEN** each repeat answers 409 `claimNotOwned` with no token
+
+### Requirement: Verifier environment allowlists
+The verifier loop SHALL give the check and prepare commands only the variables of its own environment that the built-in verifier list or `ORCH_VERIFIER_ENV` names, never a name in `CHECK_DENIED_ENV`, and its git commands only those the built-in git list or `ORCH_GIT_ENV` names, with `GIT_SSH_COMMAND` from `ORCH_GIT_SSH_KEY_FILE` and `ORCH_GIT_KNOWN_HOSTS_FILE` when set. A malformed list is a refused setting (exit 2).
+
+#### Scenario: Check without the loop's secrets
+- **WHEN** the loop's environment holds an unrelated secret, `ANTHROPIC_API_KEY` and `ORCH_GIT_SSH_KEY_FILE`, and the check is `env`
+- **THEN** the check's environment holds none of them and no `GIT_SSH_COMMAND`
+
+#### Scenario: Malformed list
+- **WHEN** `ORCH_VERIFIER_ENV` is `x;y`
+- **THEN** the loop refuses its settings with an error naming `ORCH_VERIFIER_ENV`

@@ -1,6 +1,6 @@
 # Matched review ground truth
 
-[ground-truth.jsonl](ground-truth.jsonl) contains six records emitted by the socket-free replay in [review-label.test.ts](../../../../test/plugin-eval/review-label.test.ts). Each record includes the tagged Git SHA, review version, helper exit status, worker command, stdout, expected output, and the orchestrator decision with its event sequence and payload.
+[ground-truth.jsonl](ground-truth.jsonl) contains six records emitted by the socket-free replay in [review-label.test.ts](../../../../../test/plugin-eval/review-label.test.ts). Each record includes the tagged Git SHA, review version, helper exit status, worker command, stdout, expected output, and the orchestrator decision with its event sequence and payload.
 
 | Policy | Defective revision A | Working revision B | False acceptances | False rejections |
 | --- | --- | --- | ---: | ---: |

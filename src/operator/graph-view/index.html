@@ -6,6 +6,7 @@
   <title>Task graph · Orchestrator</title>
   <link rel="stylesheet" href="/graph/viewer.css">
   <script defer src="/graph/tree-layout.js"></script>
+  <script defer src="/graph/live-graph.js"></script>
   <script defer src="/graph/viewer.js"></script>
 </head>
 <body>
@@ -16,7 +17,10 @@
   <main>
     <div class="page-heading">
       <div><h1>Task graph</h1><p id="summary" aria-live="polite">Loading graph…</p></div>
-      <button id="refresh" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+      <div class="refresh-controls">
+        <span id="connection" role="status"></span>
+        <button id="refresh" type="button"><span aria-hidden="true">↻</span> Refresh</button>
+      </div>
     </div>
     <section id="notice" class="notice" hidden>
       <h2 id="message" role="status"></h2>

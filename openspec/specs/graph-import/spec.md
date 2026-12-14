@@ -6,14 +6,14 @@ Mapping normalized tracker issue records into a task graph: the normalized recor
 ## Requirements
 
 ### Requirement: Normalized issue record
-Import SHALL accept records of the form `{ id, title, description?, state, blockedBy[], parent?, labels?, priority?, url? }` with `state` one of `open`, `inProgress`, `done`, or `cancelled`, plus a `root` id naming the epic or parent. Records SHALL be validated before mapping and a malformed record SHALL fail the import naming the field.
+Import SHALL accept records of the form `{ id, title, description?, state, blockedBy[], parent?, labels?, priority?, url?, assignees? }` with `state` one of `open`, `inProgress`, `done`, or `cancelled`, plus a `root` id naming the epic or parent. `assignees` SHALL contain nonempty vendor identity strings and SHALL be preserved in the payload when supplied. Records SHALL be validated before mapping and a malformed record SHALL fail the import naming the field.
 
 #### Scenario: Malformed record
 - **WHEN** a record lacks `state`
 - **THEN** the import fails naming that record and `state`, and nothing is written
 
 ### Requirement: Mapping rules
-The import SHALL map: every child of the root with state `open` to a task whose id is the tracker key; every `blockedBy` edge between two tasks to a dependency; and the root to a gated milestone depending on every child.
+The import SHALL map: every child of the root with state `open` and no assignee other than `tracker.assignee` to a task whose id is the tracker key; every `blockedBy` edge between two tasks to a dependency; and the root to a gated milestone depending on every child.
 
 #### Scenario: Epic with mixed children
 - **WHEN** an epic has children A (open), B (open, blocked by A), C (done), and D (open, blocked by X where X is outside the epic)
@@ -28,7 +28,7 @@ The import SHALL map: every child of the root with state `open` to a task whose 
 - **THEN** K is external with `done: true` and B is ready
 
 #### Scenario: In-progress issue is left to its human
-- **WHEN** a child is `inProgress` and the in-progress rule is default
+- **WHEN** a child is `inProgress`, is not solely assigned to the configured account, and the in-progress rule is default
 - **THEN** it is imported as an external node with `done: false` and nothing is scheduled for it
 
 #### Scenario: Selector labels mapped
@@ -46,6 +46,14 @@ The import SHALL map: every child of the root with state `open` to a task whose 
 #### Scenario: Unknown runner kind ignored with a note
 - **WHEN** an open child KNO-8 carries the label `runner:bogus`
 - **THEN** its task payload has no `runner`, `labels` still lists the label, and the import summary's `ignoredLabels` contains `{ id: "KNO-8", label: "runner:bogus" }`
+
+#### Scenario: Existing owner is respected
+- **WHEN** an open child has an assignee other than the configured account, or has an assignee and no account is configured
+- **THEN** it is external with `done: false`, `externalCause: ownership`, its full `assignees`, and its id in `assignedAsExternal`
+
+#### Scenario: Target is sole owner
+- **WHEN** an open child is assigned only to `tracker.assignee`
+- **THEN** it is a task; a GitHub login comparison ignores case
 
 ### Requirement: Acceptance criteria from the description
 The import SHALL split a description at the first heading matching the configured text, default "Acceptance criteria", case-insensitively. Bullet, numbered, and checklist items under that heading up to the next heading SHALL become the `acceptanceCriteria` array; the text before the heading SHALL become `description`. A description without the heading SHALL yield no criteria, and the import summary SHALL name such tasks as ones that will block at ready.
@@ -66,7 +74,7 @@ The import SHALL validate the mapped graph with the graph loader, write it throu
 - **THEN** the external node's `done` flag becomes true, the reload is compatible, and dependents become ready
 
 ### Requirement: Tracker record
-`import_issues` SHALL accept an optional `tracker` of `{ kind: linear | atlassian | github, workspace?, inProgressLabel? }` and SHALL pass it to the daemon's `import` route with the mapped graph. The mapping SHALL be unchanged by `tracker`.
+`import_issues` SHALL accept an optional `tracker` of `{ kind: linear | atlassian | github, workspace?, inProgressLabel?, assignee? }` and SHALL pass it to the daemon's `import` route with the mapped graph. The optional `assignee` SHALL be a nonempty concrete vendor identity used to distinguish owned issues from external work; other tracker fields SHALL not alter mapping.
 
 #### Scenario: Tracker recorded at import
 - **WHEN** `import_issues` is called with `tracker: { kind: linear, workspace: acme }`
@@ -147,13 +155,21 @@ With the graph file as the source, a file that differs from the active graph SHA
 - **THEN** the next reload makes the file active
 
 ### Requirement: Suite reproduction of an import racing a reload
-The test suite SHALL reproduce on demand, without product code changes, an import through the graph route whose reload runs alongside another reload of the same graph file. A test that imports into a running daemon SHALL judge an answer of `accepted: false` with no reasons by the daemon's active graph rev, and SHALL treat an answer with reasons as a rejection.
+
+The graph import route SHALL report acceptance of the written revision when a concurrent reload also observes the same graph file. An import with rejection reasons SHALL remain a rejection.
 
 #### Scenario: Import answered not accepted on demand
-- **WHEN** `test/slice/import-reload-race.test.ts` runs with `ORCH_TEST_REPRO=import-reload-race`, which starts the orchestrator's `loadGraph` just before the route's own poll and lets it record the file's new mtime first
-- **THEN** the written graph is active, the route answers `accepted: false` with no reasons, and the test fails
+
+- **WHEN** a graph import proposes an incompatible change while a scheduler tick also reloads the file
+- **THEN** the route reports rejection reasons and the previously accepted graph remains active.
+
+#### Scenario: Concurrent reload observes the same file timestamp
+
+- **WHEN** the graph import route and the scheduler reload the same newly written graph concurrently
+- **THEN** the file source exposes only a completed timestamp and revision pair, and the import returns the accepted revision for a compatible graph.
 
 #### Scenario: Operator MCP imports under a ticking daemon
+
 - **WHEN** an operator MCP slice test imports a graph or issues and the answer is `accepted: false` with no reasons
 - **THEN** the test counts the import as accepted only once the status tool's `graphRev` equals the answer's `rev`, waiting up to 5 seconds
 
@@ -227,3 +243,10 @@ When `tracker` is present, the `import` route SHALL record the tracker in the st
 #### Scenario: In-progress label in status and outbox policy
 - **WHEN** `PUT /v1/graph` records `tracker: { kind: github, workspace: "acme/app", inProgressLabel: "in-progress" }`
 - **THEN** `GET /v1/status` reports `tracker` with all three fields and `GET /v1/outbox` reports `policy.tracker` with kind `github` and `inProgressLabel` `in-progress`
+
+### Requirement: Owned in-progress issues remain tasks
+An in-progress issue solely assigned to `tracker.assignee` SHALL remain a task on import even under the default in-progress policy. Unassigned in-progress issues SHALL follow the configured in-progress policy; issues assigned to anyone else SHALL remain external regardless of that option.
+
+#### Scenario: Re-import own running issue
+- **WHEN** an issue started by this run is re-imported as in-progress with only the configured account assigned
+- **THEN** it remains a task, allowing a compatible reload without treating the orchestrator's own work as human-owned

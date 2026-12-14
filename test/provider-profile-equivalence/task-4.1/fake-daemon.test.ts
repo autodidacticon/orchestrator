@@ -233,17 +233,9 @@ describe('task 4.1: the local loop against a scripted daemon', () => {
 
   it('a binding still pending after --bind-wait-ms is left to the next cycle, which previews again and presents the same key', async () => {
     const { worktree, profileFile } = workspace();
-    // 202 with a 400ms retry hint for 700ms, then the 200. The first cycle claims at 0 and 400; its next repeat would be
-    // at 1200, past the 1000ms bound, so it gives up. The second cycle's claims (~410, ~810) get 202 then the 200.
-    let firstAt: number | undefined;
     const d = await fakeDaemon(
       {
-        claims: [
-          (r) => {
-            firstAt ??= r.at;
-            return r.at - firstAt < 700 ? pending(400)() : bound(worktree)();
-          },
-        ],
+        claims: [pending(400), pending(400), pending(400), bound(worktree)],
         verdicts: ['claim', 'claim', 'finished'],
       },
       worktree,
@@ -251,12 +243,13 @@ describe('task 4.1: the local loop against a scripted daemon', () => {
     const out = await run(d.url, ['--execution-profile', profileFile, '--bind-wait-ms', '1000']);
     expect(out.code, out.stderr).toBe(0);
     expect(out.stderr).toMatch(/cx-1: T1 binding pb-1 still pending after \d+ms; previewing again/);
-    const claims = d.reqs.filter((r) => r.url === '/v1/claims');
+    const preview = '/v1/claims/preview';
+    const claim = '/v1/claims';
+    const requests = d.reqs.filter((r) => r.url === preview || r.url === claim);
+    expect(requests.map((r) => r.url)).toEqual([preview, claim, claim, preview, claim, claim, preview]);
+    const claims = requests.filter((r) => r.url === claim);
+    expect(claims[0]?.body['claimKey']).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(new Set(claims.map((c) => c.body['claimKey'])).size).toBe(1);
-    // First cycle: the claim at 0, repeats at 400 and 1200 would pass the 1000ms bound, so only 0 and 400 are sent.
-    const previewTimes = d.reqs.filter((r) => r.url === '/v1/claims/preview').map((r) => r.at);
-    expect(previewTimes.length).toBeGreaterThanOrEqual(2);
-    expect(claims.filter((c) => c.at < previewTimes[1]!).length).toBe(2);
     expect(out.stderr.split('\n').filter((l) => l.includes('WARNING profile translated')).length).toBe(1);
   }, 30_000);
 

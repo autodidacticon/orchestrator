@@ -12,6 +12,32 @@ type Plan = {
 const script = readFileSync(new URL('../../src/operator/graph-view/tree-layout.js', import.meta.url), 'utf8');
 const treePlan: (start: string, addCard: (path: string[]) => Card) => Plan = runInNewContext(script + '\ntreePlan');
 
+describe('selection after a graph reload', () => {
+  function restore(deps: Record<string, string[]>, selection: string[]) {
+    const nodes = new Map(Object.entries(deps).map(([id, edges]) => [id, { deps: edges }]));
+    const restorePath: (graph: typeof nodes, path: string[]) => string[] = runInNewContext(script + '\nrestorePath');
+    return restorePath(nodes, selection);
+  }
+
+  it('retains the original occurrence when both paths are open and follows the surviving branch after an edit', () => {
+    const graph = { M: ['A', 'B'], A: ['X'], B: ['X'], X: [] };
+    expect(restore(graph, ['M', 'B', 'X'])).toEqual(['M', 'B', 'X']);
+    expect(restore({ ...graph, A: [] }, ['M', 'A', 'X'])).toEqual(['M', 'B', 'X']);
+  });
+
+  it('follows a replacement through shared prerequisites when the original parent disappears', () => {
+    const graph = { M: ['A', 'B'], A: ['C'], B: ['C'], C: ['X'], X: [] };
+    expect(restore(graph, ['M', 'D', 'X'])).toEqual(['M', 'A', 'C', 'X']);
+  });
+
+  it('uses a disconnected selection as its own start and clears a deleted selection', () => {
+    expect(restore({ M: [], X: [] }, ['M', 'X'])).toEqual(['X']);
+    expect(restore({ X: [] }, ['M', 'X'])).toEqual(['X']);
+    expect(restore({ M: [] }, ['M', 'X'])).toEqual([]);
+    expect(restore({ M: [] }, [])).toEqual([]);
+  });
+});
+
 function render(deps: Record<string, string[]>, open = Object.keys(deps)) {
   const cards: string[] = [];
   const plan = treePlan('M', path => {

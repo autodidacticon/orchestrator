@@ -2,7 +2,7 @@
  * The chart's metrics and KEDA pieces (GH-37): the opt-in ScaledObjects for the worker and verifier pools, their
  * replica bounds and refusals, the query isolated to one installation, the optional ServiceMonitor and the metrics
  * token, and the NetworkPolicy peer for the scrape. Offline only: `helm lint` and `helm template`, never a cluster.
- * See openspec/changes/keda-autoscaling and docs/autoscaling.md.
+ * See openspec/changes/archive/2026-12-13-keda-autoscaling and docs/autoscaling.md.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

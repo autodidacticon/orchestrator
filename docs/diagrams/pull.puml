@@ -1,0 +1,51 @@
+@startuml
+!theme plain
+hide footbox
+title Pull mode
+
+participant "Pull host" as Host
+participant "Claude claimer\nsubagent" as Claimer #EFE6F7
+participant "Daemon" as Daemon #DCEBFA
+participant "Coding worker" as Worker #DAF1E3
+
+Daemon -> Daemon: Admit a ready task, prepare its brief\nand park the launch
+
+alt Codex with this-session selected
+    Host -> Daemon: Call codex_ready_batch with available capacity
+    Daemon --> Host: Return up to that many ready launches
+    loop Each batch entry
+        Host -> Worker: Spawn a fresh visible child with the assigned name, model and effort
+        Worker -> Daemon: Call codex_bootstrap with the launch ID\nand private reference
+        Daemon -> Daemon: Verify parent, child and execution profile
+        Daemon --> Worker: Bind the child and return its worktree and brief
+    end
+else Legacy Codex without a selected destination
+    Host -> Daemon: Attach chat and claim for a worker ID
+    Daemon --> Host: Launch, worktree, brief, model and effort
+    Host -> Worker: Spawn one visible child for this launch
+    Worker --> Host: Return child thread ID
+    Host -> Daemon: Bind the child with launch_bind_child
+    Host --> Worker: Confirm binding so work can begin
+else Claude Code workflow
+    Host -> Claimer: Start claimer for a worker ID
+    Claimer -> Daemon: Claim a launch
+    Daemon --> Claimer: Launch and execution profile
+    Claimer --> Host: Return claim to workflow
+    Host -> Worker: Start a separate worker subagent with the brief
+else Standalone pull worker loop
+    Host -> Daemon: Claim directly from the worker loop
+    Daemon --> Host: Launch and execution profile
+    Host -> Worker: Run the coding agent with the brief
+end
+
+Worker -> Daemon: Report progress and submit work for this launch
+par Integration
+    Daemon -> Daemon: Verify, publish on success and mark the task done
+else Codex usage after child completion
+    alt Codex with this-session selected
+        Daemon -> Daemon: Record verified child usage once
+    else Legacy Codex without a selected destination
+        Host -> Daemon: Collect and post usage via launch_usage
+    end
+end
+@enduml

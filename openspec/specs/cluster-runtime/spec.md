@@ -47,15 +47,15 @@ The repository SHALL carry a multi-stage `Dockerfile` on `node:22-slim` whose bu
 - **THEN** each prints its usage
 
 ### Requirement: Reference manifests
-`deploy/base` SHALL be a kustomization rendering a Namespace `orch`; a CloudNativePG `Cluster` `postgres`; a ClusterIP Service `orchestrator` on port 8080; the worker Deployment `orchestrator-worker` (see "Worker Deployment"); and the verifier Deployment `orchestrator-verifier` (see "Verifier Deployment").
+`deploy/base` SHALL be a kustomization rendering a Namespace `orch`; a CloudNativePG `Cluster` `postgres`; a ClusterIP Service `orchestrator` on port 8080; the worker Deployment `orchestrator-worker` (see "Worker Deployment"); the verifier Deployment `orchestrator-verifier` (see "Verifier Deployment"); the PodDisruptionBudget `orchestrator` (see "Daemon disruption budget"); and the NetworkPolicies `orchestrator-ingress` and `orchestrator-worker-egress` (see "Network policies").
 
 #### Scenario: Base renders every resource
 - **WHEN** `kubectl kustomize deploy/base` runs
-- **THEN** the output holds the Namespace, the ConfigMap, the Postgres Cluster, the worker Deployment at `replicas: 0`, the verifier Deployment at `replicas: 0`, the Recreate Deployment on an `emptyDir` reading the store URL from the Secret mounted as a file and holding no store URL, password or libpq variable in its environment, and the Service, and no PersistentVolumeClaim
+- **THEN** the output holds the Namespace, the ConfigMap, the Postgres Cluster, the worker Deployment at `replicas: 0`, the verifier Deployment at `replicas: 0`, the Recreate Deployment on an `emptyDir` reading the store URL from the Secret mounted as a file and holding no store URL, password or libpq variable in its environment, the Service, the PodDisruptionBudget and the two NetworkPolicies, and no PersistentVolumeClaim
 
 #### Scenario: Kind overlay supplies the origin and a ready task
 - **WHEN** `kubectl kustomize deploy/overlays/kind` runs
-- **THEN** the output adds `git-origin` and points `REPO_URL` at it; its `orchestrator.yaml` is the base file plus `runner.access: remote`, `git.workerOriginUrl: git://git-origin.orch.svc:9418/fixture.git`, `verifier.mode: remote` and `capacity: 3`; the worker Deployment carries `ORCH_WORKER_AGENT=scripted` and `replicas: 0`; the verifier Deployment runs at `replicas: 1`; the overlay's `graph.yaml` is not mounted, and it holds one ready task that the daemon parks as claimable once the smoke script sends it with `PUT /v1/graph`
+- **THEN** the output adds `git-origin` and points `REPO_URL` at it, and adds the NetworkPolicies `orchestrator-worker-egress-git-origin` and `orchestrator-ingress-smoke-workers`; its `orchestrator.yaml` is the base file plus `runner.access: remote`, `git.workerOriginUrl: git://git-origin.orch.svc:9418/fixture.git`, `verifier.mode: remote` and `capacity: 3`; the worker Deployment carries `ORCH_WORKER_AGENT=scripted` and `replicas: 0`; the verifier Deployment runs at `replicas: 1`; the overlay's `graph.yaml` is not mounted, and it holds one ready task that the daemon parks as claimable once the smoke script sends it with `PUT /v1/graph`
 
 ### Requirement: Smoke test
 `deploy/smoke.sh` SHALL be executable in git, start with `set -euo pipefail`, and in order: build the image, load it into the kind cluster `KIND_CLUSTER` (default `orch`), install the CloudNativePG operator from `CNPG_MANIFEST` and wait for it, apply `deploy/overlays/kind`, wait for `cluster/postgres`, `git-origin`, `orchestrator` and `orchestrator-verifier`. M2 asserts that the daemon pod has no volume backed by a claim, then runs the restart, outage and Postgres-restart drills.
@@ -161,7 +161,7 @@ Every assertion in `deploy/smoke.sh` SHALL print `smoke: pass: <name>` when it h
 - **THEN** every assertion's command is followed by `smoke: skip: <its name> (dry run: nothing is executed)`, except the three real-agent assertions, which print `smoke: skip: <its name> (needs --real-agent)` with no command, and stderr stays empty
 
 ### Requirement: Smoke test options
-Besides `--dry-run`, `deploy/smoke.sh` SHALL accept three options. `--fresh` saves the current kubectl context, deletes and recreates the kind cluster `KIND_CLUSTER` before the first step, and restores the saved context. Any other argument, or any other `--break` value, SHALL exit 2 with usage.
+Besides `--dry-run`, `deploy/smoke.sh` SHALL accept four options: `--fresh`, `--break`, `--real-agent` and `--origin` (see "Smoke origin mode"). `--fresh` saves the current kubectl context, deletes and recreates the kind cluster `KIND_CLUSTER` before the first step, and restores the saved context. Any other argument, or any other `--break` value, SHALL exit 2 with usage.
 
 #### Scenario: Breaking the claim assertion
 - **WHEN** `deploy/smoke.sh --break pvc` runs against a cluster
@@ -231,12 +231,12 @@ After the outage drill, `deploy/smoke.sh` SHALL record `latestSeq`, the claimabl
 
 ### Requirement: Deploy notes state who the layout is for
 
-`deploy/README.md` SHALL state, in a section before the image section, that the reference manifests are a single-user preview on kind, which routes read the launch token and which the verify job token, that the verify claim reads no credential, who reaches the API in the reference manifests, and that the Service is not to be exposed. It SHALL name the hardening milestone as the place authentication comes from.
+`deploy/README.md` SHALL state, in a section before the image section, that the reference manifests are a single-user preview on kind, which routes read the launch token and which the verify job token, that the manifests set no API token, who reaches the API, and that the Service is not to be exposed. It SHALL point to "API authentication" for turning the tokens on.
 
 #### Scenario: A reader looks for the API's exposure
 
 - **WHEN** a reader opens `deploy/README.md`
-- **THEN** a section before "Daemon image" says the layout is a single-user preview on kind; that the six routes a worker calls read the launch token and the verify job routes under `/v1/verify/` (`heartbeat`, `result` and `release`) read the job token; that `POST /v1/verify/claims` reads no credential, so until the hardening milestone any pod that reaches the API, a worker's agent included, can claim a verify job and post its result; that under `verifier.mode: local` the check command runs as the daemon's user beside the store URL file, and under `remote` in a verifier pod that mounts no Secret; that every pod in the cluster and every user who may port-forward into namespace `orch` reaches the API; that the Service must not be exposed through an Ingress, a NodePort or a LoadBalancer; and that authentication comes with the hardening milestone
+- **THEN** a section before "Daemon image" says the layout is a single-user preview on kind; that the six routes a worker calls read the launch token and the verify job routes under `/v1/verify/` (`heartbeat`, `result` and `release`) read the job token from `X-Orch-Job-Token`; that the reference manifests set no API token, so until a deployment adds them any pod that reaches the API, a worker's agent included, can operate the run, claim a verify job and post its result; that under `verifier.mode: local` the check command runs as the daemon's user beside the store URL file, and under `remote` in a verifier pod that mounts no Secret; that a NetworkPolicy admits only pods labelled as workers or verifiers to the API, that a label is not a credential, that every user who may port-forward into namespace `orch` reaches the API, and that without a network plugin enforcing NetworkPolicy every pod in the cluster does; that the Service must not be exposed through an Ingress, a NodePort or a LoadBalancer; and that "API authentication" describes how to supply the tokens from Secrets
 
 ### Requirement: Worker Deployment
 `deploy/base/worker.yaml` SHALL define a Deployment `orchestrator-worker` with `replicas: 0`, whose pods carry the label `app.kubernetes.io/name: orchestrator-worker` (so no selector of the daemon matches them) and run as uid and gid 1000 with `fsGroup` 1000. It SHALL have no volume claim. The base names no agent.
@@ -649,8 +649,8 @@ The container `verifier` SHALL set `POD_NAME` from the Downward API's `metadata.
 - **THEN** `POD_NAME` comes from `metadata.name`, `ORCH_API` equals the URL built from the Service's name, namespace and port, an `emptyDir` is mounted at `ORCH_VERIFIER_CACHE` (`/var/cache/orchestrator`), and there is no `envFrom`, no `secretKeyRef`, no database variable and no `PG*` name
 
 #### Scenario: No token in M5
-- **WHEN** a verifier pod claims a verify job
-- **THEN** it sends `POST /v1/verify/claims` with no credential; the verifier token comes with the M6 cluster tokens
+- **WHEN** a verifier pod of the reference manifests claims a verify job
+- **THEN** it sends `POST /v1/verify/claims` with no `Authorization` header, which the daemon of the same manifests accepts because it sets no token; a deployment that sets `ORCH_WORKER_TOKEN` on the daemon adds the same variable from a Secret to the verifier container, as "API authentication" in `deploy/README.md` shows
 
 ### Requirement: Verifier Deployment: kind overlay
 `deploy/overlays/kind` SHALL patch `orchestrator-verifier` to `replicas: 1` and add `ORCH_VERIFIER_BACKOFF_MAX_MS=2000`, and its `orchestrator.yaml` SHALL set `verifier.mode: remote`. The base `orchestrator.yaml` keeps `local`, the default.
@@ -782,3 +782,646 @@ The process probe SHALL take a millisecond wall-clock time just before the `kube
 #### Scenario: The check's length in two places
 - **WHEN** `M5_CHECK_S` in `deploy/smoke.sh` × 1000 differs from the milliseconds the fixture's `test.js` waits
 - **THEN** a test in `test/host/smoke.test.ts` fails
+
+### Requirement: Resources
+In `deploy/base`, every container of the Deployments `orchestrator` (the `clone` init container included), `orchestrator-worker` and `orchestrator-verifier` SHALL declare CPU and memory requests and limits. `deploy/README.md` SHALL have a section "Resources" giving each container's values and how an overlay raises them.
+
+#### Scenario: Every container is bounded
+- **WHEN** `kubectl kustomize deploy/base` or `kubectl kustomize deploy/overlays/kind` runs
+- **THEN** each container and init container of the three Deployments has `resources.requests` and `resources.limits` with both `cpu` and `memory`
+
+### Requirement: Resources: daemon probe timings
+The daemon container SHALL have, on the `api` port, a startup probe on `/healthz` (period 5 s, timeout 5 s, 60 failures), a liveness probe on `/healthz` (period 10 s, timeout 5 s, 6 failures) and a readiness probe on `/readyz` (period 5 s, timeout 5 s, 3 failures). Neither the startup nor the liveness probe SHALL read `/readyz`, so a store outage or a missing branch makes the daemon unready and never restarts it.
+
+#### Scenario: Probe timings
+- **WHEN** `kubectl kustomize deploy/base` runs
+- **THEN** the daemon container's `startupProbe` is `/healthz` with period 5, timeout 5 and failure threshold 60, its `livenessProbe` is `/healthz` with period 10, timeout 5 and threshold 6, and its `readinessProbe` is `/readyz` with period 5, timeout 5 and threshold 3, each on port `api`
+
+#### Scenario: A Postgres outage restarts nothing
+- **WHEN** the smoke's Postgres-outage drill freezes Postgres for ten seconds
+- **THEN** `/readyz` answers 503, `/healthz` keeps answering, and the daemon pod's uid and restart count are unchanged after the thaw
+
+### Requirement: Daemon disruption budget
+`deploy/base` SHALL render a PodDisruptionBudget `orchestrator` selecting `app.kubernetes.io/name: orchestrator` with `minAvailable: 1` and `unhealthyPodEvictionPolicy: AlwaysAllow`, so a voluntary eviction of a ready daemon is refused and an unready daemon can be evicted. The worker and verifier Deployments SHALL have no budget.
+
+#### Scenario: Budget rendered
+- **WHEN** `kubectl kustomize deploy/base` runs
+- **THEN** the PodDisruptionBudget `orchestrator` has exactly `minAvailable: 1`, `unhealthyPodEvictionPolicy: AlwaysAllow` and the selector `app.kubernetes.io/name: orchestrator`, which the daemon pods carry
+
+#### Scenario: Moving a ready daemon
+- **WHEN** an operator must move a ready daemon off a node being drained
+- **THEN** `deploy/README.md` "Disruption budget" tells them to delete the daemon pod, which the budget does not govern, and says that the new pod resumes the run from Postgres and origin
+
+### Requirement: Network policies
+`deploy/base` SHALL render two NetworkPolicies and no other: `orchestrator-ingress` and `orchestrator-worker-egress`. `orchestrator-ingress` SHALL select the daemon pods with policy type `Ingress` and admit only TCP 8080 from pods labelled `app.kubernetes.io/name` `orchestrator-worker` or `orchestrator-verifier`.
+
+#### Scenario: Daemon ingress
+- **WHEN** `kubectl kustomize deploy/base` runs
+- **THEN** `orchestrator-ingress` selects `app.kubernetes.io/name: orchestrator`, has policy types `[Ingress]`, and one rule from a pod selector `app.kubernetes.io/name In (orchestrator-worker, orchestrator-verifier)` on TCP 8080
+
+#### Scenario: Policies enforced on kind
+- **WHEN** `bash deploy/smoke.sh --fresh` runs on kind, whose kindnet enforces NetworkPolicy
+- **THEN** the workers claim over the daemon's API and push to git-origin, the verifier claims and posts results, the probes and the port-forward reach the daemon, and every assertion passes
+
+### Requirement: Network policies: worker egress
+`orchestrator-worker-egress` SHALL select the worker pods with policy type `Egress` and allow only: UDP and TCP 53 to the `k8s-app: kube-dns` pods of `kube-system`; TCP 8080 to the daemon pods; and TCP 443 and 22 to public addresses (origin and the model API, which a NetworkPolicy cannot name by host): `0.0.0.0/0` and `::/0` less the private, link-local and shared ranges.
+
+#### Scenario: Worker egress
+- **WHEN** `kubectl kustomize deploy/base` runs
+- **THEN** `orchestrator-worker-egress` selects `app.kubernetes.io/name: orchestrator-worker`, has policy types `[Egress]`, and exactly three rules: DNS to kube-dns on UDP and TCP 53, the daemon pods on TCP 8080, and on TCP 443 and 22 the `ipBlock`s `0.0.0.0/0` except `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `169.254.0.0/16` and `100.64.0.0/10`, and `::/0` except `fc00::/7` and `fe80::/10`
+
+### Requirement: Network policies: kind overlay
+`deploy/overlays/kind` SHALL add, beside the base's unchanged policies, `orchestrator-worker-egress-git-origin` (worker egress to the `app.kubernetes.io/name: git-origin` pods on TCP 9418) and `orchestrator-ingress-smoke-workers` (daemon ingress on TCP 8080 from the pods `deploy/smoke.sh` labels `app.kubernetes.io/name: orchestrator-smoke-worker`).
+
+#### Scenario: Overlay policies
+- **WHEN** `kubectl kustomize deploy/overlays/kind` runs
+- **THEN** `orchestrator-ingress` and `orchestrator-worker-egress` equal the base's, and the two added policies hold exactly the rule named above
+
+### Requirement: Network policies: deploy notes
+`deploy/README.md` SHALL have a section "Network policies" listing each policy's allowances, the worker destinations with their ports and purpose (the cluster DNS, the daemon, origin and the model API), that a NetworkPolicy cannot name a host and which ranges are excepted, and the allowances a deployment adds as policies of its own: a private or non-standard origin, a model API behind a proxy, the project's own commands, another API client, and the verifiers' egress.
+
+#### Scenario: A reader looks for what the policies allow
+- **WHEN** a reader opens `deploy/README.md`
+- **THEN** "Network policies" names both base policies, the worker destinations with their ports, the excepted ranges, and the five kinds of added allowance with the kind overlay's two as examples
+
+### Requirement: Network policies: operational access
+`deploy/README.md` "Network policies" SHALL say which operational access stays open without a policy: the kubelet's probes, `kubectl port-forward`, `kubectl exec` and `kubectl logs`, and the API server's Service proxy, with the condition under which the proxy is refused and the policy that admits it.
+
+#### Scenario: A reader looks for operational access
+- **WHEN** a reader opens `deploy/README.md` "Network policies"
+- **THEN** it names the four kinds of operational access, and says that the Service proxy passes on a one-node kind cluster and needs an ingress policy for the control plane's addresses elsewhere
+
+### Requirement: Git credentials
+Git SHALL authenticate to an SSH origin with a key mounted from a Secret as a file, through `GIT_SSH_COMMAND` naming that file; no deployment SHALL put a key's contents in a container's environment. The component `deploy/components/git-ssh` SHALL add this to the daemon, its clone initContainer, the worker and the verifier Deployments.
+
+#### Scenario: Key mounted, never in the environment
+- **WHEN** `test/host/deploy.test.ts` renders `deploy/overlays/ssh-origin` (the base with the component)
+- **THEN** each of the four containers mounts a key Secret at `/var/run/secrets/orchestrator/git`, and no container has an `env` entry read from a Secret
+
+### Requirement: Git credentials: separate identities
+The component SHALL mount a different Secret per identity: `orchestrator-git-daemon` for the daemon and its initContainer, through `GIT_SSH_COMMAND`; `orchestrator-git-worker` for the workers and `orchestrator-git-verifier` for the verifiers, through `ORCH_GIT_SSH_KEY_FILE` and `ORCH_GIT_KNOWN_HOSTS_FILE`. The base and the kind overlay SHALL mount no git key.
+
+#### Scenario: Three identities
+- **WHEN** the test reads the rendered Deployments
+- **THEN** the daemon and its initContainer mount `orchestrator-git-daemon` and set `GIT_SSH_COMMAND` to the strict `ssh -i` command for it, the worker mounts `orchestrator-git-worker`, the verifier `orchestrator-git-verifier`, and neither sets `GIT_SSH_COMMAND`
+
+### Requirement: Git credentials: deploy notes
+`deploy/README.md` "Git credentials" SHALL state which refs each identity may update on origin (the daemon: the integration branch and the milestone tags; a worker: launch branches only; a verifier: `refs/verify/*` only), that origin enforces this and the orchestrator does not, how to check that a worker key cannot push the integration branch, and that a mounted key is readable by any process of the container's user.
+
+#### Scenario: Notes present
+- **WHEN** a reader opens `deploy/README.md`
+- **THEN** a section "Git credentials" names the three Secrets, the refs each may update, the check of a refused push with the worker key, and the same-user caveat
+
+### Requirement: GitHub origin overlay
+`deploy/overlays/github` SHALL render the base with the `git-ssh` component. It SHALL reference the key Secrets `orchestrator-git-daemon`, `orchestrator-git-worker` and `orchestrator-git-verifier` and render no Secret.
+
+#### Scenario: Secrets referenced, not rendered
+- **WHEN** `kubectl kustomize deploy/overlays/github` renders
+- **THEN** the daemon (and its `clone` init container), the workers and the verifiers mount their own key Secret as in `deploy/overlays/ssh-origin`, and no `Secret` resource is in the output
+
+### Requirement: GitHub origin overlay: configuration
+The github overlay's `orchestrator.yaml` SHALL replace the base file and repeat every base key. It SHALL add `runner.access: remote`, `verifier.mode: remote` and `git.originUrl`, an SSH URL on `github.com`. The `clone` init container's `REPO_URL` SHALL equal `git.originUrl`.
+
+#### Scenario: One URL selects the repository
+- **WHEN** the overlay's config and Deployment are read
+- **THEN** `git.originUrl` equals `REPO_URL`, `git.workerOriginUrl` is unset, and apart from `runner.access`, `verifier.mode` and `git.originUrl`, the config equals the base file
+
+### Requirement: GitHub origin overlay: no secret values
+The github overlay SHALL commit `known_hosts` with only GitHub's public SSH host keys. No file in the overlay SHALL hold a private key.
+
+#### Scenario: Only public host keys
+- **WHEN** the overlay's files are read
+- **THEN** `known_hosts` holds `github.com` ed25519, ECDSA and RSA host keys, and no file contains `PRIVATE KEY`
+
+### Requirement: GitHub origin deploy notes
+`deploy/README.md` SHALL document a GitHub origin. The notes SHALL cover the key pairs and which identities are write deploy keys. They SHALL show how to create the three Secrets from key files kept outside the repository, using the committed `known_hosts`, and how to check that file against GitHub's published fingerprints.
+
+#### Scenario: Setting up the Secrets
+- **WHEN** an operator follows the notes
+- **THEN** they create `orchestrator-git-daemon`, `orchestrator-git-worker` and `orchestrator-git-verifier` with `kubectl create secret generic --type=kubernetes.io/ssh-auth`, and no key value enters the repository
+
+### Requirement: GitHub origin deploy notes: branch protection
+The GitHub notes SHALL explain how the daemon publishes: a fast-forward push with `--force-with-lease` under its own identity, with no pull request. They SHALL list the rules that refuse that push: required pull requests, status checks or signed commits, and restricted updates. They SHALL say that the task is blocked after `git.pushRefusalLimit` refusals.
+
+#### Scenario: Required pull requests on main
+- **WHEN** an operator reads the notes for a repository whose `main` requires pull requests
+- **THEN** they find that the daemon's push is refused and the task is eventually blocked with kind `pushRefused`
+
+### Requirement: GitHub origin deploy notes: two ways through
+The GitHub notes SHALL give two ways to use a protected repository. One, in an organization only, is a team holding only the daemon's machine user on the bypass list, since a bypass list takes no single user or deploy key. The other is a staging `integrationBranch`, made the repository's default branch (the clone creates only that one), merged into the protected branch by pull request. The notes SHALL tell operators to verify the worker and verifier keys are refused.
+
+#### Scenario: Choosing a way through
+- **WHEN** an operator cannot let the daemon push to `main`
+- **THEN** the notes tell them to bypass with a team holding only the daemon's machine user, or to set `integrationBranch` to a staging branch that is the repository's default branch, and then to run the "Check it" pushes
+
+### Requirement: Smoke origin checks
+After block B, `deploy/smoke.sh` SHALL read origin with `git ls-remote origin`, run by the daemon container's git in its clone. `M6: git ls-remote finds a launch branch on origin for every task` SHALL require a `refs/heads/task/<task>/l<n>` for each of `SMOKE`, `SMOKE-PARKED`, `SMOKE-M3-A` and `SMOKE-M3-B`.
+
+#### Scenario: Dry run order
+- **WHEN** `deploy/smoke.sh --dry-run` runs with every tool stubbed out
+- **THEN** both origin checks are listed with their commands after block B's assertion and before the M5 probe starts
+
+#### Scenario: A task with no launch branch
+- **WHEN** origin has no `refs/heads/task/<task>/l<n>` for one of the tasks
+- **THEN** the check prints `<task>: (no launch branch)` and the script fails at that check with exit 1
+
+### Requirement: Smoke origin checks: trailer commits
+`M6: origin's integration branch carries an Orchestrator-Task trailer commit for every task` SHALL take the integration branch's tip from `git ls-remote`. It SHALL require, on that tip's first-parent history, a commit with an `Orchestrator-Task` trailer for each task, and that commit SHALL have a non-empty `Orchestrator-Launch` trailer.
+
+#### Scenario: A commit without its launch trailer
+- **WHEN** a task's trailer commit has no `Orchestrator-Launch` trailer
+- **THEN** the check prints the commit with `Orchestrator-Launch: (none)` and fails
+
+### Requirement: Smoke origin mode
+`deploy/smoke.sh --origin <git url>` SHALL run only the origin checks, against that remote. It SHALL run no cluster step and no finished-run check. It SHALL read with the caller's git credentials from a scratch bare repository, fetching the integration branch into it, and remove that repository on exit.
+
+#### Scenario: Dry run of the origin mode
+- **WHEN** `deploy/smoke.sh --dry-run --origin git@github.com:example/repo.git` runs with every tool stubbed out
+- **THEN** it lists only `origin_scratch`, `origin_reachable`, `origin_launch_branches` and `origin_trailer_commits`, each check followed by its skip line, calls no tool, and exits 0
+
+#### Scenario: A remote with every task published
+- **WHEN** `--origin` names a repository with a launch branch and a trailer commit on the integration branch for every task of `ORIGIN_TASKS`
+- **THEN** the three checks pass and the script ends with `smoke: ok`
+
+### Requirement: Smoke origin mode: missing setup
+Under `--origin`, the script SHALL first assert `origin: git ls-remote reads <url> and its refs/heads/<branch>`. When that check fails, it SHALL name the missing setup: a credential that can read the repository and the host key, or the integration branch. The URL SHALL be printed without its user information.
+
+#### Scenario: No credential
+- **WHEN** `--origin` names a remote that `git ls-remote` cannot read
+- **THEN** the check prints the missing setup and fails with exit 1
+
+### Requirement: Smoke origin mode: arguments
+Under `--origin`, `ORIGIN_TASKS` (default: the four smoke tasks) and `ORIGIN_BRANCH` (default `main`) SHALL set what to look for. Without `--origin` they SHALL change nothing. `--origin` without a URL, or with `--fresh`, `--break` or `--real-agent`, SHALL exit 2.
+
+#### Scenario: A cluster argument with --origin
+- **WHEN** `deploy/smoke.sh --origin <url> --fresh` runs
+- **THEN** it prints usage and exits 2
+
+### Requirement: Helm chart
+`deploy/chart/orchestrator` SHALL be a Helm chart that renders the daemon Deployment (one replica, `Recreate`, a clone init container, no volume claim), the worker Deployment, the verifier Deployment, a ClusterIP Service on the API port, and a ConfigMap holding `orchestrator.yaml`. It SHALL render no Namespace and no Secret.
+
+#### Scenario: Example values render
+- **WHEN** `helm template` renders the chart with `examples/minimal.yaml` or `examples/github.yaml`
+- **THEN** the output is exactly the three Deployments, the Service, the ConfigMap, the CloudNativePG Cluster, the PodDisruptionBudget and the two NetworkPolicies, with no Secret and no Namespace
+
+### Requirement: Helm chart: optional resources
+The chart SHALL render a CloudNativePG `Cluster` when `postgres.cnpg.create` is true, the daemon's PodDisruptionBudget when `pdb.enabled` is true, and the daemon ingress and worker egress NetworkPolicies when `networkPolicy.enabled` is true. All three default to true. `networkPolicy.extraWorkerEgress` rules and `networkPolicy.extraIngressFrom` peers SHALL be added after the base rules.
+
+#### Scenario: Optional resources off
+- **WHEN** the chart is rendered with `networkPolicy.enabled=false` and `pdb.enabled=false`
+- **THEN** no NetworkPolicy and no PodDisruptionBudget is rendered
+
+#### Scenario: Extra allowances
+- **WHEN** the chart is rendered with one `networkPolicy.extraWorkerEgress` rule and one `networkPolicy.extraIngressFrom` peer
+- **THEN** the worker egress policy has four rules, the last being the extra one, and the ingress rule's second peer is the extra one
+
+### Requirement: Helm chart: example values
+`helm lint` and `helm template` SHALL succeed for every values file in `deploy/chart/orchestrator/examples/`: `minimal.yaml` (the origin and the token Secret only) and `github.yaml` (a GitHub origin over SSH with Claude workers).
+
+#### Scenario: Lint passes
+- **WHEN** `helm lint deploy/chart/orchestrator -f <example>` runs for each example
+- **THEN** it exits 0 and reports `0 chart(s) failed`
+
+### Requirement: Helm chart: images and replicas
+The chart SHALL take `image.repository`, `image.tag` (default: the chart's `appVersion`) and `image.pullPolicy`. `daemon.image`, `worker.image` and `verifier.image` override them per Deployment. `worker.replicas` (default 0) and `verifier.replicas` (default 1) SHALL set the pool sizes.
+
+#### Scenario: Pools scaled from values
+- **WHEN** the chart is rendered with `worker.replicas=3` and `verifier.replicas=2`
+- **THEN** the worker Deployment has 3 replicas and the verifier Deployment 2
+
+### Requirement: Helm chart: one origin URL
+`origin.url` SHALL be both the clone init container's `REPO_URL` and `git.originUrl` in `orchestrator.yaml`, so the two cannot differ. `origin.workerUrl` SHALL give `git.workerOriginUrl`, and `integrationBranch` the key of that name.
+
+#### Scenario: One origin URL
+- **WHEN** the chart is rendered with `origin.url` and `origin.workerUrl` set
+- **THEN** `REPO_URL` and `git.originUrl` both equal `origin.url`, and `git.workerOriginUrl` equals `origin.workerUrl`
+
+### Requirement: Helm chart: Postgres connection
+The daemon SHALL read the store URI from a mounted Secret key named by `store.urlFile`. The key is `uri` of the CloudNativePG Secret `<cluster>-app` under `postgres.cnpg.create`, and otherwise `postgres.key` of `postgres.existingSecret`. `postgres.schema` SHALL give `store.schema`, and `postgres.runId` `store.runId`.
+
+#### Scenario: External Postgres
+- **WHEN** the chart is rendered with `postgres.cnpg.create=false`, `postgres.existingSecret=pg` and `postgres.key=url`
+- **THEN** no Cluster is rendered, and the daemon's `store-url` volume is the Secret `pg` with the one item `url` at path `uri`, mode 0440
+
+### Requirement: Helm chart: git environment
+`git.name` and `git.email` SHALL set the daemon's `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables. `runner.env`, `verifier.env` and `git.env` SHALL reach both `orchestrator.yaml` and the loops: `ORCH_RUNNER_ENV` on the workers, `ORCH_VERIFIER_ENV` on the verifiers, and `ORCH_GIT_ENV` on both.
+
+#### Scenario: Allowlists reach the loops
+- **WHEN** the chart is rendered with `git.env`, `runner.env` and `verifier.env` set
+- **THEN** `orchestrator.yaml` carries all three, the workers have `ORCH_RUNNER_ENV` and `ORCH_GIT_ENV` but not `ORCH_VERIFIER_ENV`, and the verifiers have `ORCH_VERIFIER_ENV` and `ORCH_GIT_ENV` but not `ORCH_RUNNER_ENV`
+
+### Requirement: Helm chart: git keys
+With `git.ssh.enabled`, each identity's key Secret SHALL be mounted with mode 0400 at `git.ssh.mountPath`. The daemon's key goes in the daemon and its clone init container, with `GIT_SSH_COMMAND`. The worker's and verifier's keys go in their pools, with `ORCH_GIT_SSH_KEY_FILE` and `ORCH_GIT_KNOWN_HOSTS_FILE`.
+
+#### Scenario: Keys as the git-ssh component mounts them
+- **WHEN** the chart is rendered with `test/fixtures/chart/github-overlay.yaml`
+- **THEN** the key mounts and variables equal those of `kubectl kustomize deploy/overlays/github`
+
+### Requirement: Helm chart: remote defaults
+The chart SHALL default to `runner.access: remote` and `verifierMode: remote`. Keys under `config` SHALL be merged over the keys the chart derives. The `orchestrator.yaml` that each example renders SHALL pass the daemon's schema, remote-access, remote-verifier and store checks.
+
+#### Scenario: Example config accepted by the daemon
+- **WHEN** each example's rendered `orchestrator.yaml` is parsed by the daemon's config schema, with a placeholder URL standing in for the mounted file
+- **THEN** none of the remote-access, remote-verifier and store checks reports an error
+
+### Requirement: Helm chart: authentication required
+While `auth.enabled` is true (the default), the chart SHALL fail to render unless `auth.existingSecret` is set. The failure message SHALL name `auth.existingSecret` and `auth.enabled=false`. With `auth.enabled=false`, no container SHALL have `ORCH_OPERATOR_TOKEN` or `ORCH_WORKER_TOKEN`.
+
+#### Scenario: No token Secret named
+- **WHEN** the chart is rendered with `origin.url` set and no `auth.existingSecret`
+- **THEN** `helm template` exits non-zero with a message naming `auth.existingSecret`
+
+### Requirement: Helm chart: tokens by reference
+The daemon SHALL read `ORCH_OPERATOR_TOKEN` and `ORCH_WORKER_TOKEN`, and the worker and verifier containers only `ORCH_WORKER_TOKEN`. Each SHALL be read through `valueFrom.secretKeyRef` on `auth.existingSecret`, with the keys `auth.operatorKey` and `auth.workerKey`.
+
+#### Scenario: Tokens by reference
+- **WHEN** the chart is rendered with `auth.existingSecret=orchestrator-api-tokens`
+- **THEN** the daemon's two tokens reference that Secret's `operator` and `worker` keys, and the pools have `ORCH_WORKER_TOKEN` from `worker` and no `ORCH_OPERATOR_TOKEN`
+
+### Requirement: Helm chart: required values
+The chart SHALL fail to render without `origin.url`, and without `postgres.existingSecret` when `postgres.cnpg.create` is false. Each failure message SHALL name the missing value.
+
+#### Scenario: Missing origin
+- **WHEN** the chart is rendered with `auth.existingSecret` set and no `origin.url`
+- **THEN** `helm template` exits non-zero with a message naming `origin.url`
+
+### Requirement: Helm chart: chart-owned keys
+`config` SHALL NOT set `git.originUrl`, `git.workerOriginUrl`, `store.url`, `store.urlFile` or `store.kind`. The chart SHALL fail to render when it does, naming the key and the value to set instead. The origin URLs then stay single, and no store URL is ever in the ConfigMap.
+
+#### Scenario: Origin override refused
+- **WHEN** the chart is rendered with `config.git.originUrl` set
+- **THEN** `helm template` exits non-zero with a message saying to set `origin.url` instead
+
+#### Scenario: Store URL refused
+- **WHEN** the chart is rendered with `config.store.url` set
+- **THEN** `helm template` exits non-zero with a message naming `config.store.url`
+
+### Requirement: Helm chart: no secret values
+No file under `deploy/chart/orchestrator` SHALL hold a credential. Every container variable named like a credential (`*TOKEN*`, `*API_KEY*`, `*PASSWORD*`, `DATABASE_URL`, `PG*`) that the examples render SHALL come from a `secretKeyRef`. The store URI SHALL reach the daemon only as a mounted file.
+
+#### Scenario: Examples hold no credential
+- **WHEN** `values.yaml` and the examples are read, and the examples are rendered
+- **THEN** no private key, model key, `password:` or `token:` value appears, and every credential-named variable is a `secretKeyRef`
+
+### Requirement: Helm chart: configuration rolls the daemon
+The daemon pod template SHALL carry a `checksum/config` annotation holding the SHA-256 of the rendered `orchestrator.yaml`. A change to that file therefore rolls the daemon, which reads the file only at start.
+
+#### Scenario: Config change changes the checksum
+- **WHEN** the chart is rendered with and without `config.capacity=4`
+- **THEN** the two daemon pod templates carry different 64-hex-digit `checksum/config` values
+
+### Requirement: Helm chart: release-scoped names
+Resource names SHALL be `<fullname>`, `<fullname>-worker`, `<fullname>-verifier`, `<fullname>-config`, `<fullname>-postgres`, `<fullname>-ingress` and `<fullname>-worker-egress`. The fullname is `fullnameOverride` when set. Otherwise it is the release name when that contains `orchestrator`, else `<release>-orchestrator`.
+
+#### Scenario: Another release
+- **WHEN** the chart is rendered as release `ci`
+- **THEN** the daemon Deployment and its Service are `ci-orchestrator` and the ConfigMap is `ci-orchestrator-config`
+
+### Requirement: Helm chart: release-scoped selectors and URLs
+Every selector, including the NetworkPolicies' pod selectors, SHALL carry `app.kubernetes.io/instance: <release>` beside the component's `app.kubernetes.io/name`. `apiBaseUrl` and the loops' `ORCH_API` SHALL be `http://<fullname>.<release namespace>.svc:<port>`.
+
+#### Scenario: Another release and namespace
+- **WHEN** the chart is rendered as release `ci` in namespace `agents`
+- **THEN** `apiBaseUrl` and both pools' `ORCH_API` are `http://ci-orchestrator.agents.svc:8080`, and the Service selects `app.kubernetes.io/name: orchestrator` with `app.kubernetes.io/instance: ci`
+
+### Requirement: Helm chart matches the reference manifests
+Rendered as release `orchestrator` in namespace `orch` with `test/fixtures/chart/github-overlay.yaml`, the chart SHALL equal `kubectl kustomize deploy/overlays/github` in the three pod templates, the replicas and strategy, the parsed `orchestrator.yaml`, the PodDisruptionBudget, the NetworkPolicies, the Service and the Cluster. The comparison ignores the release label, pod annotations and the ConfigMap's hash suffix.
+
+#### Scenario: Parity with the github overlay
+- **WHEN** `test/host/chart.test.ts` renders both, with `helm` and `kubectl` on `PATH`
+- **THEN** each compared object is equal after that normalisation
+
+### Requirement: Kubernetes runbook: install
+`docs/kubernetes.md` SHALL document building and pushing the daemon and Claude worker images. It SHALL document creating the Secrets (API tokens, git keys, the model key, an external Postgres URI) without committing any value, installing with `helm upgrade --install`, and moving from the kustomize layout.
+
+#### Scenario: Install sections
+- **WHEN** `docs/kubernetes.md` is read
+- **THEN** it has the sections "Build and push the images", "Create the Secrets" and "Install"
+
+### Requirement: Kubernetes runbook: operate
+`docs/kubernetes.md` SHALL document scaling both pools with `helm upgrade --set`, and state that the next upgrade undoes a `kubectl scale`. It SHALL document operating the run through `kubectl port-forward` with `ORCH_URL`, `ORCH_REMOTE=1` and `ORCH_OPERATOR_TOKEN`, for `orchestrator-ctl` and for the operator MCP server, and the smoke script with its `--origin` mode.
+
+#### Scenario: Operate sections
+- **WHEN** `docs/kubernetes.md` is read
+- **THEN** it has the sections "Scale the worker and verifier pools", "Operate the run" (naming `orchestrator-ctl`, the operator MCP server, `ORCH_REMOTE` and `ORCH_OPERATOR_TOKEN`) and "Check a deployment with the smoke script"
+
+### Requirement: Helm chart: TLS Ingress
+The chart SHALL render a `networking.k8s.io/v1` Ingress named `<fullname>` only when `ingress.enabled` is true, which is not the default. It SHALL set `ingressClassName` from `ingress.className` when given and `metadata.annotations` from `ingress.annotations`. Every path SHALL route to the chart's Service `<fullname>` on its port named `api`.
+
+#### Scenario: Defaults render no Ingress
+- **WHEN** the chart is rendered with `examples/minimal.yaml` or `examples/github.yaml`
+- **THEN** no Ingress is rendered
+
+#### Scenario: Ingress class, annotations and backend
+- **WHEN** the chart is rendered as release `ci` with `ingress.enabled`, `ingress.className=nginx` and one annotation
+- **THEN** the Ingress `ci-orchestrator` has `ingressClassName: nginx` and the annotation, and every path's backend is Service `ci-orchestrator` port name `api`
+
+### Requirement: Helm chart: Ingress hosts and TLS
+The Ingress SHALL have one rule per `ingress.hosts` entry, with that entry's `paths` (default one path `/`), each with its `pathType` (default `Prefix`). Its `tls` SHALL be the `ingress.tls` entries, each naming an existing TLS Secret by `secretName` with its hosts. The chart SHALL NOT render that Secret.
+
+#### Scenario: Hosts, paths and TLS
+- **WHEN** the Ingress is enabled with a host `orch.example.com` with paths `/v1` (`Prefix`) and `/healthz` (`Exact`), and a TLS entry `orch-tls` for that host
+- **THEN** the Ingress has one rule for `orch.example.com` whose two paths keep their path types, `tls` names `orch-tls` for `orch.example.com`, and no Secret is rendered
+
+#### Scenario: Default path
+- **WHEN** an Ingress host is given without paths
+- **THEN** its rule has the one path `/` with `pathType: Prefix`
+
+### Requirement: Helm chart: Ingress refusals
+With `ingress.enabled` true, the chart SHALL fail to render when `auth.enabled` is false, when `ingress.hosts` is empty or an entry has no `host`, when `ingress.tls` is empty, when a TLS entry has no `secretName` or no `hosts`, or when a rule host is in no TLS entry. Each failure message SHALL name the value to set. No setting exposes the Ingress without TLS or without API authentication.
+
+#### Scenario: Authentication off
+- **WHEN** the chart is rendered with the Ingress enabled and `auth.enabled=false`
+- **THEN** `helm template` exits non-zero with a message naming `ingress.enabled` and `auth.enabled`
+
+#### Scenario: TLS missing or incomplete
+- **WHEN** the chart is rendered with the Ingress enabled and no `ingress.tls`, or a TLS entry without `secretName`, or a host absent from every TLS entry
+- **THEN** `helm template` exits non-zero with a message naming `ingress.tls` and, for the uncovered host, that host
+
+#### Scenario: No host
+- **WHEN** the chart is rendered with the Ingress enabled and no `ingress.hosts`
+- **THEN** `helm template` exits non-zero with a message naming `ingress.hosts`
+
+### Requirement: Helm chart: Ingress keeps in-cluster URLs
+Enabling the Ingress SHALL NOT change the Service type (ClusterIP), `apiBaseUrl`, the loops' `ORCH_API`, or the NetworkPolicies' base rules. The controller's traffic reaches the daemon only through a peer the operator adds in `networkPolicy.extraIngressFrom`. When the Ingress is enabled, `networkPolicy.enabled` is true and `networkPolicy.extraIngressFrom` is empty, the release notes SHALL warn that the daemon's ingress policy drops the controller's traffic.
+
+#### Scenario: URLs unchanged
+- **WHEN** the chart is rendered with `examples/cloud.yaml`
+- **THEN** the Service is ClusterIP, `apiBaseUrl` and both pools' `ORCH_API` are `http://orchestrator.<namespace>.svc:8080`, and the ingress NetworkPolicy's first peer is still the release's worker and verifier pods, followed by the example's controller peer
+
+### Requirement: Helm chart: cloud example values
+`deploy/chart/orchestrator/examples/cloud.yaml` SHALL be a provider-neutral cloud values file whose deployment-specific values are marked placeholders (`set-*`, `example.com`). It SHALL set an explicit registry repository and image tag, `imagePullSecrets` by name, `postgres.cnpg.storage.storageClass`, the TLS Ingress with an existing TLS Secret, and the controller's peer in `networkPolicy.extraIngressFrom`. It SHALL show the managed-Postgres Secret alternative.
+
+#### Scenario: Cloud render with CloudNativePG
+- **WHEN** `helm lint` and `helm template` run with `examples/cloud.yaml`
+- **THEN** both pass, the render holds the M6 resources plus the Ingress, the Cluster has the example's storage class, every Deployment names the example's pull Secret and image registry and tag, and no Secret is rendered
+
+#### Scenario: Cloud render with a managed Postgres Secret
+- **WHEN** `helm template` renders `examples/cloud.yaml` with `test/deploy/cloud/managed-postgres.yaml`
+- **THEN** no Cluster is rendered and the daemon mounts the named Secret's key as the store URL file
+
+### Requirement: Helm chart: cloud credential isolation
+The cloud example SHALL hold no credential value, and its renders SHALL hold no Secret. They SHALL keep the M6 credential split: the daemon alone reads the operator token, the workers alone read the model key, and the daemon, worker and verifier pods each mount only their own git key Secret. Every credential-named variable SHALL be a `secretKeyRef`.
+
+#### Scenario: Credentials stay isolated
+- **WHEN** the cloud render's containers are read
+- **THEN** only the daemon has `ORCH_OPERATOR_TOKEN`, only the workers have the model key, each pool mounts only its own git key Secret, and every credential-named variable is a `secretKeyRef`
+
+### Requirement: Cloud deployment guide
+`docs/cloud-deployment.md` SHALL document the offline render and validation commands, the inputs an operator supplies, reaching the API through the Ingress with `ORCH_URL` and `ORCH_OPERATOR_TOKEN`, and the live M3/M5/M6 verification checklist that stays open until a real cluster runs it. It SHALL say that it claims no live-cloud acceptance and that KEDA and metrics are separate work. `docs/kubernetes.md` SHALL link to it.
+
+#### Scenario: Guide sections
+- **WHEN** `docs/cloud-deployment.md` is read
+- **THEN** it has the sections "Validate offline", "Operator-supplied inputs", "Reach the API through the Ingress" and "Live verification checklist", and `docs/kubernetes.md` links to `cloud-deployment.md`
+
+### Requirement: Demand metrics endpoint
+The daemon SHALL serve `GET /v1/metrics` with status 200 and `content-type: text/plain; version=0.0.4; charset=utf-8` in the Prometheus text exposition format. Each family SHALL be a gauge with `# HELP` and `# TYPE` lines before its samples, and the text SHALL end with a newline. The counts SHALL be read from the run's state. Before a graph is loaded the route SHALL answer with zeros, not an error.
+
+#### Scenario: Valid exposition
+- **WHEN** `GET /v1/metrics` is called on a run with no claimable work
+- **THEN** the answer is 200 with the Prometheus content type, and every family has its HELP and TYPE lines before its samples
+
+### Requirement: Demand metrics: families and labels
+The families SHALL be:
+
+- labelled by `runner` and `access`: `orch_claimable`, `orch_held` and `orch_worker_demand`;
+- labelled by `runner`: `orch_preparing`;
+- unlabelled: `orch_paused`, `orch_verify_queued`, `orch_verify_offered`, `orch_verify_in_flight` and `orch_verifier_demand`.
+
+`runner` is a runner kind and `access` is a launch's access (`local`, `remote`); there SHALL be no other label. Every combination SHALL be present, zeros included.
+
+#### Scenario: Every series present
+- **WHEN** the metrics are read on a run with no work
+- **THEN**:
+  - each runner-and-access family has a zero sample for each of `claude-code`, `codex` and `opencode` under both `local` and `remote`;
+  - `orch_preparing` has one zero sample per runner kind;
+  - each unlabelled family has one sample
+
+#### Scenario: Local access
+- **WHEN** a launch prepared for local access is claimable and then claimed
+- **THEN** it counts under `access="local"`, and the `access="remote"` worker demand stays 0
+
+### Requirement: Demand metrics: no ids or secrets
+No task, launch, worker, verifier, job or run id SHALL appear in the metrics, and no launch, job or API token.
+
+#### Scenario: No ids or secrets
+- **WHEN** a worker holds a launch and a verifier holds a job, and the metrics are read
+- **THEN** the text contains none of the task id, launch id, launch token, worker id, verifier id, job id, job token or API tokens
+
+### Requirement: Demand metrics: no activity
+A request to `GET /v1/metrics` SHALL append no event and SHALL NOT count as activity for the idle exit.
+
+#### Scenario: A scrape is not activity
+- **WHEN** the metrics are read repeatedly on an idle daemon
+- **THEN** no event is appended and the daemon's idle time keeps growing
+
+### Requirement: Demand metrics: worker demand
+The worker gauges SHALL be counted per runner kind (and launch access):
+
+- `orch_claimable`: launches in status `claimable`;
+- `orch_held`: live launches claimed by a worker that still hold their running or waiting task's lease (never a spawned launch);
+- `orch_preparing`: launches being prepared, plus tasks waiting for a prepare retry or issue ownership;
+- `orch_worker_demand`: claimable (zero while paused) plus held.
+
+`orch_paused` SHALL be 1 while the run is paused.
+
+#### Scenario: Claim, release and report
+- **WHEN** a task's launch is parked and claimed, then released with `keep` and claimed again, then released without `keep` and claimed again, and then submitted
+- **THEN**:
+  - `orch_claimable` is 1 when the launch is parked;
+  - `orch_held` is 1 after each claim, and 0 at each release;
+  - `orch_claimable` is 1 again once the daemon parks the next launch;
+  - after the submit, the held, claimable and worker-demand gauges are 0
+
+#### Scenario: Paused run
+- **WHEN** the run is paused with one claimable launch
+- **THEN** `orch_paused` is 1, `orch_claimable` is 1 and `orch_worker_demand` is 0
+
+#### Scenario: Failed report
+- **WHEN** a worker holding a launch reports `fail`
+- **THEN** `orch_held` drops to 0
+
+### Requirement: Demand metrics: verifier demand
+These SHALL count unapplied verify jobs, each in one state only:
+
+- `orch_verify_queued`: status `queued`;
+- `orch_verify_offered`: `checking` with an offer, no verifier and no result;
+- `orch_verify_in_flight`: `checking` with an offer, a verifier and no result;
+- `orch_verifier_demand`: the sum of the three, less queued jobs held for want of a check command (sealed sha differs from base).
+
+#### Scenario: Verify job lifecycle
+- **WHEN** a submitted task's job is queued, offered, claimed by a verifier, released by it, claimed again, and the verifier posts its result
+- **THEN** `orch_verifier_demand` is:
+  - 1 while queued, before any offer;
+  - 1 while offered;
+  - 1 while claimed;
+  - 1 after the release;
+  - 0 once the result is posted
+
+#### Scenario: Queue only
+- **WHEN** two jobs are queued and none is offered
+- **THEN** `orch_verify_queued` and `orch_verifier_demand` are both 2
+
+#### Scenario: Held for want of a check command
+- **WHEN** no check command is configured, a job with commits ahead of its base is queued, and a no-op job is queued
+- **THEN** `orch_verify_queued` is 2 and `orch_verifier_demand` is 1
+
+#### Scenario: Completed
+- **WHEN** the job is published and the task is done
+- **THEN** every demand gauge reads 0
+
+### Requirement: Metrics token
+`ORCH_METRICS_TOKEN`, when set in the daemon's environment, SHALL be the token of the route class `metrics`. When auth is on, `GET /v1/metrics` SHALL accept the operator token or the metrics token, and SHALL answer 401 to any other bearer, the worker token included. The metrics token SHALL open no other route.
+
+#### Scenario: Tokens
+- **WHEN** all three tokens are set
+- **THEN**:
+  - `GET /v1/metrics` answers 200 with the operator token or the metrics token;
+  - it answers 401 with no token, a wrong token or the worker token;
+  - `GET /v1/status`, `GET /v1/config`, `POST /v1/pause`, `POST /v1/claims` and `POST /v1/verify/claims` answer 401 to the metrics token
+
+#### Scenario: No metrics token
+- **WHEN** only the operator and worker tokens are set
+- **THEN** only the operator token reads the metrics
+
+### Requirement: Metrics token: auth and child environments
+Auth SHALL be on when any of `ORCH_OPERATOR_TOKEN`, `ORCH_WORKER_TOKEN` or `ORCH_METRICS_TOKEN` is set. With none set, `GET /v1/metrics` SHALL be open, like every route. `ORCH_METRICS_TOKEN` SHALL be removed from every agent's and check command's environment, and SHALL count as a credential in a negotiated launch's environment.
+
+#### Scenario: Metrics token alone
+- **WHEN** only `ORCH_METRICS_TOKEN` is set
+- **THEN** auth is on and an operator route refuses a request without the operator token
+
+#### Scenario: Stripped from children
+- **WHEN** a child environment is built from an environment holding `ORCH_METRICS_TOKEN`
+- **THEN** the child environment has no `ORCH_METRICS_TOKEN`
+
+### Requirement: Helm chart: metrics token
+The chart SHALL give the daemon `ORCH_METRICS_TOKEN` from `auth.existingSecret`, key `auth.metricsKey`, only when `auth.enabled` is true and `auth.metricsKey` is set. It SHALL NOT give that token to the worker or verifier pods, and SHALL render no Secret.
+
+#### Scenario: Daemon only
+- **WHEN** the chart is rendered with `auth.metricsKey=metrics`
+- **THEN** the daemon container has `ORCH_METRICS_TOKEN` from the auth Secret key `metrics`, and neither pool's Deployment mentions it
+
+### Requirement: Helm chart: ServiceMonitor
+With `metrics.serviceMonitor.enabled`, the chart SHALL render a `monitoring.coreos.com/v1` ServiceMonitor named `<fullname>`. It SHALL select only this release's daemon Service, in the release namespace, and scrape `/v1/metrics` on port `api`. The Bearer token SHALL come from `metrics.serviceMonitor.bearerSecret`, or else from the auth Secret's `auth.metricsKey`. With auth on and neither source, the render SHALL fail and name `auth.metricsKey`.
+
+#### Scenario: ServiceMonitor with the metrics token
+- **WHEN** the chart is rendered as release `ci` in namespace `agents`, with `metrics.serviceMonitor.enabled` and `auth.metricsKey=metrics`
+- **THEN** the ServiceMonitor `ci-orchestrator`:
+  - selects namespace `agents` and the labels of Service `ci-orchestrator`;
+  - scrapes `/v1/metrics` on port `api`;
+  - sends Bearer credentials from the auth Secret key `metrics`
+
+#### Scenario: No scrape token
+- **WHEN** the ServiceMonitor is enabled with auth on, and with neither `auth.metricsKey` nor a bearer Secret
+- **THEN** `helm template` exits non-zero naming `auth.metricsKey`
+
+### Requirement: Helm chart: scrape network policy
+The chart SHALL admit `metrics.scrapeFrom` peers to the daemon's API port through a separate rule of its ingress NetworkPolicy. The rule for the pools SHALL stay unchanged.
+
+#### Scenario: Scrape peers
+- **WHEN** `metrics.scrapeFrom` names the Prometheus pods
+- **THEN** the daemon's ingress policy has its pool rule unchanged, plus a rule admitting those peers on the API port only
+
+### Requirement: Helm chart: autoscaling off by default
+Autoscaling SHALL be off by default. A pool without autoscaling SHALL keep `replicas` from `worker.replicas` or `verifier.replicas`, and the default renders SHALL be unchanged.
+
+#### Scenario: Disabled by default
+- **WHEN** the chart is rendered with the minimal, github or cloud example, or with only the required values
+- **THEN** no ScaledObject or ServiceMonitor is rendered, both pool Deployments have `replicas`, and the output is byte-identical to the chart before this change
+
+### Requirement: Helm chart: KEDA ScaledObjects
+For each pool with `autoscaling.<pool>.enabled`, the chart SHALL render a `keda.sh/v1alpha1` ScaledObject named after the pool's Deployment, whose `scaleTargetRef` is that Deployment; the Deployment SHALL then have no `replicas` field. From the pool's values it SHALL set `minReplicaCount`, `maxReplicaCount`, `pollingInterval`, `cooldownPeriod`, the HPA scale-down stabilization window, and the optional `fallback`.
+
+#### Scenario: Enabled
+- **WHEN** the chart is rendered as release `ci` with both pools autoscaled
+- **THEN** the ScaledObjects `ci-orchestrator-worker` and `ci-orchestrator-verifier` target the Deployments of those names, and neither Deployment has `replicas`
+
+#### Scenario: One pool only
+- **WHEN** only the worker pool is autoscaled
+- **THEN** only `<fullname>-worker` is rendered, and the verifier Deployment keeps `verifier.replicas`
+
+### Requirement: Helm chart: autoscaling trigger
+Each ScaledObject SHALL have one `prometheus` trigger with `metricType: AverageValue` and `ignoreNullValues: "false"`. It SHALL set `serverAddress`, `threshold` and `activationThreshold` from the values. It SHALL also set `authenticationRef`, `authModes`, `namespace` and `unsafeSsl` when they are configured.
+
+#### Scenario: Trigger fields
+- **WHEN** the worker pool is autoscaled with `threshold=2`, `authenticationRef.name=prom-auth` and `authModes=bearer`
+- **THEN** the trigger has `threshold: "2"`, `ignoreNullValues: "false"`, `authModes: bearer` and `authenticationRef` `prom-auth` of kind `TriggerAuthentication`
+
+### Requirement: Helm chart: autoscaling queries
+The worker query SHALL be `sum(max by (runner, access) (orch_worker_demand{<selector>,access="remote"}))`, with a `runner=~` matcher added when `autoscaling.worker.runners` is set. The verifier query SHALL be `max(orch_verifier_demand{<selector>})`. The selector SHALL default to `namespace="<release namespace>",service="<fullname>"`, and `autoscaling.prometheus.selector` SHALL replace it.
+
+#### Scenario: Isolated to one installation
+- **WHEN** the chart is rendered as release `ci` in namespace `agents` with both pools autoscaled
+- **THEN** both queries select `namespace="agents",service="ci-orchestrator"`
+
+#### Scenario: Selector and runner filter
+- **WHEN** `autoscaling.prometheus.selector` is `job="orch-ci"` and `autoscaling.worker.runners` is `codex, opencode`
+- **THEN** the worker query is `sum(max by (runner, access) (orch_worker_demand{job="orch-ci",access="remote",runner=~"codex|opencode"}))`
+
+### Requirement: Helm chart: replica bound refusals
+With a pool autoscaled, the chart SHALL fail to render, naming the value, in each of these cases:
+
+- `minReplicas` is not a whole number, or is negative;
+- `maxReplicas` is not a whole number, or is below 1;
+- `minReplicas` is greater than `maxReplicas`.
+
+Whole numbers SHALL be accepted both from a values file and from `--set`.
+
+#### Scenario: Inverted bounds
+- **WHEN** the worker pool is autoscaled with `minReplicas=5` and `maxReplicas=2`
+- **THEN** `helm template` exits non-zero with a message naming `autoscaling.worker` and both bounds
+
+#### Scenario: Bounds from a values file
+- **WHEN** `minReplicas` and `maxReplicas` are both 2 in a values file
+- **THEN** the ScaledObject has integer bounds 2 and 2
+
+### Requirement: Helm chart: autoscaling setting refusals
+With a pool autoscaled, the chart SHALL fail to render, naming the value, when any of these holds:
+
+- `autoscaling.prometheus.serverAddress` is empty;
+- `threshold` is not a positive number;
+- `activationThreshold` is negative;
+- `pollingInterval` is below 1;
+- `autoscaling.worker.runners` names an unknown runner kind;
+- worker autoscaling is on with a `runner.access` other than `remote`;
+- verifier autoscaling is on with a `verifierMode` other than `remote`.
+
+#### Scenario: Local verification
+- **WHEN** the verifier pool is autoscaled with `verifierMode=local`
+- **THEN** `helm template` exits non-zero naming `autoscaling.verifier.enabled` and `verifierMode`
+
+#### Scenario: No Prometheus
+- **WHEN** a pool is autoscaled without `autoscaling.prometheus.serverAddress`
+- **THEN** `helm template` exits non-zero naming `autoscaling.prometheus.serverAddress`
+
+### Requirement: Helm chart: autoscaling notes
+`NOTES.txt` SHALL name the replica bounds of each autoscaled pool and the selector the queries use. It SHALL warn when autoscaling is on, `networkPolicy.enabled` is true and `metrics.scrapeFrom` is empty.
+
+#### Scenario: Scrape warning
+- **WHEN** both pools are autoscaled with the network policy on and no `metrics.scrapeFrom`
+- **THEN** the notes warn that Prometheus cannot scrape the daemon; with a scrape peer, or with the policy off, they do not
+
+### Requirement: Autoscaling guide
+`docs/autoscaling.md`, linked from `docs/kubernetes.md`, SHALL document:
+
+- the prerequisites;
+- each metric and its lifecycle;
+- the metrics token;
+- the scrape configuration;
+- `metrics.scrapeFrom`;
+- how queries are isolated;
+- installation;
+- tuning;
+- what an empty query result does;
+- the scale-down caveat;
+- verification.
+
+It SHALL state that it was checked offline only.
+
+#### Scenario: Guide sections
+- **WHEN** the guide is read
+- **THEN**:
+  - it has sections for prerequisites, the metrics, scrape configuration, install, tuning and verify;
+  - it names `ORCH_METRICS_TOKEN`, `metrics.scrapeFrom` and `ignoreNullValues`;
+  - it links the KEDA Prometheus scaler reference

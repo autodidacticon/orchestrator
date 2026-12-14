@@ -146,10 +146,7 @@ The template SHALL use only flags verified against the Codex CLI. It SHALL NOT c
 - **THEN** it replaces the default approval overrides verbatim
 
 ### Requirement: Codex usage parsing
-`CodexRunner.readUsage` SHALL read the launch log. The parser SHALL:
-- read at most the last 256 KiB, line by line;
-- `JSON.parse` each line and skip lines that fail;
-- sum `usage` over every `turn.completed` line into `tokens`: `input_tokens` to `input` (which already counts cached input), `cached_input_tokens` to `cachedInput`, `cache_write_input_tokens` to `cacheWriteInput`, `output_tokens` to `output`, and `reasoning_output_tokens` to `reasoningOutput`.
+`CodexRunner.readUsage` SHALL parse the full launch log as JSON Lines, skipping lines that fail JSON parsing. It SHALL sum token fields across completed turns and return unknown usage if any turn is open, failed, or completed without valid input and output counts.
 
 #### Scenario: Probe log with stderr interleaved
 - **WHEN** the log holds the probe's JSONL with stderr lines between them
@@ -157,11 +154,16 @@ The template SHALL use only flags verified against the Codex CLI. It SHALL NOT c
 
 #### Scenario: Two turns sum
 - **WHEN** the log holds two `turn.completed` lines
-- **THEN** each token field is their sum
+- **THEN** each token field is their sum: `input_tokens` maps to `input` (already including cached input), `cached_input_tokens` to `cachedInput`, `cache_write_input_tokens` to `cacheWriteInput`, `output_tokens` to `output`, and `reasoning_output_tokens` to `reasoningOutput`
 
 #### Scenario: No turn.completed
 - **WHEN** the log was cut off before `turn.completed`, or is a Claude log
 - **THEN** no usage is read
+
+#### Scenario: Incomplete later turn
+
+- **WHEN** a completed turn is followed by a failed or incomplete turn
+- **THEN** the launch has unknown usage.
 
 ### Requirement: OpenCode runner command composition
 The OpenCode runner SHALL spawn `DEFAULT_OPENCODE_COMMAND`, or `runner.opencode.command` when it is set:

@@ -1,7 +1,7 @@
 /**
  * The chart's cloud pieces: the opt-in TLS Ingress, its fail-closed refusals, and examples/cloud.yaml with both Postgres
  * modes. Offline only: `helm lint` and `helm template` (and a client-side dry run for the notes, with an empty
- * kubeconfig), never a cluster. See openspec/changes/m7-cloud-chart and docs/cloud-deployment.md.
+ * kubeconfig), never a cluster. See openspec/changes/archive/2026-12-13-m7-cloud-chart and docs/cloud-deployment.md.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

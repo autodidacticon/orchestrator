@@ -11,3 +11,4 @@
 - [x] 1.9 Show one card per task in Tree and connect every visible dependent to its prerequisites across levels.
 - [x] 1.10 Show the same tasks and connections in Horizontal with one column per dependency level.
 - [x] 1.11 Draw arrows from tasks to prerequisites in Tree and Horizontal and label their direction.
+- [x] 1.12 Follow graph and status changes automatically, keep each view in place and recover from connection interruptions.

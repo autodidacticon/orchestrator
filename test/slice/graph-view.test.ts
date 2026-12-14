@@ -33,7 +33,7 @@ describe('read-only task graph', () => {
     now += 1000;
     const idle = h.orch.idleMs();
     expect(idle).toBeGreaterThan(0);
-    for (const path of ['/graph', '/graph/', '/graph/viewer.css', '/graph/tree-layout.js', '/graph/viewer.js']) {
+    for (const path of ['/graph', '/graph/', '/graph/viewer.css', '/graph/tree-layout.js', '/graph/live-graph.js', '/graph/viewer.js']) {
       const response = await get(path);
       expect(response.status).toBe(200);
       expect(await response.text()).not.toContain('private brief');
@@ -52,6 +52,38 @@ describe('read-only task graph', () => {
     expect(h.store.allEntries()).toEqual(entries);
     expect(h.store.listLaunches()).toEqual([]);
     expect(h.store.listAttachments()).toEqual([]);
+  });
+
+  it('only transfers a new snapshot when the displayed data changes, even at the same revision', async () => {
+    let now = Date.now();
+    h = await makeSlice({ graph, clock: () => now });
+    const first = await get('/v1/graph');
+    const etag = first.headers.get('etag');
+    expect(etag).toBeTruthy();
+    const before = h.orch.graphRev();
+    expect(await first.json()).toMatchObject({ rev: before });
+    const check = () => get('/v1/graph', { 'if-none-match': String(etag) });
+    h.store.setEntry('B', { ...defaultEntry(), integrationSha: 'private-sha' });
+    now += 1000;
+    const idle = h.orch.idleMs();
+    const unchanged = await check();
+    expect(unchanged.status).toBe(304);
+    expect(await unchanged.text()).toBe('');
+    expect(unchanged.headers.get('etag')).toBe(etag);
+    expect(h.orch.idleMs()).toBe(idle);
+    h.store.setEntry('B', { ...defaultEntry(), status: { kind: 'done' } });
+    const changed = await check();
+    expect(changed.status).toBe(200);
+    expect(changed.headers.get('etag')).not.toBe(etag);
+    expect(await changed.json()).toMatchObject({
+      rev: before, nodes: expect.arrayContaining([expect.objectContaining({ id: 'B', state: 'done', satisfied: true })]),
+    });
+    h.source.set(JSON.stringify({ nodes: [...nodes, { id: 'new' }] }));
+    await h.orch.loadGraph();
+    const next = await get('/v1/graph', { 'if-none-match': String(changed.headers.get('etag')) });
+    expect(next.status).toBe(200);
+    expect(h.orch.graphRev()).not.toBe(before);
+    expect(await next.json()).toMatchObject({ rev: h.orch.graphRev() });
   });
 
   it('refreshes from the accepted revision and latest overlay even while another revision is rejected', async () => {
@@ -88,7 +120,7 @@ describe('read-only task graph', () => {
     expect(html).not.toContain('External prerequisite');
     // EXTERNAL: Module scripts can send Origin even on a same-origin GET, which the daemon refuses.
     const scripts = html.match(/<script\b[^>]*>/gi) ?? [];
-    for (const asset of ['/graph/tree-layout.js', '/graph/viewer.js']) {
+    for (const asset of ['/graph/tree-layout.js', '/graph/live-graph.js', '/graph/viewer.js']) {
       const script = scripts.find(tag => tag.includes(`src="${asset}"`));
       expect(script).toBeDefined();
       expect(script).not.toMatch(/type=["']module["']/i);
@@ -97,7 +129,9 @@ describe('read-only task graph', () => {
       expect((await get('/v1/graph', token ? { authorization: 'Bearer ' + token } : {})).status).toBe(401);
     }
     const operator = { authorization: 'Bearer operator' };
-    expect((await get('/v1/graph', operator)).status).toBe(200);
+    const allowed = await get('/v1/graph', operator);
+    expect(allowed.status).toBe(200);
+    expect((await get('/v1/graph', { 'if-none-match': String(allowed.headers.get('etag')) })).status).toBe(401);
     expect((await get('/v1/graph', { ...operator, origin: 'https://example.com' })).status).toBe(403);
     expect((await get('/graph/store.sqlite')).status).toBe(404);
   });

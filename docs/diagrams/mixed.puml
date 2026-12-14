@@ -1,0 +1,31 @@
+@startuml
+!theme plain
+hide footbox
+title Mixed mode
+
+participant "Pull client" as Client
+participant "Daemon" as Daemon #DCEBFA
+participant "Claimed worker" as Pulled #DAF1E3
+participant "Headless worker" as Spawned #DAF1E3
+
+Daemon -> Daemon: Admit a ready task, prepare the launch\nand open the claim window (claimWindowMs)
+
+alt A pull client wins the claim
+    Client -> Daemon: Claim the parked launch
+    Daemon --> Client: Grant the launch
+    Client -> Pulled: Dispatch the brief through the pull workflow
+    Pulled -> Daemon: Submit completed work and evidence
+else Window elapsed and launch is still claimable
+    alt Configured runner can start
+        Daemon -> Daemon: Reserve the launch for spawn
+        Daemon -> Spawned: Start the headless worker
+        Spawned -> Daemon: Submit completed work and evidence
+    else Configured runner is confirmed missing
+        Daemon -> Daemon: Keep launch claimable for a pull client
+    end
+end
+
+opt A worker submitted work
+    Daemon -> Daemon: Verify, publish on success and mark the task done
+end
+@enduml
