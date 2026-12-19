@@ -109,7 +109,7 @@ async function main() {
       const line = await describe(path.join(home, 'runs', d));
       if (line) lines.push(line);
     } catch {
-      /* skip a run we cannot read */
+      /* EXTERNAL: skip unreadable run directory */
     }
   }
   if (!lines.length) return;

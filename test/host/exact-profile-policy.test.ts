@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
 // Task 2.2 of openspec/changes/provider-profile-equivalence: every host's import skill documents the exact-task escape
 // hatch, that a bad value fails the import without replacing the graph, and that the fix is to correct the label.
 describe('import skills document profile-policy:exact', () => {
-  it.each(['codex', 'claude-code', 'opencode'])('%s', (host) => {
-    const imp = readFileSync(`hosts/${host}/skills/import/SKILL.md`, 'utf8').replace(/\s+/g, ' ');
+  it.each(['codex', 'claude-code', 'opencode', 'agy'])('%s', (host) => {
+    const folder = host === 'agy' ? 'orchestrator-import' : 'import';
+    const imp = readFileSync(`hosts/${host}/skills/${folder}/SKILL.md`, 'utf8').replace(/\s+/g, ' ');
     for (const text of [
       '`profile-policy:exact`',
       '`profilePolicy: exact`',

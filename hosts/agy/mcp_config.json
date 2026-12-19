@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "orchestrator_operator": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/orchestrator.mjs",
+        "mcp"
+      ],
+      "timeoutSeconds": 180
+    }
+  }
+}

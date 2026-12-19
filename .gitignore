@@ -6,5 +6,7 @@ dist/
 .orchestrator-run/
 hosts/claude-code/node_modules/
 hosts/codex/node_modules/
+hosts/opencode/node_modules/
+hosts/agy/node_modules/
 .agents/.local/
 .agents/evidence/
