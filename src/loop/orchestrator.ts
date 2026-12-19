@@ -59,7 +59,7 @@ import { deriveEffects } from '../tracker/effects.js';
 import { clearOwnership, ownershipPending } from '../tracker/ownership.js';
 import { accountBoundUsage, boundAccountingRoute, budgetOverrides, ceilingUsd, costByTask, elapsedMs, exceedsTimeBudget, priceFor, priceUsage, runCostUsd, tokensOf, type UsageDiscrepancy, usageDiscrepancies, type UsageReport, unmeteredLaunches, unpricedLaunches } from '../health/budgets.js';
 import { applyFingerprint, recordSignal } from '../health/progress.js';
-import { FINGERPRINT_PATTERN } from '../workspace/fingerprint.js';
+import { agentIntegerError, announceLaunchShimReady, diagnoseLaunchExit, heartbeatFingerprintError, noteShimContact, workerShimFields } from './shim-ready.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
 import { exactSelection, resolveProfile, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
@@ -155,26 +155,9 @@ export const submitBodySchema = z.object({
 // `.int()` admits 1e30; a count must be a safe integer. See specs/agent-protocol "Integer fields".
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
-/**
- * A 400 naming the field when an agent call's integer field is present and not a safe non-negative integer; undefined
- * otherwise. Checked before the call writes anything. See specs/agent-protocol "Integer fields".
- */
-export function agentIntegerError(body: Record<string, unknown>): ApiResponse | undefined {
-  const s = body['seq'];
-  if (s === undefined) return undefined;
-  if (typeof s === 'number' && Number.isSafeInteger(s) && s >= 0) return undefined;
-  return { status: 400, body: { error: `seq must be a non-negative safe integer, got ${typeof s === 'number' ? String(s) : typeof s}`, field: 'seq' } };
-}
-
-/**
- * A 400 naming `fingerprint` when a remote launch's heartbeat carries one that is not `<full hex sha>:<hex hash>`;
- * undefined otherwise. Checked before the call writes anything. See specs/health-monitoring "Progress signals".
- */
-export function heartbeatFingerprintError(body: Record<string, unknown>): ApiResponse | undefined {
-  const fp = body['fingerprint'];
-  if (fp === undefined || (typeof fp === 'string' && FINGERPRINT_PATTERN.test(fp))) return undefined;
-  return { status: 400, body: { error: 'fingerprint must be a full hex head sha, a colon and a hex hash', field: 'fingerprint' } };
-}
+export {
+  agentIntegerError, heartbeatFingerprintError,
+};
 
 /** A 400 naming the first bad field of a worker usage body, or undefined when it parses. Checked before anything is written. */
 export function workerUsageError(body: unknown): ApiResponse | undefined {
@@ -456,7 +439,7 @@ export interface StatusReport {
   preparingByKind: Record<RunnerKind, number>;
   /** Per runner kind, whether a worker loop has work in sight, with the counts behind it; every kind present. See specs/operator-control "Work verdict". */
   workByKind: Record<RunnerKind, KindWork>;
-  workers: Array<{ id: string; launchId: string; taskId: Id; claimedAt: number; native?: { coordinator: string; child?: string } }>;
+  workers: Array<{ id: string; launchId: string; taskId: Id; claimedAt: number; native?: { coordinator: string; child?: string }; shimReady?: boolean; shimContacted?: boolean }>;
   /** Tracker sync: the recorded tracker, pending effects, and effects that failed at the retry cap. */
   tracker: TrackerRecord | undefined;
   outboxPending: number;
@@ -1764,13 +1747,29 @@ export class Orchestrator implements OrchestratorCore {
 
   /** Read and store the launch's usage once, when it is observed dead or ended. */
   /**
+   * Record an announcing MCP shim's readiness after `initialize`.
+   * Authenticated by the launch token; never renews the lease or resets stuck timers.
+   * See specs/agent-protocol "Shim readiness announcement".
+   */
+  announceShimReady(launchId: string, token: string): ApiResponse {
+    const launch = this.authenticate(launchId, token);
+    if (!launch) {
+      return { status: 401, body: { error: 'unauthorized' } };
+    }
+    return announceLaunchShimReady(this.store, launch, this.now());
+  }
+
+  /**
    * The `exitedWithoutReport` reason of a launch whose process ended without a report, with the
    * runner's diagnosis in the message and in `detail.runnerFailure` when it has one.
    * See specs/task-lifecycle "Health failure reasons".
    */
   async exitedWithoutReport(launch: Launch, message: string): Promise<FailedReason> {
-    const failure = await this.runner.readFailure?.(launch).catch(() => undefined);
-    if (!failure) return { kind: 'exitedWithoutReport', message };
+    const raw = await this.runner.readFailure?.(launch).catch(() => undefined);
+    const failure = diagnoseLaunchExit(this.store, launch, raw);
+    if (!failure) {
+      return { kind: 'exitedWithoutReport', message };
+    }
     return {
       kind: 'exitedWithoutReport',
       message: `${message}: ${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}`,
@@ -1932,7 +1931,7 @@ export class Orchestrator implements OrchestratorCore {
    * One agent operation. `opts.connected` tells whether the caller is still there to read the answer (the HTTP route
    * passes its socket's state); without it the caller is taken to be there.
    */
-  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
+  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; fromShim?: boolean; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
     if (opts.boundChild !== undefined) {
       const bound = this.store.getLaunch(launchId);
       if (!bound || bound.worker?.native?.child !== opts.boundChild || !this.isActiveNativeClaim(bound) ||
@@ -1949,6 +1948,7 @@ export class Orchestrator implements OrchestratorCore {
     if (bad) return bad;
     const badFingerprint = op === 'heartbeat' && accessOf(launch) === 'remote' ? heartbeatFingerprintError(body) : undefined;
     if (badFingerprint) return badFingerprint;
+    noteShimContact(this.store, launch, op, body, Boolean(opts.fromShim), this.now());
     this.renewLease(launch);
     this.recordProgress(launch, op, body);
     switch (op) {
@@ -4116,7 +4116,7 @@ export class Orchestrator implements OrchestratorCore {
       prepareRetry,
       preparingByKind,
       workByKind,
-      workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : {}) })),
+      workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : workerShimFields(l)) })),
       tracker: trackerOf(this.store),
       ownershipPending: ownership,
       outboxPending: this.store.countOutbox('pending'),

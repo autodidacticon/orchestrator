@@ -13,7 +13,7 @@ import type { CodexSandbox } from './selection.js';
 import { DEFAULT_CODEX_COMMAND } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
-import { formatEnvFile, shimCommand, shimEnv } from './shim-command.js';
+import { formatEnvFile, isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
 export { DEFAULT_CODEX_COMMAND };
 
@@ -38,7 +38,7 @@ export interface CodexRunnerOptions extends Omit<SubprocessRunnerOptions, 'allow
   /** The daemon's long-poll ceiling for `block`; the MCP tool timeout is sized above it. */
   maxWaitMs: number;
   retryWindowMs: number;
-  shim?: { command: string; args: string[] };
+  shim?: ShimSpec;
 }
 
 /** A single-quoted shell word. */
@@ -109,7 +109,7 @@ export interface CodexCommandPolicy {
   template?: string;
   settings: CodexSettings;
   maxWaitMs: number;
-  shim?: { command: string; args: string[] };
+  shim?: ShimSpec;
   /** The file fed to stdin through {brief}; unset is `.orchestrator/brief.md`. A worker loop passes its preamble plus the brief. */
   brief?: string;
 }
@@ -156,7 +156,8 @@ export class CodexRunner extends SubprocessRunner {
 
   async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
     await writeCodexShimEnv(launch, env, this.cxOpts.retryWindowMs);
-    return super.spawn(launch, env);
+    const res = await super.spawn(launch, env);
+    return { ...res, shimAnnounces: isAnnouncingShim(this.cxOpts.shim) };
   }
 
   /** `codex exec --json` writes JSONL; see `parseCodexUsage`. */
@@ -173,8 +174,9 @@ export class CodexRunner extends SubprocessRunner {
 }
 
 /** The reasons `classifyCodexFailure` names. Runner detail on `exitedWithoutReport`, not failure kinds. */
-export type CodexFailureReason = 'unknownModel' | 'authFailed' | 'mcpStartupFailed' | 'mcpApprovalRefused' | 'sandboxDenied' | 'turnFailed' | 'exitBeforeTurn';
+export type CodexFailureReason = 'unknownModel' | 'authFailed' | 'unknownFlag' | 'mcpStartupFailed' | 'mcpApprovalRefused' | 'sandboxDenied' | 'turnFailed' | 'exitBeforeTurn';
 
+const UNKNOWN_FLAG = /\bunknown (option|flag)\b|\bunrecognized (option|flag)\b|\bunexpected argument\s+'-[^']*'\s+found\b|\bflag provided but not defined:/i;
 const UNKNOWN_MODEL = /model metadata for .* not found|model\b.*\b(does not exist|not found|is not supported|unknown)|unknown model|model_not_found/i;
 // The bare word "authentication" is not a failure: Codex prints "Using authentication from CODEX_HOME" on a normal run.
 const AUTH_FAILED = /\b401\b|unauthori[sz]ed|not logged in|codex login|invalid api key|api key\b.*\b(missing|invalid|not set)|token (has )?expired|authentication (failed|error|required)/i;
@@ -267,7 +269,7 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
     }
   }
   const named = (texts: string[]): { reason: CodexFailureReason; detail: string } | undefined => {
-    for (const [reason, re] of [['mcpStartupFailed', MCP_STARTUP], ['authFailed', AUTH_FAILED], ['unknownModel', UNKNOWN_MODEL]] as const) {
+    for (const [reason, re] of [['mcpStartupFailed', MCP_STARTUP], ['unknownFlag', UNKNOWN_FLAG], ['authFailed', AUTH_FAILED], ['unknownModel', UNKNOWN_MODEL]] as const) {
       const hit = texts.find((t) => re.test(t));
       if (hit) return { reason, detail: lineOf(hit, re) };
     }

@@ -79,7 +79,7 @@ export async function forward(env: ShimEnv, op: string, body: Record<string, unk
     try {
       const res = await fetch(url, {
         method,
-        headers: { authorization: `Bearer ${env.token}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${env.token}`, 'content-type': 'application/json', 'x-orch-shim': '1' },
         body: method === 'POST' ? JSON.stringify(body) : undefined,
       });
       return { status: res.status, body: await res.json() };
@@ -89,6 +89,40 @@ export async function forward(env: ShimEnv, op: string, body: Record<string, unk
       delay = Math.min(delay * 2, 2000);
     }
   }
+}
+
+/**
+ * Post idempotent shim readiness after MCP `initialize` without blocking stdio.
+ * Retries connection errors within `retryWindowMs` using an unref'd timer and stops on any HTTP response.
+ * See specs/agent-protocol "Shim readiness announcement".
+ */
+export async function announceReady(env: ShimEnv, isClosed: () => boolean = () => false, onCancel?: (cancel: () => void) => void): Promise<boolean> {
+  const url = `${env.api}/v1/launches/${encodeURIComponent(env.launchId)}/ready`;
+  const deadline = Date.now() + env.retryWindowMs;
+  let delay = 100;
+  while (!isClosed()) {
+    try {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${env.token}`, 'content-type': 'application/json', 'x-orch-shim': '1' },
+        body: '{}',
+      });
+      await res.text().catch(() => '');
+      return res.status === 200;
+    } catch {
+      if (isClosed() || Date.now() + delay > deadline) return false;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, delay);
+        timer.unref?.();
+        onCancel?.(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      delay = Math.min(delay * 2, 2000);
+    }
+  }
+  return false;
 }
 
 export const TOOL_NAMES = ['heartbeat', 'report', 'block', 'inbox', 'log'] as const;
@@ -159,7 +193,39 @@ export async function startShim(env: ShimEnv): Promise<void> {
   server.registerTool('inbox', { description: 'Fetch pending notices from the orchestrator: stuck (no progress observed), nudge (a message from the operator), baseMoved (the integration branch advanced; head and files). Check after long steps.', inputSchema: {} }, async () => text(await forward(env, 'inbox', {}, 'GET')));
   server.registerTool('log', { description: 'Append a log line to the launch log.', inputSchema: { text: z.string(), seq: z.number().int().optional() } }, async (args) => text(await forward(env, 'log', args)));
 
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  let closed = false;
+  let announced = false;
+  let cancelRetry: (() => void) | undefined;
+  const triggerAnnounce = () => {
+    if (announced || closed) return;
+    announced = true;
+    void announceReady(
+      env,
+      () => closed,
+      (cancel) => {
+        cancelRetry = cancel;
+      },
+    );
+  };
+  const rawSend = transport.send.bind(transport);
+  transport.send = async (message: Parameters<typeof rawSend>[0]) => {
+    await rawSend(message);
+    const res = (message as { result?: unknown }).result;
+    if (res && typeof res === 'object' && 'protocolVersion' in res && 'serverInfo' in res) triggerAnnounce();
+  };
+  const prevInit = server.server.oninitialized;
+  server.server.oninitialized = () => {
+    prevInit?.();
+    triggerAnnounce();
+  };
+  await server.connect(transport);
+  const prevClose = transport.onclose;
+  transport.onclose = () => {
+    closed = true;
+    cancelRetry?.();
+    prevClose?.();
+  };
 }
 
 export const USAGE = `orchestrator-mcp-shim: MCP façade for an agent launch.

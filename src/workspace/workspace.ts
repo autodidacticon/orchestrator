@@ -5,6 +5,7 @@
 import type { Id } from '../graph/model.js';
 import type { CodexSandbox, CommitPolicy, OpenCodePermission, RunnerKind } from '../runner/selection.js';
 import type { Launch, StoredReport } from '../state/store.js';
+export { FINGERPRINT_PATTERN } from './fingerprint.js';
 
 /** `committed` when the daemon committed a dirty worktree under the `daemon` commit policy. */
 export type SealResult = { ok: true; sealedSha: string; committed?: true } | { ok: false; dirty: string[] } | RemoteSealRefusal;

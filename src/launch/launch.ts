@@ -137,12 +137,13 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
     const occupied = store.listLaunches({ status: ['live', 'launching'] }).filter(l => l.launchId !== launchId).length;
     if (core.dispatchHeld() || occupied >= core.effective().config.capacity) return parkLaunch(core, current, 'spawn');
   }
-  const { pid } = await runner.spawn(launch, core.agentEnv(launch));
+  const { pid, shimAnnounces } = await runner.spawn(launch, core.agentEnv(launch));
   crashPoint('launch.afterSpawn');
 
   const spawnedAt = core.now();
+  const shimField = shimAnnounces !== undefined ? { shimAnnounces } : {};
   store.transaction(() => {
-    store.updateLaunch(launchId, { status: 'live', pid, spawnedAt, progressAt: spawnedAt, lastSignal: 'spawned' });
+    store.updateLaunch(launchId, { status: 'live', pid, spawnedAt, progressAt: spawnedAt, lastSignal: 'spawned', ...shimField });
     const entry = core.entry(taskId);
     if (entry.lease?.launchId === launchId) {
       store.setEntry(taskId, { ...entry, lease: { ...entry.lease, spawnedAt }, carry: undefined, updatedAt: spawnedAt });
@@ -150,7 +151,7 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
     store.appendEvent({ kind: 'launch.live', taskId, launchId, payload: { pid } }, spawnedAt);
   });
   crashPoint('launch.afterPid');
-  return { ...launch, status: 'live', pid, spawnedAt, progressAt: spawnedAt, lastSignal: 'spawned' };
+  return { ...launch, status: 'live', pid, spawnedAt, progressAt: spawnedAt, lastSignal: 'spawned', ...shimField };
 }
 
 /**

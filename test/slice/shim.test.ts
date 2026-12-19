@@ -113,4 +113,121 @@ describe('MCP shim', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(`--orch-env-file ${missing}: cannot read the shim env file (ENOENT)`);
   }, 30_000);
+
+  // See specs/agent-protocol "Shim readiness announcement".
+  it('announces readiness after initialize, persists across restart, is idempotent, rejects stale tokens, and does not reset stuck or lease timers', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({
+      graph: single('hang'),
+      clock: () => now,
+      config: { leaseTtlMs: 60_000, health: { stuckAfterMs: 5_000, stuckFailAfterMs: 0, reportGraceMs: 0 } },
+    });
+    await h.orch.tick();
+    const l1 = h.launchOf('T1');
+    now += 6_000;
+    await h.orch.tick();
+    const before = h.store.getLaunch(l1.launchId)!;
+    const leaseBefore = h.orch.entry('T1').lease!.expiresAt;
+    expect(before.stuckSince).toBeDefined();
+    expect(before.shimReadyAt).toBeUndefined();
+
+    const wrongToken = await fetch(`${h.orch.apiBaseUrl}/v1/launches/${l1.launchId}/ready`, {
+      method: 'POST',
+      headers: { authorization: 'Bearer wrong-launch-token', 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(wrongToken.status).toBe(401);
+    expect(h.store.getLaunch(l1.launchId)!.shimReadyAt).toBeUndefined();
+
+    now += 1_000;
+    client = new Client({ name: 'test-ready', version: '0' });
+    await client.connect(
+      new StdioClientTransport({
+        command: 'node',
+        args: ['--import', tsxLoader, shim],
+        env: { ...(process.env as Record<string, string>), ORCH_API: h.orch.apiBaseUrl, ORCH_LAUNCH_ID: l1.launchId, ORCH_TOKEN: l1.token, ORCH_RETRY_WINDOW_MS: '5000' },
+        stderr: 'pipe',
+      }),
+    );
+    for (const deadline = Date.now() + 5_000; h.store.getLaunch(l1.launchId)?.shimReadyAt === undefined; ) {
+      if (Date.now() > deadline) throw new Error('timed out waiting for shimReadyAt');
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    const after = h.store.getLaunch(l1.launchId)!;
+    expect(after.shimReadyAt).toBe(now);
+    expect(after.progressAt).toBe(before.progressAt);
+    expect(after.lastSignal).toBe(before.lastSignal);
+    expect(after.stuckSince).toBe(before.stuckSince);
+    expect(h.orch.entry('T1').lease!.expiresAt).toBe(leaseBefore);
+    expect(h.store.listEvents({ kind: 'launch.shimReady', launchId: l1.launchId })).toHaveLength(1);
+
+    now += 500;
+    const duplicate = await fetch(`${h.orch.apiBaseUrl}/v1/launches/${l1.launchId}/ready`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${l1.token}`, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toEqual({ ok: true, recorded: false, shimReadyAt: after.shimReadyAt });
+    expect(h.store.listEvents({ kind: 'launch.shimReady', launchId: l1.launchId })).toHaveLength(1);
+
+    await h.restart();
+    expect(h.store.getLaunch(l1.launchId)?.shimReadyAt).toBe(after.shimReadyAt);
+    const l2 = h.store.listLaunches({ taskId: 'T1', status: 'live' })[0];
+    if (l2 && l2.launchId !== l1.launchId) {
+      const stale = await fetch(`${h.orch.apiBaseUrl}/v1/launches/${l1.launchId}/ready`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${l1.token}`, 'content-type': 'application/json' },
+        body: '{}',
+      });
+      expect(stale.status).toBe(401);
+    }
+  }, 30_000);
+
+  it('announces readiness under ORCH_ACCESS=remote', async () => {
+    const bare = path.join(here, `bare-${process.pid}-${Date.now()}.git`);
+    h = await makeSlice({
+      graph: single('hang'),
+      config: {
+        leaseTtlMs: 60_000,
+        apiBaseUrl: 'http://127.0.0.1:1',
+        runner: { mode: 'pull', access: 'remote', claimWindowMs: 60_000 },
+        git: { pushIntegration: true, originUrl: bare, fetchIntervalMs: 0 },
+      },
+    });
+    try {
+      gitIn(h.dir, 'clone', '-q', '--bare', h.repo, bare);
+      await h.orch.tick();
+      const claimRes = await fetch(`${h.orch.apiBaseUrl}/v1/claims`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ workerId: 'remote-w1', access: 'remote' }),
+      });
+      expect(claimRes.status).toBe(200);
+      const claim = (await claimRes.json()) as { launchId: string; token: string; branch: string };
+      client = new Client({ name: 'test-remote-ready', version: '0' });
+      await client.connect(
+        new StdioClientTransport({
+          command: 'node',
+          args: ['--import', tsxLoader, shim],
+          env: {
+            ...(process.env as Record<string, string>),
+            ORCH_API: h.orch.apiBaseUrl,
+            ORCH_LAUNCH_ID: claim.launchId,
+            ORCH_TOKEN: claim.token,
+            ORCH_RETRY_WINDOW_MS: '5000',
+            ORCH_ACCESS: 'remote',
+            ORCH_WORKTREE: h.repo,
+            ORCH_BRANCH: claim.branch,
+          },
+          stderr: 'pipe',
+        }),
+      );
+      await h.waitFor(() => h!.store.getLaunch(claim.launchId)?.shimReadyAt !== undefined);
+      expect(h.store.getLaunch(claim.launchId)?.shimReadyAt).toBeDefined();
+    } finally {
+      spawnSync('rm', ['-rf', bare]);
+    }
+  }, 30_000);
 });
