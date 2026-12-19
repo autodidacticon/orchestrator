@@ -12,7 +12,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[4]
 CONTROL = ROOT / ".agents/bin/control-app.py"
 CLI = "dist/src/operator/cli.js"
-FEATURES = ("plan-workers", "core-smoke", "capacity", "pause-resume", "graph-import")
+FEATURES = ("plan-workers", "core-smoke", "capacity", "pause-resume", "agy-toolchain", "graph-import")
 
 
 def require(condition, message):
@@ -103,6 +103,16 @@ def main():
             for action, paused in (("pause", "true"), ("resume", "false")):
                 cli(action, f'"paused": {paused}', action)
                 http(action + "-status", "/v1/status", f'"paused":{paused}')
+
+        if "agy-toolchain" in features:
+            agy_plan = json.loads(cli("agy-plan", '"recommendation": "split"', "plan-workers",
+                                      "test/fixtures/benchmark/independent-migrations/draft.yaml"))
+            require(agy_plan["idealMinutes"] == {"grouped": 80, "split": 45}, "Unexpected agy plan estimates")
+            cli("agy-set-kind", '"ok": true', "config", "--runner-kind", "agy")
+            http("agy-config-read", "/v1/config", '"runnerKind":{"value":"agy","source":"argument"}')
+            http("agy-model-read", "/v1/config", '"model":{"value":"gemini-4-neon","source":"default","applied":true}')
+            http("agy-status-read", "/v1/status", '"agy":{"verdict":"idle","claimable":0,"preparing":0,"working":0}')
+            cli("agy-clear-kind", '"ok": true', "config", "--clear", "runnerKind")
 
         if "graph-import" in features:
             graph = {"nodes": [{"id": "UPSTREAM", "kind": "external", "done": False},

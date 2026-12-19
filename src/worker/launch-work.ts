@@ -125,16 +125,8 @@ function templateRegistersShim(template: string | undefined, env: Record<string,
   return /\{mcpConfig\}|--mcp-config\b|--orch-env-file\b|mcp_servers\.orchestrator\b|OPENCODE_CONFIG_CONTENT\b|--add-dir\b/.test(template);
 }
 
-function usesAgyRunnerSlots(s: Pick<WorkerLaunchConfig, 'command'>, claim: RemoteClaim): boolean {
-  const effectiveRunner = claim.binding?.target?.runner ?? claim.runner;
-  return (
-    effectiveRunner === 'agy' &&
-    (!s.command ||
-      s.command === 'agy' ||
-      s.command.includes('{agyBrief}') ||
-      s.command.includes('{agyAddDir}') ||
-      s.command.includes('{agySettings}'))
-  );
+function isAgyClaim(claim: RemoteClaim): boolean {
+  return (claim.binding?.target?.runner ?? claim.runner) === 'agy';
 }
 
 /** Build the command and child environment for a remote `command` agent. */
@@ -146,7 +138,7 @@ export async function agentRunOf(
 ): Promise<AgentRun> {
   const shim = s.shim ?? shimCommand();
   const effectiveRunner = claim.binding?.target?.runner ?? claim.runner;
-  if (usesAgyRunnerSlots(s, claim)) {
+  if (isAgyClaim(claim)) {
     const blk = claim.harness?.kind === 'agy' ? claim.harness : undefined;
     const baseEnv = agentEnv(s, claim, clone);
     const cleanBase: Record<string, string> = {};
@@ -484,7 +476,7 @@ async function writeLaunchFiles(s: WorkerLaunchConfig, claim: RemoteClaim, clone
   await writeFile(path.join(dir, 'brief.md'), claim.briefMarkdown ?? '', 'utf8');
   await writeFile(path.join(dir, 'brief.json'), `${JSON.stringify({ ...(claim.brief ?? {}), worktree: clone }, null, 2)}\n`, 'utf8');
   const mcpPath = path.join(dir, 'mcp.json');
-  if (s.agent === 'command' && usesAgyRunnerSlots(s, claim)) {
+  if (isAgyClaim(claim)) {
     await rm(mcpPath, { force: true });
     return;
   }

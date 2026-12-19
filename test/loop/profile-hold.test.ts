@@ -47,7 +47,7 @@ describe('portable profile admission', () => {
     expect(entryOf(h, 'A')).toMatchObject({ ...source, modelSource: 'task', effortSource: 'task', held: false, missing: [] });
     await h.orch.tick();
     expect(launches(h, 'A')).toMatchObject([{ ...source, status: 'claimable', portable: true }]);
-    expect(h.orch.status().claimableByKind).toEqual({ 'claude-code': 0, codex: 0, opencode: 1 });
+    expect(h.orch.status().claimableByKind).toEqual({ 'claude-code': 0, codex: 0, opencode: 1, agy: 0 });
   });
 
   it('keeps implicit Codex ultra through preparation, preview and negotiated claim on a Claude run', async () => {

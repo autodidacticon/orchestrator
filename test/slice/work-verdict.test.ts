@@ -64,12 +64,12 @@ describe('workByKind over HTTP and the wait tool', () => {
     // Before a graph is loaded.
     expect((await http(url, 'GET', '/v1/status')).body['error']).toBe('graph not loaded');
     let v = await views(url);
-    const idle = { 'claude-code': IDLE, codex: IDLE, opencode: IDLE };
+    const idle = { 'claude-code': IDLE, codex: IDLE, opencode: IDLE, agy: IDLE };
     expect(v).toEqual({ status: idle, events: idle, wait: idle });
 
     expect((await http(url, 'POST', '/v1/pause')).status).toBe(200);
     v = await views(url);
-    const paused = { 'claude-code': PAUSED, codex: PAUSED, opencode: PAUSED };
+    const paused = { 'claude-code': PAUSED, codex: PAUSED, opencode: PAUSED, agy: PAUSED };
     expect(v).toEqual({ status: paused, events: paused, wait: paused });
     expect((await http(url, 'POST', '/v1/resume')).status).toBe(200);
 
@@ -79,7 +79,7 @@ describe('workByKind over HTTP and the wait tool', () => {
     const deadline = Date.now() + 20_000;
     while (Date.now() < deadline && ((await http(url, 'GET', '/v1/status')).body['claimable'] as string[] | undefined)?.length !== 2) await new Promise((r) => setTimeout(r, 100));
     v = await views(url);
-    const parked = { 'claude-code': { ...IDLE, verdict: 'claim', claimable: 1 }, codex: { ...IDLE, verdict: 'claim', claimable: 1 }, opencode: IDLE };
+    const parked = { 'claude-code': { ...IDLE, verdict: 'claim', claimable: 1 }, codex: { ...IDLE, verdict: 'claim', claimable: 1 }, opencode: IDLE, agy: IDLE };
     expect(v).toEqual({ status: parked, events: parked, wait: parked });
   }, 120_000);
 });

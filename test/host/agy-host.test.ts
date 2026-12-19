@@ -376,4 +376,37 @@ describe('antigravity (agy) operator host', () => {
     expect(workSkill).toContain('do not run `this-session` native workers');
     expect(workSkill).toContain('run_workflow');
   });
+
+  it('documents verified vs unverified Antigravity paths, host wiring, and a valid agy execution profile in hosts/agy/README.md', async () => {
+    const readme = readFileSync(path.join(host, 'README.md'), 'utf8');
+    for (const phrase of [
+      '`agy` 1.5.13',
+      'Antigravity IDE was not run and is `unverified`',
+      '${PLUGIN_ROOT}/bin/orchestrator.mjs',
+      '"timeoutSeconds": 180',
+      'SessionStart',
+      'NO_TOOL_CALL',
+      '`stdio`',
+      '`sessionEnded`',
+      'orchestrator-work --runner agy',
+      '--orch-env-file',
+      '--disable-slash-commands',
+      'cost.unpricedLaunches',
+      'GEMINI_API_KEY',
+      'ORCH_E2E_AGY=1',
+      'ORCH_E2E_AGY_WORK=1',
+      'ORCH_E2E_AGY_HOST=1',
+    ]) {
+      expect(readme, phrase).toContain(phrase);
+    }
+
+    const profileBlock = /```json\n(\{\n\s*"protocol": 1,[\s\S]*?\n\})\n```/.exec(readme)?.[1];
+    expect(profileBlock).toBeDefined();
+    const adapterMod = (await import(pathToFileURL(path.join(root, 'src/runner/adapter.ts')).href)) as {
+      parseExecutionProfile: (raw: unknown) => { ok: boolean; value?: { runner: string } };
+    };
+    const parsed = adapterMod.parseExecutionProfile(JSON.parse(profileBlock!));
+    expect(parsed.ok).toBe(true);
+    expect(parsed.value?.runner).toBe('agy');
+  });
 });

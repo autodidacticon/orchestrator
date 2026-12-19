@@ -168,7 +168,8 @@
           "src/runner/claude-code.*",
           "src/runner/codex.*",
           "src/runner/opencode.*",
-          "src/runner/agy.*"
+          "src/runner/agy.*",
+          "src/runner/agy-parse.*"
         ],
         "reason": "Graph rules, state transitions, scheduling and profile selection operate on models and store contracts."
       },

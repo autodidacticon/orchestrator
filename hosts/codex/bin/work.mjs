@@ -518,12 +518,12 @@ export async function runWork(opts, mods) {
   return { runTag: opts.runTag, runner: kind, workers: opts.workers, outcomes };
 }
 
-const USAGE = `usage: orchestrator-work [--runner <codex|opencode>] [--workers N] [--run-tag T] [--capacity C]
+const USAGE = `usage: orchestrator-work [--runner <codex|opencode|agy>] [--workers N] [--run-tag T] [--capacity C]
                          [--url URL] [--repo DIR] [--idle-exit-ms MS] [--poll-ms MS] [--max-failures N]
                          [--max-silence-ms MS] [--gap-after-ms MS] [--execution-profile FILE]
                          [--bind-wait-ms MS] [--opencode-routes FILE]
 Claims launches of one runner kind from the orchestrator daemon and runs the agent CLI for each:
-codex exec for --runner codex (the default), opencode run for --runner opencode. The daemon is
+codex exec for --runner codex (the default), opencode run for --runner opencode, agy for --runner agy. The daemon is
 found by --url, ORCH_URL, or the run directory of --repo (default: the current directory).
 The agent's process group is ended when the daemon ends its launch, or when the agent writes no
 output for the silence limit. --max-silence-ms MS fixes it (0 is off). Without it the limit follows
