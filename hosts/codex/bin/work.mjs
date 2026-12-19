@@ -302,7 +302,7 @@ export async function runWork(opts, mods) {
         log(`${c.taskId}: usage post failed: ${err}`);
       }
     }
-    const rawFailure = spawnError ? { reason: 'exitBeforeTurn', detail: String(spawnError) } : adapter.classifyFailure(text);
+    const rawFailure = spawnError ? { reason: 'exitBeforeTurn', detail: String(spawnError) } : adapter.classifyFailure(text, exit.code);
     const startFailed = Boolean(spawnError) || exit.code === 127 || !adapter.started(text, rawFailure);
     const ownInfo = await ownershipInfo(workerId, c);
     const own = ownInfo.state;

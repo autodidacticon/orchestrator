@@ -177,6 +177,16 @@ export const configSchema = z.object({
           snapshots: z.boolean().default(false),
         })
         .default({}),
+      /** The Google Antigravity (`agy`) runner: base model or effort-suffixed slug, effort, command template, commit policy, and print timeout. */
+      agy: z
+        .object({
+          command: z.string().min(1).optional(),
+          model: modelSchemaFor('agy').default(DEFAULT_MODEL_BY_KIND.agy),
+          effort: effortSchemaFor('agy').default(DEFAULT_EFFORT),
+          commit: z.enum(COMMIT_POLICIES).default('agent'),
+          printTimeoutSec: z.number().int().nonnegative().default(0),
+        })
+        .default({}),
       /**
        * The provider profile equivalence policy: mode `off` (the default) or `pull-equivalent`, a bundled matrix
        * revision, allowed targets, endpoint policies, aliases, selected cells and exact rules. A durable override

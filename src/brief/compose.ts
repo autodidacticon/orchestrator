@@ -245,6 +245,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
     sandbox: input.runner?.sandbox,
     networkAccess: input.runner?.networkAccess,
     permission: input.runner?.permission,
+    agyBashPatterns: input.runner?.agyBashPatterns,
   };
   const daemonCommits = input.runner?.commitPolicy === 'daemon';
   // A remote worker works in its own clone: no daemon path, the branch pushed to origin. See specs/agent-protocol "Standalone brief".

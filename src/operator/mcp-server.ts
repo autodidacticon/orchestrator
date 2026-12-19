@@ -64,12 +64,13 @@ const profileEquivalenceArg = z.record(z.unknown());
 
 /** The runner arguments `start` and `configure` share. See specs/operator-mcp "Start tool" and "Configure tool". */
 const RUNNER_ARG_TEXT = {
-  runnerKind: 'The runner kind for launches prepared from now on: claude-code (the default), codex, or opencode. A task payload runner or a runner:<kind> label overrides it per task.',
-  model: 'The worker model of the kind in force, or of runnerKind in the same call, for launches prepared from now on (defaults: claude-code claude-opus-5-5, codex gpt-6-astra, opencode anthropic/claude-opus-5-5, a provider/model id); a task payload or a model:<name> label overrides it per task.',
-  effort: 'The worker effort of the kind in force, or of runnerKind in the same call (default medium); low, medium, high, xhigh, or max for claude-code and opencode (opencode passes it as --variant), and ultra for codex only (refused for claude-code and opencode). A task payload or an effort:<level> label overrides it per task.',
+  runnerKind: 'The runner kind for launches prepared from now on: claude-code (the default), codex, opencode, or agy. A task payload runner or a runner:<kind> label overrides it per task.',
+  model: 'The worker model of the kind in force, or of runnerKind in the same call, for launches prepared from now on (defaults: claude-code claude-opus-5-5, codex gpt-6-astra, opencode anthropic/claude-opus-5-5, agy gemini-4-neon); a task payload or a model:<name> label overrides it per task.',
+  effort: 'The worker effort of the kind in force, or of runnerKind in the same call (default medium); low, medium, high, or xhigh for agy, plus max for claude-code and opencode (opencode passes it as --variant), and ultra for codex only. A task payload or an effort:<level> label overrides it per task.',
   claude: 'The claude-code model and effort, whichever kind is in force.',
   codex: 'The codex model and effort (default gpt-6-astra at medium), whichever kind is in force.',
   opencode: 'The opencode model (provider/model) and effort (default anthropic/claude-opus-5-5 at medium), whichever kind is in force.',
+  agy: 'The agy (Google Antigravity) model and effort (default gemini-4-neon at medium), whichever kind is in force.',
   sandbox: 'The codex sandbox (codex.sandbox): read-only, workspace-write (the default), or danger-full-access.',
   networkAccess: 'Sets codex.networkAccess. true asks Codex to give a worker\'s commands network access under workspace-write. It widens what a worker can reach: set it only when the user says so. It applies to launches spawned or claimed after the change; false turns it off, null clears the override.',
   permission: 'The opencode permission (opencode.permission): derived (the default; commands outside the derived allow list are rejected and the agent asks with needsAccess) or allow (every command runs).',
@@ -142,6 +143,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         claude: z.object({ model: z.string().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND['claude-code']).optional() }).optional().describe(RUNNER_ARG_TEXT.claude),
         codex: z.object({ model: z.string().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND.codex).optional() }).optional().describe(RUNNER_ARG_TEXT.codex),
         opencode: z.object({ model: z.string().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND.opencode).optional() }).optional().describe(RUNNER_ARG_TEXT.opencode),
+        agy: z.object({ model: z.string().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND.agy).optional() }).optional().describe(RUNNER_ARG_TEXT.agy),
         sandbox: z.enum(CODEX_SANDBOXES).optional().describe(RUNNER_ARG_TEXT.sandbox),
         networkAccess: z.boolean().optional().describe(RUNNER_ARG_TEXT.networkAccess),
         permission: z.enum(OPENCODE_PERMISSIONS).optional().describe(RUNNER_ARG_TEXT.permission),
@@ -183,6 +185,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         claude: z.object({ model: z.string().nullable().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND['claude-code']).nullable().optional() }).nullable().optional().describe(RUNNER_ARG_TEXT.claude),
         codex: z.object({ model: z.string().nullable().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND.codex).nullable().optional() }).nullable().optional().describe(RUNNER_ARG_TEXT.codex),
         opencode: z.object({ model: z.string().nullable().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND.opencode).nullable().optional() }).nullable().optional().describe(RUNNER_ARG_TEXT.opencode),
+        agy: z.object({ model: z.string().nullable().optional(), effort: z.enum(EFFORT_LEVELS_BY_KIND.agy).nullable().optional() }).nullable().optional().describe(RUNNER_ARG_TEXT.agy),
         sandbox: z.enum(CODEX_SANDBOXES).nullable().optional().describe(RUNNER_ARG_TEXT.sandbox),
         networkAccess: z.boolean().nullable().optional().describe(RUNNER_ARG_TEXT.networkAccess),
         permission: z.enum(OPENCODE_PERMISSIONS).nullable().optional().describe(RUNNER_ARG_TEXT.permission),

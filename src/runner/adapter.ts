@@ -3,76 +3,30 @@
  * See specs/worker-runners "Runner descriptor registry and harness adapter".
  */
 import path from 'node:path';
-import type { Config } from '../config.js';
+import { checkCommandForTask, type Config } from '../config.js';
 import type { Resolved } from '../runs/resolve.js';
-import type { Launch } from '../state/store.js';
 import { composeAllowedTools } from '../toolchain/tools.js';
+import { AdapterRunner, type HarnessAdapter, type HarnessSpawnPreparation } from './adapter-runner.js';
+import { AgyRunner, classifyAgyFailure, parseAgyUsage } from './agy.js';
 import { classifyClaudeFailure, ClaudeCodeRunner, parseUsage } from './claude-code.js';
 import { classifyCodexFailure, CodexRunner, parseCodexUsage } from './codex.js';
-import { DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from './command.js';
+import { DEFAULT_AGY_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from './command.js';
+import { defaultProfileEquivalence, parseExecutionProfile } from './equivalence.js';
 import { MultiRunner } from './multi.js';
 import { classifyOpenCodeFailure, OpenCodeRunner, parseOpenCodeUsage } from './opencode.js';
 import { RUNNER_DESCRIPTORS, type RunnerKind } from './registry.js';
-import type { AgentRunner, RunnerFailure, SpawnResult, Usage } from './runner.js';
+import { spawnAlternatives } from './resolve-profile.js';
+import type { AgentRunner, RunnerFailure, Usage } from './runner.js';
 import type { ShimSpec } from './shim-command.js';
-import { SubprocessRunner, type SubprocessRunnerOptions } from './subprocess.js';
 
-export interface HarnessSpawnPreparation {
-  env: Record<string, string>;
-  shimAnnounces?: boolean;
-}
-
-export interface HarnessAdapter {
-  readonly kind: RunnerKind;
-  prepare(launch: Launch, env: Record<string, string>): Promise<HarnessSpawnPreparation>;
-  compose?(launch: Launch): string;
-  readUsage?(launch: Launch): Promise<Usage | undefined>;
-  readFailure?(launch: Launch): Promise<RunnerFailure | undefined>;
-  cleanup?(launch: Launch): Promise<void>;
-}
-
-/**
- * Generic `SubprocessRunner` driven by a `HarnessAdapter`.
- */
-export class AdapterRunner extends SubprocessRunner {
-  constructor(
-    readonly adapter: HarnessAdapter,
-    opts: Omit<SubprocessRunnerOptions, 'compose' | 'command'> & { command?: string | (() => string) },
-  ) {
-    super({
-      ...opts,
-      command: opts.command ?? '',
-      ...(adapter.compose ? { compose: (launch) => adapter.compose!(launch) } : {}),
-    });
-  }
-
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
-    const prep = await this.adapter.prepare(launch, env);
-    try {
-      const res = await super.spawn(launch, prep.env);
-      return { ...res, ...(prep.shimAnnounces !== undefined ? { shimAnnounces: prep.shimAnnounces } : {}) };
-    } catch (err) {
-      await this.adapter.cleanup?.(launch);
-      throw err;
-    }
-  }
-
-  override async reap(launch: Launch): Promise<void> {
-    try {
-      await super.reap(launch);
-    } finally {
-      await this.adapter.cleanup?.(launch);
-    }
-  }
-
-  async readUsage(launch: Launch): Promise<Usage | undefined> {
-    return this.adapter.readUsage?.(launch);
-  }
-
-  async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
-    return this.adapter.readFailure?.(launch);
-  }
-}
+export {
+  AdapterRunner,
+  defaultProfileEquivalence,
+  type HarnessAdapter,
+  type HarnessSpawnPreparation,
+  parseExecutionProfile,
+  spawnAlternatives,
+};
 
 export interface MultiRunnerContext {
   effective(): Resolved;
@@ -126,6 +80,15 @@ function buildRunnerForKind(kind: RunnerKind, ctx: MultiRunnerContext): AgentRun
         allowedTools: () => derivedAllowedToolsOf(ctx.effective()),
         maxWaitMs: ctx.config.maxWaitMs,
       });
+    case 'agy':
+      return new AgyRunner({
+        ...common,
+        command: () => ctx.effective().config.runner.agy.command ?? DEFAULT_AGY_COMMAND,
+        settings: () => ctx.effective().config.runner.agy,
+        allowedTools: () => derivedAllowedToolsOf(ctx.effective()),
+        checkCommand: (launch) => checkCommandForTask(ctx.effective().config, launch.taskId),
+        maxWaitMs: ctx.config.maxWaitMs,
+      });
   }
 }
 
@@ -145,13 +108,15 @@ export function parseUsageByKind(kind: string | undefined, text: string): Usage 
   if (!text) return undefined;
   if (kind === 'codex') return parseCodexUsage(text) ?? parseUsage(text);
   if (kind === 'opencode') return parseOpenCodeUsage(text) ?? parseUsage(text);
+  if (kind === 'agy') return parseAgyUsage(text) ?? parseUsage(text);
   return parseUsage(text);
 }
 
 /** Classify a log failure from combined stdout/stderr text using `kind`'s classifier. */
-export function classifyFailureByKind(kind: string | undefined, text: string): RunnerFailure | undefined {
-  if (!text.trim()) return undefined;
-  if (kind === 'codex') return classifyCodexFailure(text);
-  if (kind === 'opencode') return classifyOpenCodeFailure(text);
-  return classifyClaudeFailure(text);
+export function classifyFailureByKind(kind: string | undefined, text: string, exitCode?: number | null): RunnerFailure | undefined {
+  if (!text.trim() && exitCode !== 2 && exitCode !== 3) return undefined;
+  if (kind === 'codex') return text.trim() ? classifyCodexFailure(text) : undefined;
+  if (kind === 'opencode') return text.trim() ? classifyOpenCodeFailure(text) : undefined;
+  if (kind === 'agy') return classifyAgyFailure(text, exitCode);
+  return text.trim() ? classifyClaudeFailure(text) : undefined;
 }

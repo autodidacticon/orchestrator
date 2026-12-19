@@ -97,9 +97,10 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
   orchestrator-ctl run [--repo <path> | --run-id <id>] [--destination this-session|headless|remote-pool] [--path <graph> | --content <yaml> | --nodes <json>] [--fallback headless]
   orchestrator-ctl start [--repo <path>] [--set key=value]...   legacy daemon control: start the daemon for a repository (idempotent);
                                                --set checkCommand=..., integrationBranch=..., capacity=..., allowedTools=..., runnerCommand=...,
-                                               runnerKind=claude-code|codex|opencode, model=..., effort=..., claude.{model,effort,commit}=...,
+                                               runnerKind=claude-code|codex|opencode|agy, model=..., effort=..., claude.{model,effort,commit}=...,
                                                codex.{model,effort,sandbox,commit,command,networkAccess}=... (codex.networkAccess is true or false),
                                                opencode.{model,effort,commit,command,permission,dataDir}=...,
+                                               agy.{model,effort,commit,command,printTimeoutSec}=...,
                                                budgets.maxLaunchMs=..., health.stuckAfterMs=..., health.stuckFailAfterMs=...,
                                                profileEquivalence='{...}' (the complete policy as one JSON object; it replaces
                                                runner.profileEquivalence whole; --clear profileEquivalence restores the file or off)
@@ -110,9 +111,10 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
   orchestrator-ctl config [--check-command <cmd>] [--capacity <n>] [--allow <rule>]... [--runner-command <cmd>] [--runner-kind <kind>]
                           [--model <name>] [--effort <level>] [--sandbox <mode>] [--permission <derived|allow>]
                           [--data-dir <shared|launch>] [--commit <agent|daemon>] [--set key=value]... [--clear <key>]... [--end-live]
-                                               the runner kind is claude-code (default), codex, or opencode; model and effort are the worker
+                                               the runner kind is claude-code (default), codex, opencode, or agy; model and effort are the worker
                                                defaults of the kind in force (claude-code: claude-opus-5-5 at medium;
-                                               codex: gpt-6-astra at medium; opencode: anthropic/claude-opus-5-5 at medium, a provider/model id);
+                                               codex: gpt-6-astra at medium; opencode: anthropic/claude-opus-5-5 at medium, a provider/model id;
+                                               agy: gemini-4-neon at medium);
                                                effort is low, medium, high, xhigh, or max, and ultra is codex-only; --sandbox sets codex.sandbox (read-only,
                                                workspace-write, danger-full-access); --permission sets opencode.permission (derived, allow);
                                                --data-dir shared|launch sets opencode.dataDir here, not the store location; with neither

@@ -32,7 +32,7 @@ export interface TokenUsage {
   reasoningOutput?: number;
 }
 
-export type UsageSource = 'claude-code' | 'codex' | 'opencode' | 'scripted' | 'worker';
+export type UsageSource = 'claude-code' | 'codex' | 'opencode' | 'agy' | 'scripted' | 'worker';
 
 /**
  * Why a launch's process ended without a report, when the runner can tell. Runner-provided detail

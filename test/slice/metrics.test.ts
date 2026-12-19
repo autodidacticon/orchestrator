@@ -22,7 +22,7 @@ afterEach(async () => {
 const OP = 'operator-secret-0123456789';
 const WK = 'worker-secret-0123456789';
 const MT = 'metrics-secret-0123456789';
-const KINDS = ['claude-code', 'codex', 'opencode'];
+const KINDS = ['claude-code', 'codex', 'opencode', 'agy'];
 
 function fixture(): { dir: string; repo: string; bare: string } {
   const dir = mkdtempSync(path.join(tmpdir(), 'orch-metrics-'));
@@ -138,16 +138,21 @@ describe('GET /v1/metrics: format and auth (GH-37)', () => {
     for (const k of KINDS) expect(samples(r.text).has(`orch_preparing{runner="${k}"}`), `orch_preparing ${k}`).toBe(true);
     for (const name of ['orch_paused', 'orch_verify_queued', 'orch_verify_offered', 'orch_verify_in_flight', 'orch_verifier_demand']) expect(samples(r.text).has(name), name).toBe(true);
     // The only labels are runner (a runner kind) and access (local or remote).
-    for (const key of samples(r.text).keys()) expect(key).toMatch(/^orch_[a-z_]+(\{runner="(claude-code|codex|opencode)"(,access="(local|remote)")?\})?$/);
+    for (const key of samples(r.text).keys()) expect(key).toMatch(/^orch_[a-z_]+(\{runner="(claude-code|codex|opencode|agy)"(,access="(local|remote)")?\})?$/);
   });
 
   it('the renderer also writes a full exposition for a run with no graph (all zeros)', () => {
-    const zero = { 'claude-code': 0, codex: 0, opencode: 0 };
-    const zeroAccess = { 'claude-code': { local: 0, remote: 0 }, codex: { local: 0, remote: 0 }, opencode: { local: 0, remote: 0 } };
+    const zero = { 'claude-code': 0, codex: 0, opencode: 0, agy: 0 };
+    const zeroAccess = {
+      'claude-code': { local: 0, remote: 0 },
+      codex: { local: 0, remote: 0 },
+      opencode: { local: 0, remote: 0 },
+      agy: { local: 0, remote: 0 },
+    };
     const text = renderMetrics({ paused: false, claimable: zeroAccess, held: zeroAccess, preparing: zero, workerDemand: zeroAccess, verifyQueued: 0, verifyOffered: 0, verifyInFlight: 0, verifierDemand: 0 });
     expectValidExposition(text);
     expect([...samples(text).values()].every((v) => v === 0)).toBe(true);
-    expect(samples(text).size).toBe(3 * 6 + 3 + 5);
+    expect(samples(text).size).toBe(4 * 6 + 4 + 5);
   });
 
   it('auth on: the operator and metrics tokens pass; no token, a wrong one and the worker token get 401; the metrics token opens no other route', async () => {

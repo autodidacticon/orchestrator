@@ -8,6 +8,8 @@ import path from 'node:path';
 import { allowedEnv, sshEnv, withoutStore } from '../runs/childEnv.js';
 import type { Launch } from '../state/store.js';
 import { classifyFailureByKind } from '../runner/adapter.js';
+import { type AgySettings, cleanupAgyLaunch, composeAgyCommand, prepareAgyLaunch } from '../runner/agy.js';
+import { DEFAULT_AGY_COMMAND } from '../runner/command.js';
 import {
   claimNeedsOpenCodeRoute,
   enforceClaimedOpenCodeRoute,
@@ -114,12 +116,25 @@ export interface AgentRun {
   env: Record<string, string | undefined>;
   shimRegistered?: boolean;
   shimAnnounces?: boolean;
+  cleanup?: () => Promise<void>;
 }
 
 function templateRegistersShim(template: string | undefined, env: Record<string, string | undefined>): boolean {
   if (!template) return false;
   if (env['OPENCODE_CONFIG_CONTENT']) return true;
   return /\{mcpConfig\}|--mcp-config\b|--orch-env-file\b|mcp_servers\.orchestrator\b|OPENCODE_CONFIG_CONTENT\b|--add-dir\b/.test(template);
+}
+
+function usesAgyRunnerSlots(s: Pick<WorkerLaunchConfig, 'command'>, claim: RemoteClaim): boolean {
+  const effectiveRunner = claim.binding?.target?.runner ?? claim.runner;
+  return (
+    effectiveRunner === 'agy' &&
+    (!s.command ||
+      s.command === 'agy' ||
+      s.command.includes('{agyBrief}') ||
+      s.command.includes('{agyAddDir}') ||
+      s.command.includes('{agySettings}'))
+  );
 }
 
 /** Build the command and child environment for a remote `command` agent. */
@@ -130,7 +145,58 @@ export async function agentRunOf(
   resolveConfig?: (cwd: string, env: Record<string, string | undefined>) => Promise<Record<string, unknown>>,
 ): Promise<AgentRun> {
   const shim = s.shim ?? shimCommand();
-  const facts = { bound: claim.binding !== undefined, runner: claim.binding?.target?.runner ?? claim.runner, ...(claim.opencode?.profile ? { profile: claim.opencode.profile } : {}) };
+  const effectiveRunner = claim.binding?.target?.runner ?? claim.runner;
+  if (usesAgyRunnerSlots(s, claim)) {
+    const blk = claim.harness?.kind === 'agy' ? claim.harness : undefined;
+    const baseEnv = agentEnv(s, claim, clone);
+    const cleanBase: Record<string, string> = {};
+    for (const [k, v] of Object.entries(baseEnv)) if (v !== undefined) cleanBase[k] = v;
+    const prep = await prepareAgyLaunch({
+      launch: {
+        worktree: clone,
+        launchId: claim.launchId,
+        taskId: claim.taskId,
+        token: claim.token,
+        model: claim.model,
+        effort: (claim.effort ?? undefined) as Launch['effort'],
+      },
+      env: cleanBase,
+      retryWindowMs: blk?.retryWindowMs ?? s.retryWindowMs,
+      maxWaitMs: blk?.maxWaitMs ?? 3_600_000,
+      allowedTools: blk?.allowedTools ?? [],
+      checkCommand: typeof claim.brief?.['checkCommand'] === 'string' ? claim.brief['checkCommand'] : undefined,
+      briefMarkdown: claim.briefMarkdown ?? '',
+      shim,
+      extraShimEnv: { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: claim.branch, ...sshEnv() },
+    });
+    const template = !s.command || s.command === 'agy' ? DEFAULT_AGY_COMMAND : s.command;
+    const cmd = composeAgyCommand(
+      {
+        worktree: clone,
+        launchId: claim.launchId,
+        taskId: claim.taskId,
+        model: claim.model,
+        effort: (claim.effort ?? undefined) as Launch['effort'],
+      },
+      {
+        template,
+        settings: blk?.settings as AgySettings | undefined,
+        paths: prep.paths,
+        settingsJson: prep.settingsJson,
+        selection: prep.selection,
+      },
+    );
+    const childEnv: Record<string, string | undefined> = { ...prep.env };
+    for (const k of Object.keys(childEnv)) if (childEnv[k] === undefined || childEnv[k] === '') delete childEnv[k];
+    return {
+      command: cmd,
+      env: childEnv,
+      shimRegistered: true,
+      shimAnnounces: isAnnouncingShim(shim),
+      cleanup: () => cleanupAgyLaunch(clone, claim.launchId),
+    };
+  }
+  const facts = { bound: claim.binding !== undefined, runner: effectiveRunner, ...(claim.opencode?.profile ? { profile: claim.opencode.profile } : {}) };
   if (!claimNeedsOpenCodeRoute(facts)) {
     const env = agentEnv(s, claim, clone);
     return {
@@ -162,8 +228,8 @@ export async function agentRunOf(
   return { command: done.command, env: done.env, shimRegistered: true, shimAnnounces: isAnnouncingShim(shim) };
 }
 
-function classifyRemoteLog(kind: string | undefined, text: string) {
-  return classifyFailureByKind(kind, text);
+function classifyRemoteLog(kind: string | undefined, text: string, exitCode?: number) {
+  return classifyFailureByKind(kind, text, exitCode);
 }
 
 /** Execute one claimed launch from clone preparation to release or report verdict. */
@@ -285,6 +351,8 @@ async function workClaimed(
     log('agent-exit', claim);
   } catch (e) {
     log('agent-error', claim, e instanceof Error ? e.message : String(e));
+  } finally {
+    await run?.cleanup?.();
   }
   await stopHeartbeat();
   const relayed = await relayFallback(call, claim, clone, t);
@@ -334,7 +402,7 @@ function heldReleaseReason(
   const workers = Array.isArray(statusBody['workers']) ? (statusBody['workers'] as Array<Record<string, unknown>>) : [];
   const entry = workers.find((w) => w['id'] === s.workerId && w['launchId'] === claim.launchId);
   if (!entry || entry['shimReady'] !== false) return 'the agent exited without a report';
-  const rawFailure = classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, logText);
+  const rawFailure = classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, logText, exitCode);
   const resolved = resolveShimStartupFailure(rawFailure, {
     reported: false,
     native: Boolean(entry['native']),
@@ -415,10 +483,14 @@ async function writeLaunchFiles(s: WorkerLaunchConfig, claim: RemoteClaim, clone
   const dir = path.join(clone, ORCH_DIR);
   await writeFile(path.join(dir, 'brief.md'), claim.briefMarkdown ?? '', 'utf8');
   await writeFile(path.join(dir, 'brief.json'), `${JSON.stringify({ ...(claim.brief ?? {}), worktree: clone }, null, 2)}\n`, 'utf8');
+  const mcpPath = path.join(dir, 'mcp.json');
+  if (s.agent === 'command' && usesAgyRunnerSlots(s, claim)) {
+    await rm(mcpPath, { force: true });
+    return;
+  }
   const shim = s.shim ?? shimCommand();
   const remote = { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: claim.branch, ...sshEnv() };
   const mcp = { mcpServers: { orchestrator: { command: shim.command, args: shim.args, env: shimEnv(claim, { ORCH_API: s.api }, s.retryWindowMs, remote) } } };
-  const mcpPath = path.join(dir, 'mcp.json');
   await writeFile(mcpPath, JSON.stringify(mcp, null, 2), { encoding: 'utf8', mode: 0o600 });
   await chmod(mcpPath, 0o600);
 }

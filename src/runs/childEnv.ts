@@ -232,8 +232,34 @@ export const GIT_IDENTITY_ENV: readonly string[] = ['GIT_AUTHOR_NAME', 'GIT_AUTH
 /** The git transport's credential pointers: never a key's value, only a command naming a mounted key file, or the ssh-agent socket. */
 export const GIT_SSH_ENV: readonly string[] = ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_SSH_VARIANT', 'SSH_AUTH_SOCK'];
 
-/** The agent CLIs' own configuration and model credentials (Claude Code, Codex, OpenCode). Agents only. */
-export const AGENT_ENV: readonly string[] = ['ANTHROPIC_*', 'CLAUDE_CODE_*', 'CLAUDE_CONFIG_DIR', 'DISABLE_AUTOUPDATER', 'OPENAI_*', 'CODEX_*', 'OPENCODE_*', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'];
+/** Exact environment variable names read by Google Antigravity (`agy` 1.5.13). No wildcards. */
+export const AGY_AGENT_ENV: readonly string[] = [
+  'AGY_CLI_DISABLE_AUTO_UPDATE',
+  'AGY_ACCOUNT',
+  'AGY_ADC_AUTH',
+  'AGY_LLM_GATEWAY_MODELS',
+  'ANTIGRAVITY_PROJECT_ID',
+  'ANTIGRAVITY_CONFIG_REL_DIR',
+  'ANTIGRAVITY_EXECUTABLE_DATA_DIR',
+  'GEMINI_API_KEY',
+];
+
+/** The agent CLIs' own configuration and model credentials (Claude Code, Codex, OpenCode, Antigravity). Agents only. */
+export const AGENT_ENV: readonly string[] = [
+  'ANTHROPIC_*',
+  'CLAUDE_CODE_*',
+  'CLAUDE_CONFIG_DIR',
+  'DISABLE_AUTOUPDATER',
+  'OPENAI_*',
+  'CODEX_*',
+  'OPENCODE_*',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'XDG_RUNTIME_DIR',
+  ...AGY_AGENT_ENV,
+];
 
 /** The built-in allowlist of each channel; the configured names (`runner.env`, `verifier.env`, `git.env`) are added to it. */
 export const DEFAULT_ENV_ALLOW: Readonly<Record<EnvChannel, readonly string[]>> = {
@@ -253,6 +279,8 @@ export const CHECK_DENIED_ENV: readonly string[] = [
   'OPENROUTER_*',
   'CODEX_*',
   'OPENCODE_*',
+  'AGY_*',
+  'ANTIGRAVITY_*',
   'GEMINI_*',
   'GOOGLE_API_KEY',
   'AWS_*',

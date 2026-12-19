@@ -61,7 +61,7 @@ function defaults(unconfirmed: Partial<Record<RunnerKind, ('model' | 'effort')[]
     modelConfirmed: !unconfirmed[k]?.includes('model'),
     effortConfirmed: !unconfirmed[k]?.includes('effort'),
   });
-  return { 'claude-code': d('claude-code'), codex: d('codex'), opencode: d('opencode') };
+  return { 'claude-code': d('claude-code'), codex: d('codex'), opencode: d('opencode'), agy: d('agy') };
 }
 
 function input(task: TaskSelectors, opts: { mode?: RunMode; policy?: Json; worker?: ExecutionProfile; runKind?: RunnerKind; defaults?: Record<RunnerKind, SourceDefault>; bindingKey?: string } = {}): ProfileResolutionInput {

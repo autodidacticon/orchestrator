@@ -15,8 +15,8 @@ Rendered without a .Capabilities check, so helm template works with no KEDA CRDs
 {{- end }}
 {{- $runners := $as.worker.runners | default list }}
 {{- range $runners }}
-{{- if not (has . (list "claude-code" "codex" "opencode")) }}
-{{- fail (printf "autoscaling.worker.runners: %q is not a runner kind (claude-code, codex, opencode)" .) }}
+{{- if not (has . (list "claude-code" "codex" "opencode" "agy")) }}
+{{- fail (printf "autoscaling.worker.runners: %q is not a runner kind (claude-code, codex, opencode, agy)" .) }}
 {{- end }}
 {{- end }}
 {{- /* Only remote launches: a worker pod claims with access remote. */}}

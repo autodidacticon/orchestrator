@@ -5,6 +5,7 @@ import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { composeBrief } from '../brief/compose.js';
 import type { Id } from '../graph/model.js';
+import { cleanupAgyLaunch } from '../runner/agy.js';
 import type { Launch } from '../state/store.js';
 import { existsSync } from 'node:fs';
 import { dirtyFiles, git, LocalTagConflictError, refExists, revParse, tagIdempotent, worktreeAdd, worktreeList, worktreeReattach, worktreeRemove } from './git.js';
@@ -120,6 +121,7 @@ export class GitWorkspace implements Workspace {
 
   /** Never throws; false when the worktree is still on disk or registered after the attempts (see worktreeRemove). */
   async remove(launch: Launch, opts: RemoveOptions = {}): Promise<boolean> {
+    if (launch.runner === 'agy') await cleanupAgyLaunch(launch.worktree, launch.launchId);
     return worktreeRemove(this.repo, launch.worktree, opts);
   }
 

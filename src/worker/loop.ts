@@ -432,7 +432,7 @@ finished. Environment:
   ORCH_WORKER_IDLE_EXIT_MS   exit 0 after this long with nothing claimed (default 0, never); the time does not count while work for the worker's kinds is being prepared, worked or verified (it does with ORCH_WORKER_TASK)
   ORCH_WORKER_TASK           claim only this task id (default: any task)
   ORCH_WORKER_RUNNER         claim only launches of this runner kind, or of a comma-separated list
-                             of kinds (claude-code, codex, opencode); default: every runner kind
+                             of kinds (claude-code, codex, opencode, agy); default: every runner kind
   ORCH_WORKER_MAX_LAUNCHES   exit 0 after this many launches (default 0, never)
   ORCH_WORKER_EXECUTION_PROFILE
                              the JSON execution profile of the agent command this loop runs

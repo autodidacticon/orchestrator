@@ -81,6 +81,7 @@ export interface BriefRunner {
   /** Set for codex only (codexNetworkAccess); false means the worker's commands cannot reach the network. */
   networkAccess?: boolean;
   permission?: { mode: OpenCodePermission; bashPatterns?: string[] };
+  agyBashPatterns?: string[];
 }
 
 /**

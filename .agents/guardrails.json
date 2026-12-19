@@ -47,6 +47,7 @@
     ],
     "feature_public_entrypoints": [
       "adapter",
+      "agy",
       "api",
       "auth",
       "branch",
@@ -162,10 +163,12 @@
           "src/verifier/**",
           "src/runner/subprocess.*",
           "src/runner/adapter.*",
+          "src/runner/adapter-runner.*",
           "src/runner/supervisor.*",
           "src/runner/claude-code.*",
           "src/runner/codex.*",
-          "src/runner/opencode.*"
+          "src/runner/opencode.*",
+          "src/runner/agy.*"
         ],
         "reason": "Graph rules, state transitions, scheduling and profile selection operate on models and store contracts."
       },

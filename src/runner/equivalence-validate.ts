@@ -3,6 +3,7 @@
  * Re-exported by `src/runner/equivalence.ts`. See specs/model-selection "Profile equivalence policy".
  */
 import { z } from 'zod';
+import { AGY_SERVING_PROVIDER, agyKnownAuthorOf } from './agy-parse.js';
 import {
   type AllowedTarget,
   allowedTargetSchema,
@@ -52,7 +53,21 @@ function routeIssues(
   const policy = t.endpointPolicy === undefined ? undefined : policies?.get(t.endpointPolicy);
   const gatewayAuthor = (GATEWAY_PROVIDERS as readonly string[]).includes(t.author) || (policy?.route === 'gateway' && policy.servingProvider === t.author);
   if (gatewayAuthor) out.push({ path: [...path, authorKey], message: `${t.author} is a serving gateway, never a model author` });
-  if (t.runner !== 'opencode') {
+  if (t.runner === 'agy') {
+    if (t.servingProvider !== AGY_SERVING_PROVIDER) {
+      out.push({ path: [...path, 'servingProvider'], message: `an agy target names servingProvider ${JSON.stringify(AGY_SERVING_PROVIDER)}` });
+    }
+    if (t.endpointPolicy !== undefined) out.push({ path: [...path, 'endpointPolicy'], message: 'agy has no endpointPolicy; endpointPolicy is for opencode' });
+    if (t.model !== undefined) {
+      if (!isTargetModelFor('agy', t.model)) out.push({ path: [...path, 'model'], message: `${JSON.stringify(t.model)} is not an agy model` });
+      else {
+        const knownAuthor = agyKnownAuthorOf(t.model);
+        if (knownAuthor !== undefined && t.author !== knownAuthor) {
+          out.push({ path: [...path, authorKey], message: `${t.model} is ${knownAuthor}'s model, not ${t.author}'s` });
+        }
+      }
+    }
+  } else if (t.runner !== 'opencode') {
     const expected = RUNNER_AUTHOR[t.runner];
     if (expected !== undefined && t.author !== expected) out.push({ path: [...path, authorKey], message: `${t.runner} executes ${expected} models, not ${t.author}` });
     if (expected !== undefined && t.servingProvider !== undefined) {

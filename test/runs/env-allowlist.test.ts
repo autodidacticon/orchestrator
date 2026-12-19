@@ -11,6 +11,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { configSchema } from '../../src/config.js';
 import {
+  AGENT_ENV,
+  AGY_AGENT_ENV,
   allowedEnv,
   CHECK_DENIED_ENV,
   childEnv,
@@ -126,7 +128,32 @@ describe('allowlists by channel', () => {
     for (const p of DEFAULT_ENV_ALLOW.verifier) expect(matchesAny(p.replace('*', 'X'), CHECK_DENIED_ENV), p).toBe(false);
     expect(matchesAny('NPM_TOKEN', CHECK_DENIED_ENV)).toBe(true);
     expect(matchesAny('STRIPE_API_KEY', CHECK_DENIED_ENV)).toBe(true);
+    expect(matchesAny('AGY_ACCOUNT', CHECK_DENIED_ENV)).toBe(true);
+    expect(matchesAny('AGY_ANY_OTHER', CHECK_DENIED_ENV)).toBe(true);
+    expect(matchesAny('ANTIGRAVITY_PROJECT_ID', CHECK_DENIED_ENV)).toBe(true);
+    expect(matchesAny('ANTIGRAVITY_RANDOM', CHECK_DENIED_ENV)).toBe(true);
+    expect(matchesAny('GEMINI_API_KEY', CHECK_DENIED_ENV)).toBe(true);
     expect(matchesAny('PATH', CHECK_DENIED_ENV)).toBe(false);
+  });
+
+  it('agy agent environment lists only exact probed variable names with no AGY_* or ANTIGRAVITY_* wildcard', () => {
+    expect(AGY_AGENT_ENV).toEqual([
+      'AGY_CLI_DISABLE_AUTO_UPDATE',
+      'AGY_ACCOUNT',
+      'AGY_ADC_AUTH',
+      'AGY_LLM_GATEWAY_MODELS',
+      'ANTIGRAVITY_PROJECT_ID',
+      'ANTIGRAVITY_CONFIG_REL_DIR',
+      'ANTIGRAVITY_EXECUTABLE_DATA_DIR',
+      'GEMINI_API_KEY',
+    ]);
+    for (const entry of AGY_AGENT_ENV) expect(entry).not.toContain('*');
+    expect(AGENT_ENV).not.toContain('AGY_*');
+    expect(AGENT_ENV).not.toContain('ANTIGRAVITY_*');
+    expect(matchesAny('AGY_RANDOM_VAR', AGENT_ENV)).toBe(false);
+    expect(matchesAny('ANTIGRAVITY_RANDOM_VAR', AGENT_ENV)).toBe(false);
+    expect(matchesAny('AGY_ACCOUNT', AGENT_ENV)).toBe(true);
+    expect(matchesAny('ANTIGRAVITY_PROJECT_ID', AGENT_ENV)).toBe(true);
   });
 
   it('withholding still removes an allowlisted store variable on a daemon that withholds', () => {

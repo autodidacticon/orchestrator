@@ -221,6 +221,12 @@ export function parseSetFlags(flags: readonly string[], kind?: RunnerKind): Over
       out[ns] = { ...(isObject(out[ns]) ? out[ns] : {}), [leafKey]: raw === 'true' };
       continue;
     }
+    if (key === 'agy.printTimeoutSec') {
+      const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
+      if (!Number.isSafeInteger(n)) throw new Error(`--set agy.printTimeoutSec expects non-negative seconds as decimal digits, not ${JSON.stringify(raw)}`);
+      out['agy'] = { ...(isObject(out['agy']) ? out['agy'] : {}), printTimeoutSec: n };
+      continue;
+    }
     if (DOTTED_KEYS.includes(key)) {
       const [ns, leafKey] = key.split('.') as [RunnerNamespace, string];
       if (!raw.trim()) throw new Error(`--set ${key} expects a non-empty value`);

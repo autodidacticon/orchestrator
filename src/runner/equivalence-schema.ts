@@ -149,7 +149,7 @@ export const sourceIdentitySchema = z
     model: safeId,
     runner: runnerSchema,
     role: roleSchema.optional(),
-    harnessIds: z.object({ 'claude-code': z.string(), codex: z.string(), opencode: z.array(z.string()) }).partial().strict().default({}),
+    harnessIds: z.object({ 'claude-code': z.string(), codex: z.string(), opencode: z.array(z.string()), agy: z.union([z.string(), z.array(z.string())]) }).partial().strict().default({}),
   })
   .strict();
 export type SourceIdentity = z.infer<typeof sourceIdentitySchema>;

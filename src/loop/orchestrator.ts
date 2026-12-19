@@ -120,7 +120,7 @@ import type { ToolchainRecord } from '../toolchain/detect.js';
 import { PUSH_REFUSED, pushRetryDue, recordPushRetry } from '../verify/push-retry.js';
 import { renewVerifyLeases, verifyJobChanged, wakeVerifyWaiters } from '../verify/claims.js';
 import { type KindWork, type WorkCounts, type WorkRunFacts, workByKindOf, workVerdict } from './verdict.js';
-import { claimRunnerBlocks, claimSettingsOf } from './claim-harness.js';
+import { claimRunnerBlocks, claimSettingsOf, kindDefaultsOf, runnerTemplatesOf, sourceDefaultsOf } from './claim-harness.js';
 
 /** The triggers that remove a task's prepare retry entry. See specs/pull-runner "Prepare failure limit". */
 const PREPARE_RETRY_RESETS: ReadonlySet<string> = new Set(['unblock', 'reopen', 'uncancel', 'cascade']);
@@ -1014,8 +1014,8 @@ export class Orchestrator implements OrchestratorCore {
     const eff = this.effective();
     const policy = eff.profileEquivalence.value;
     const portable = policy.mode === 'pull-equivalent' && (mode ?? this.effectiveMode()) === 'pull';
-    const { claude, codex, opencode } = eff.config.runner;
-    return exactSelection(payload, eff.kind.value, { 'claude-code': claude, codex, opencode }, portable ? policy : undefined);
+    const defaults = kindDefaultsOf(eff.config);
+    return exactSelection(payload, eff.kind.value, defaults, portable ? policy : undefined);
   }
 
   // ---- profile hold (specs/model-selection "Profile hold at admission") ----
@@ -1120,11 +1120,7 @@ export class Orchestrator implements OrchestratorCore {
       const r = raw.runners[kind];
       return r === undefined ? 'none' : r instanceof SubprocessRunner ? 'command' : 'other';
     };
-    const templates: Record<RunnerKind, string> = {
-      'claude-code': cfg.runnerCommand,
-      codex: cfg.runner.codex.command ?? DEFAULT_CODEX_COMMAND,
-      opencode: cfg.runner.opencode.command ?? DEFAULT_OPENCODE_COMMAND,
-    };
+    const templates = runnerTemplatesOf(cfg);
     return RUNNER_KINDS.map((runner) => ({ runner, adapter: adapterOf(runner), template: templates[runner], pathEnv }));
   }
 
@@ -1172,7 +1168,7 @@ export class Orchestrator implements OrchestratorCore {
       policy: eff.profileEquivalence.value,
       task: this.payloadOf(this.requireNode(taskId)),
       runKind: eff.kind.value,
-      defaults: { 'claude-code': eff.config.runner.claude, codex: eff.config.runner.codex, opencode: eff.config.runner.opencode },
+      defaults: kindDefaultsOf(eff.config),
       candidates,
     });
     return { alternatives: r.alternatives, unmapped: r.unmapped };
@@ -1322,6 +1318,10 @@ export class Orchestrator implements OrchestratorCore {
           ? { sandbox: eff.config.runner.codex.sandbox, networkAccess: codexNetworkAccess(eff.config.runner.codex.sandbox, eff.config.runner.codex.networkAccess) }
           : {}),
         ...(runnerOf(launch) === 'opencode' ? { permission: this.openCodePermissionFor() } : {}),
+        ...(runnerOf(launch) === 'agy'
+          ? {
+              agyBashPatterns: [...new Set(['git *', ...bashPatterns(this.openCodeAllowedTools())])] }
+          : {}),
       },
     };
   }
@@ -2878,7 +2878,7 @@ export class Orchestrator implements OrchestratorCore {
       matrixDigest: facts.matrixDigest,
       task: this.payloadOf(this.requireNode(taskId)),
       runKind: eff.kind.value,
-      defaults: { 'claude-code': leaf('claude-code', eff.config.runner.claude), codex: leaf('codex', eff.config.runner.codex), opencode: leaf('opencode', eff.config.runner.opencode) },
+      defaults: sourceDefaultsOf(eff.config, leaf),
       worker: profile,
       bindingKey,
     });

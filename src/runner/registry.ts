@@ -35,6 +35,7 @@ export interface BriefRuleContext {
   sandbox?: CodexSandbox;
   networkAccess?: boolean;
   permission?: { mode: OpenCodePermission; bashPatterns?: readonly string[] };
+  agyBashPatterns?: readonly string[];
 }
 
 export interface RunnerBriefDescriptor {
@@ -211,7 +212,48 @@ const opencodeDescriptor: RunnerDescriptor<'opencode', 'opencode'> = {
   },
 };
 
-export const RUNNER_DESCRIPTORS = [claudeDescriptor, codexDescriptor, opencodeDescriptor] as const;
+const agyDescriptor: RunnerDescriptor<'agy', 'agy'> = {
+  kind: 'agy',
+  namespace: 'agy',
+  program: 'agy',
+  label: 'agy',
+  workLoop: true,
+  needsDerivedTools: true,
+  defaultModel: 'gemini-4-neon',
+  defaultEffort: 'medium',
+  effortLevels: ['low', 'medium', 'high', 'xhigh'],
+  effortFallback: { max: 'xhigh', ultra: 'xhigh' },
+  modelPattern: MODEL_PATTERN,
+  modelMessage: `an agy model is ${MODEL_SHAPE}`,
+  overrideLeaves: ['model', 'effort', 'commit', 'command', 'printTimeoutSec'],
+  booleanSetLeaves: [],
+  artifactFiles: [],
+  workPreamble: {
+    who: "an Antigravity (agy) worker started by the orchestrator's work loop",
+    tools: 'the orchestrator MCP server\'s tools via call_mcp_tool (ServerName "orchestrator", ToolName heartbeat, report, block, inbox, log)',
+  },
+  defaultCommit: (b) => (b['commit'] === 'daemon' ? 'daemon' : 'agent'),
+  brief: {
+    markers: [
+      '- You run with Antigravity (agy) permission rules in force',
+      "- Call these operations through the `orchestrator` MCP server's tools via `call_mcp_tool`",
+    ],
+    diagnosisScope: 'permission rules',
+    definitionOfDoneRules: () => [],
+    workspaceRules: (ctx) => {
+      const patterns = [...new Set([...(ctx.agyBashPatterns?.length ? ctx.agyBashPatterns : ['git *']), ...checkCommandPatterns(ctx.checkCommand)])];
+      return [
+        '- You run with Antigravity (agy) permission rules in force: an explicitly denied action returns a permission error (ask with a `needsAccess` question naming the command rather than retrying it), while an unlisted command ends the turn as `permissionDenied`.',
+        `- If the orchestrator spawned you, the rules allow \`read_file\` and \`write_file\` inside this worktree, the \`orchestrator\` MCP tools, and these shell commands: ${patterns.map((p) => `\`${p}\``).join(', ')}. A worker holding a claimed launch runs under its own permissions instead.`,
+      ];
+    },
+    reportingRules: () => [
+      '- Call these operations through the `orchestrator` MCP server\'s tools via `call_mcp_tool` (`ServerName: "orchestrator"`, `ToolName: "heartbeat" | "report" | "block" | "inbox" | "log"`). Prefer them to calling the API below from a command; use the fallback file only when both fail.',
+    ],
+  },
+};
+
+export const RUNNER_DESCRIPTORS = [claudeDescriptor, codexDescriptor, opencodeDescriptor, agyDescriptor] as const;
 
 export type RegisteredRunnerDescriptor = (typeof RUNNER_DESCRIPTORS)[number];
 export type RunnerKind = RegisteredRunnerDescriptor['kind'];
@@ -221,12 +263,14 @@ export const RUNNER_KINDS = RUNNER_DESCRIPTORS.map((d) => d.kind) as unknown as 
   typeof claudeDescriptor.kind,
   typeof codexDescriptor.kind,
   typeof opencodeDescriptor.kind,
+  typeof agyDescriptor.kind,
 ];
 
 export const RUNNER_NAMESPACES = RUNNER_DESCRIPTORS.map((d) => d.namespace) as unknown as readonly [
   typeof claudeDescriptor.namespace,
   typeof codexDescriptor.namespace,
   typeof opencodeDescriptor.namespace,
+  typeof agyDescriptor.namespace,
 ];
 
 export const WORK_LOOP_RUNNER_KINDS = RUNNER_DESCRIPTORS.filter((d) => d.workLoop).map((d) => d.kind) as readonly RunnerKind[];

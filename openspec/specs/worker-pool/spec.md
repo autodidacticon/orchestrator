@@ -411,3 +411,10 @@ With `ORCH_GIT_SSH_KEY_FILE` set, the worker loop SHALL give its git commands, i
 #### Scenario: Supervisor and kind usage parser handle non-Claude output
 - **WHEN** a supervised worker process exceeds its silence limit under fake time, or exits after printing `codex` or `opencode` JSONL usage in `orchestrator-worker`
 - **THEN** the supervisor signals the process group after the configured silence window (excluding clock gaps), and `usagePostBody` extracts the runner kind's token counts
+
+### Requirement: Remote signed-in `orchestrator-worker` `agy` execution and chart runner kind list
+`orchestrator-worker` (`ORCH_ACCESS=remote`, `ORCH_WORKER_RUNNER=agy`) SHALL execute remote `agy` claims in prepared clones on a signed-in host using `<clone>_zz_agy/<launchId>` and `<clone>_agy_state/<launchId>`, and the Helm chart `autoscaling.worker.runners` validation list SHALL include `agy` while keeping container/KEDA `GEMINI_API_KEY` worker images out of scope (`unverified`).
+
+#### Scenario: Remote `orchestrator-worker` runs `agy` in a clone and chart accepts `agy` in `autoscaling.worker.runners`
+- **WHEN** `orchestrator-worker` claims a remote `agy` launch or `helm template` renders `autoscaling.worker.runners` containing `agy`
+- **THEN** `orchestrator-worker` registers the remote shim (`ORCH_ACCESS=remote`) via `<clone>_zz_agy/<launchId>`, parses and posts `agy` usage, cleans up external scratch directories, and `helm template` accepts `agy` as a valid runner kind

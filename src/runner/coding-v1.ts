@@ -254,7 +254,7 @@ export interface AliasRegistry {
   selectors: ReadonlyMap<string, { canonical: string; runner: RunnerKind }>;
 }
 
-const emptyIds = (): Record<RunnerKind, string[]> => ({ 'claude-code': [], codex: [], opencode: [] });
+const emptyIds = (): Record<RunnerKind, string[]> => ({ 'claude-code': [], codex: [], opencode: [], agy: [] });
 
 /**
  * The bundled aliases plus a policy's `aliases` additions. An addition may restate a bundled identity or register
@@ -355,7 +355,10 @@ export function sameAuthorModel(source: IdentifiedSource, route: Route): Lookup<
 export function roleCell(role: WorkloadRole, route: Route, selected: readonly TargetCell[], inventoryModels?: readonly string[]): Lookup<TargetCell> {
   const chosen = selected.find((c) => c.role === role && sameRoute(c, route));
   if (chosen) return { ok: true, value: chosen };
-  if (route.runner !== 'opencode') return { ok: true, value: referenceTargetCell(role, route.runner) };
+  if (route.runner === 'claude-code' || route.runner === 'codex') return { ok: true, value: referenceTargetCell(role, route.runner) };
+  if (route.runner === 'agy') {
+    return { ok: false, reason: 'missing-cell', detail: `coding-v1 defines no bundled ${role} cell for agy` };
+  }
   const candidates = [
     ...(route.servingProvider === 'anthropic' && route.endpointPolicy ? [opencodeAnthropicTargetCell(role, route.endpointPolicy)] : []),
     ...(route.servingProvider === 'openrouter' && route.endpointPolicy

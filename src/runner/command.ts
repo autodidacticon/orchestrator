@@ -33,6 +33,13 @@ export const DEFAULT_CODEX_COMMAND = `codex exec --json {ephemeral} {ignoreUserC
 export const VARIANT_SLOT = '{variant}';
 export const DEFAULT_OPENCODE_COMMAND = `opencode run --format json {pure} --print-logs --log-level WARN -m ${MODEL_SLOT} ${VARIANT_SLOT} < {brief}`;
 
+export const AGY_EFFORT_SLOT = '{agyEffort}';
+export const AGY_ADD_DIR_SLOT = '{agyAddDir}';
+export const AGY_SETTINGS_SLOT = '{agySettings}';
+export const AGY_BRIEF_SLOT = '{agyBrief}';
+export const PRINT_TIMEOUT_SLOT = '{printTimeout}';
+export const DEFAULT_AGY_COMMAND = `agy --model ${MODEL_SLOT} ${AGY_EFFORT_SLOT} --input-format stream-json --output-format stream-json --print-timeout ${PRINT_TIMEOUT_SLOT} --disable-slash-commands --add-dir ${AGY_ADD_DIR_SLOT} --settings ${AGY_SETTINGS_SLOT} < ${AGY_BRIEF_SLOT}`;
+
 export function hasAllowedToolsSlot(template: string): boolean {
   return template.includes(ALLOWED_TOOLS_SLOT);
 }
@@ -42,7 +49,7 @@ export function hasModelSlot(template: string): boolean {
 }
 
 export function hasEffortSlot(template: string): boolean {
-  return template.includes(EFFORT_SLOT) || template.includes(VARIANT_SLOT);
+  return template.includes(EFFORT_SLOT) || template.includes(VARIANT_SLOT) || template.includes(AGY_EFFORT_SLOT);
 }
 
 /**

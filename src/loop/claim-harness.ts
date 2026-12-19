@@ -3,9 +3,10 @@
  * See specs/pull-runner "Claim" and specs/worker-runners "Runner descriptor registry and harness adapter".
  */
 import type { Config } from '../config.js';
+import { DEFAULT_AGY_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from '../runner/command.js';
 import { openCodePermission } from '../runner/opencode.js';
-import { descriptorOf } from '../runner/registry.js';
-import type { RunnerKind } from '../runner/selection.js';
+import { descriptorOf, RUNNER_DESCRIPTORS } from '../runner/registry.js';
+import type { Effort, RunnerKind } from '../runner/selection.js';
 import type { Launch } from '../state/store.js';
 
 export interface ClaimHarnessInput {
@@ -81,6 +82,39 @@ export function claimRunnerBlocks(input: ClaimHarnessInput): Record<string, unkn
         }
       : {}),
     ...(kind === 'claude-code' && b ? { claudeCode: profile } : {}),
+  };
+}
+
+/** Per-kind `{ model, effort }` defaults from a resolved `Config`. */
+export function kindDefaultsOf(cfg: Pick<Config, 'runner'>): Record<RunnerKind, { model: string; effort: Effort }> {
+  const out = {} as Record<RunnerKind, { model: string; effort: Effort }>;
+  for (const d of RUNNER_DESCRIPTORS) {
+    const block = cfg.runner[d.namespace] as { model: string; effort: Effort };
+    out[d.kind] = { model: block.model, effort: block.effort };
+  }
+  return out;
+}
+
+/** Per-kind `SourceDefault` map derived through `leafFn(kind, { model, effort })`. */
+export function sourceDefaultsOf<T>(
+  cfg: Pick<Config, 'runner'>,
+  leafFn: (kind: RunnerKind, d: { model: string; effort: Effort }) => T,
+): Record<RunnerKind, T> {
+  const out = {} as Record<RunnerKind, T>;
+  for (const d of RUNNER_DESCRIPTORS) {
+    const block = cfg.runner[d.namespace] as { model: string; effort: Effort };
+    out[d.kind] = leafFn(d.kind, block);
+  }
+  return out;
+}
+
+/** Per-kind command template in force for spawn-runner availability probes. */
+export function runnerTemplatesOf(cfg: Pick<Config, 'runnerCommand' | 'runner'>): Record<RunnerKind, string> {
+  return {
+    'claude-code': cfg.runnerCommand,
+    codex: cfg.runner.codex.command ?? DEFAULT_CODEX_COMMAND,
+    opencode: cfg.runner.opencode.command ?? DEFAULT_OPENCODE_COMMAND,
+    agy: cfg.runner.agy.command ?? DEFAULT_AGY_COMMAND,
   };
 }
 

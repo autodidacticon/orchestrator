@@ -4,12 +4,13 @@
  */
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { chmod, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 export const PACKAGE_NAME = '@autodidacticon/orchestrator';
-export const RUNNER_KINDS = ['codex', 'opencode'];
+export const RUNNER_KINDS = ['codex', 'opencode', 'agy'];
 export const DEFAULT_RUNNER = 'codex';
 export const WAKE_KINDS = 'launch.claimable,launch.ended,launch.released';
 export const DEFAULT_MAX_SILENCE_MS = 45 * 60_000;
@@ -330,6 +331,10 @@ const WORK_PREAMBLE_FALLBACK = {
     who: "an OpenCode worker started by the orchestrator's work loop",
     tools: "the orchestrator MCP server's tools (orchestrator_heartbeat, orchestrator_report, orchestrator_block, orchestrator_inbox, orchestrator_log)",
   },
+  agy: {
+    who: "an Antigravity (agy) worker started by the orchestrator's work loop",
+    tools: 'the orchestrator MCP server\'s tools via call_mcp_tool (ServerName "orchestrator", ToolName heartbeat, report, block, inbox, log)',
+  },
 };
 
 export function workerPreamble(c, workerId, kind = DEFAULT_RUNNER, preambleMeta) {
@@ -407,6 +412,59 @@ export function makeAdapter(kind, mod, worker = {}) {
       classifyFailure: classifyOpenCodeFailure,
     };
   }
+  if (kind === 'agy') {
+    const { prepareAgyLaunch, composeAgyCommand, cleanupAgyLaunch, formatAgyBriefEnvelope, parseAgyUsage, classifyAgyFailure } = mod;
+    const prepared = new Map();
+    return {
+      kind,
+      label: 'agy',
+      shimAnnounces: worker.shim?.announces !== false,
+      block: (c) => claimHarnessBlock(c, 'agy'),
+      async prepare(launch, blk) {
+        const prep = await prepareAgyLaunch({
+          launch,
+          env: blk.env ?? {},
+          retryWindowMs: blk.retryWindowMs ?? 60_000,
+          maxWaitMs: blk.maxWaitMs ?? 3_600_000,
+          allowedTools: blk.allowedTools ?? [],
+          checkCommand: launch.checkCommand,
+          ...(worker.shim ? { shim: worker.shim } : {}),
+        });
+        prepared.set(launch.launchId, prep);
+        return {
+          AGY_CLI_DISABLE_AUTO_UPDATE: prep.env.AGY_CLI_DISABLE_AUTO_UPDATE ?? '1',
+          ORCH_TOKEN: '',
+        };
+      },
+      async compose(launch, blk, _promptFile, fullPrompt) {
+        const prep = prepared.get(launch.launchId);
+        if (!prep) throw new Error(`agy launch ${launch.launchId} was not prepared before compose`);
+        if (typeof fullPrompt === 'string') {
+          await writeFile(prep.paths.briefFile, formatAgyBriefEnvelope(fullPrompt), { encoding: 'utf8', mode: 0o600 });
+          await chmod(prep.paths.briefFile, 0o600);
+        }
+        return composeAgyCommand(launch, {
+          template: blk.settings?.command,
+          settings: blk.settings,
+          paths: prep.paths,
+          settingsJson: prep.settingsJson,
+          selection: prep.selection,
+        });
+      },
+      started: (text, failure) =>
+        text.includes('"event":"init"') ||
+        text.includes('"event":"step_update"') ||
+        text.includes('"event":"agent_step"') ||
+        (Boolean(failure) && failure.reason !== 'exitBeforeTurn'),
+      parseUsage: parseAgyUsage,
+      classifyFailure: classifyAgyFailure,
+      async cleanup(launch) {
+        prepared.delete(launch.launchId);
+        await cleanupAgyLaunch(launch.worktree, launch.launchId);
+      },
+    };
+  }
+  if (kind !== 'codex') throw new Error(`unsupported work-loop runner kind ${kind}`);
   const { composeCodexCommand, writeCodexShimEnv, parseCodexUsage, classifyCodexFailure } = mod;
   return {
     kind,

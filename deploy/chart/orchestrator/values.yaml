@@ -252,8 +252,9 @@ autoscaling:
     threshold: 1
     # Demand above which KEDA activates the pool from zero.
     activationThreshold: 0
-    # Runner kinds whose demand counts (claude-code, codex, opencode); empty: every kind. Set it to the kinds the
-    # pool's image runs (worker.runnerKinds) when another pool serves the other kinds.
+    # Runner kinds whose demand counts (claude-code, codex, opencode, agy); empty: every kind. Set it to the kinds the
+    # pool's image runs (worker.runnerKinds) when another pool serves the other kinds. (Containerized agy worker pods
+    # under GEMINI_API_KEY in a scratch HOME are unverified and out of scope; signed-in remote hosts may run orchestrator-worker.)
     runners: []
     pollingInterval: 15
     # Seconds after the last active trigger before scaling to zero.

@@ -87,6 +87,16 @@ const opencodeOverridesSchema = z
   })
   .strict();
 
+const agyOverridesSchema = z
+  .object({
+    model: modelSchemaFor('agy').nullable().optional(),
+    effort: effortSchemaFor('agy').nullable().optional(),
+    commit: z.enum(COMMIT_POLICIES).nullable().optional(),
+    command: z.string().min(1).nullable().optional(),
+    printTimeoutSec: z.number().int().nonnegative().nullable().optional(),
+  })
+  .strict();
+
 /**
  * An override document: a value sets the key, null clears it. The stored document
  * keeps model and effort per kind under `claude`, `codex` and `opencode`; the flat
@@ -107,6 +117,7 @@ export const overridesSchema = z
     claude: claudeOverridesSchema.nullable().optional(),
     codex: codexOverridesSchema.nullable().optional(),
     opencode: opencodeOverridesSchema.nullable().optional(),
+    agy: agyOverridesSchema.nullable().optional(),
     budgets: z.object({ maxLaunchMs: limitMs.nullable().optional() }).strict().nullable().optional(),
     health: z.object({ stuckAfterMs: limitMs.nullable().optional(), stuckFailAfterMs: limitMs.nullable().optional() }).strict().nullable().optional(),
     /** The whole provider profile equivalence policy: never merged per leaf, so a value replaces the object and null restores the file or the default. */
@@ -175,6 +186,15 @@ export interface OpenCodeLeaves {
   snapshots: ConfigLeaf<boolean>;
 }
 
+/** The Antigravity (`agy`) runner's leaves, resolved whichever kind is in force. */
+export interface AgyLeaves {
+  model: ConfigLeaf<string>;
+  effort: ConfigLeaf<Effort>;
+  command: ConfigLeaf<string | undefined>;
+  commit: ConfigLeaf<CommitPolicy>;
+  printTimeoutSec: ConfigLeaf<number>;
+}
+
 export interface Resolved {
   config: Config;
   provenance: Provenance;
@@ -188,6 +208,7 @@ export interface Resolved {
   claude: ClaudeLeaves;
   codex: CodexLeaves;
   opencode: OpenCodeLeaves;
+  agy: AgyLeaves;
   /** The launch time budget in force. See specs/toolchain-discovery "Limit leaves in the resolved configuration record". */
   budgets: BudgetLeaves;
   /** The stuck limits in force. */
@@ -310,6 +331,7 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
   const claudeFile = fileRunner(fileRaw, 'claude');
   const codexFile = fileRunner(fileRaw, 'codex');
   const opencodeFile = fileRunner(fileRaw, 'opencode');
+  const agyFile = fileRunner(fileRaw, 'agy');
   const claudeModel = leaf(flat('claude-code').model ?? overrides.claude?.model, fileHas(claudeFile, 'model'), base.runner.claude.model, DEFAULTS.runner.claude.model, noFile);
   const claudeEffort = leaf<Effort>(flat('claude-code').effort ?? overrides.claude?.effort, fileHas(claudeFile, 'effort'), base.runner.claude.effort, DEFAULTS.runner.claude.effort, noFile);
   const c = base.runner.codex;
@@ -345,6 +367,16 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
     pure: leaf(undefined, fileHas(opencodeFile, 'pure'), oc.pure, od.pure, noFile),
     snapshots: leaf(undefined, fileHas(opencodeFile, 'snapshots'), oc.snapshots, od.snapshots, noFile),
   };
+  const ag = base.runner.agy;
+  const agd = DEFAULTS.runner.agy;
+  const ago = overrides.agy ?? {};
+  const agy: AgyLeaves = {
+    model: leaf(flat('agy').model ?? ago.model, fileHas(agyFile, 'model'), ag.model, agd.model, noFile),
+    effort: leaf<Effort>(flat('agy').effort ?? ago.effort, fileHas(agyFile, 'effort'), ag.effort, agd.effort, noFile),
+    command: leaf(ago.command, fileHas(agyFile, 'command'), ag.command, agd.command, noFile),
+    commit: leaf<CommitPolicy>(ago.commit, fileHas(agyFile, 'commit'), ag.commit, agd.commit, noFile),
+    printTimeoutSec: leaf(ago.printTimeoutSec, fileHas(agyFile, 'printTimeoutSec'), ag.printTimeoutSec, agd.printTimeoutSec, noFile),
+  };
   // The limits: argument over file over default. The file's nested blocks are read as written, and an override of 0 is an argument.
   const healthFile = fileLimits(fileRaw, 'health');
   const budgetsFile = fileLimits(fileRaw, 'budgets');
@@ -358,8 +390,9 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
   const profileEquivalence = profileEquivalenceLeaf(overrides.profileEquivalence, fileHas(fileRunnerBlock(fileRaw), 'profileEquivalence'), base.runner.profileEquivalence, noFile);
   const isCodex = kind.value === 'codex';
   const isOpenCode = kind.value === 'opencode';
-  const model = isCodex ? codex.model : isOpenCode ? opencode.model : claudeModel;
-  const effort = isCodex ? codex.effort : isOpenCode ? opencode.effort : claudeEffort;
+  const isAgy = kind.value === 'agy';
+  const model = isCodex ? codex.model : isOpenCode ? opencode.model : isAgy ? agy.model : claudeModel;
+  const effort = isCodex ? codex.effort : isOpenCode ? opencode.effort : isAgy ? agy.effort : claudeEffort;
   provenance.model = model.source;
   provenance.effort = effort.source;
 
@@ -376,7 +409,7 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
         applied: hasAllowedToolsSlot(runnerCommand),
       };
   provenance.allowedTools = 'composed';
-  const template = isCodex ? codex.command.value : isOpenCode ? opencode.command.value : runnerCommand;
+  const template = isCodex ? codex.command.value : isOpenCode ? opencode.command.value : isAgy ? agy.command.value : runnerCommand;
   const modelApplied = template === undefined ? true : hasModelSlot(template);
   const effortApplied = template === undefined ? true : hasEffortSlot(template);
 
@@ -402,6 +435,14 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
           permission: opencode.permission.value,
           dataDir: opencode.dataDir.value,
         },
+        agy: {
+          ...ag,
+          model: agy.model.value,
+          effort: agy.effort.value,
+          command: agy.command.value,
+          commit: agy.commit.value,
+          printTimeoutSec: agy.printTimeoutSec.value,
+        },
         profileEquivalence: profileEquivalence.value,
       },
       health: { ...base.health, stuckAfterMs: health.stuckAfterMs.value, stuckFailAfterMs: health.stuckFailAfterMs.value },
@@ -415,6 +456,7 @@ export function resolveLayers(inputs: ResolveInputs, overrides: Overrides = {}):
     claude,
     codex,
     opencode,
+    agy,
     budgets,
     health,
     profileEquivalence,
@@ -441,6 +483,7 @@ export interface ConfigReport {
     claude: ClaudeLeaves;
     codex: CodexLeaves;
     opencode: OpenCodeLeaves;
+    agy: AgyLeaves;
     budgets: BudgetLeaves;
     health: HealthLeaves;
     profileEquivalence: ProfileEquivalenceLeaf;
@@ -538,6 +581,7 @@ export function reportOf(resolved: Resolved, now: number): ConfigReport {
       claude: resolved.claude,
       codex: resolved.codex,
       opencode: resolved.opencode,
+      agy: resolved.agy,
       budgets: resolved.budgets,
       health: resolved.health,
       profileEquivalence: resolved.profileEquivalence,
