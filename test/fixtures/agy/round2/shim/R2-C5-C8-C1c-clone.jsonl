@@ -1,0 +1,9 @@
+{"t":1797701108771,"pid":90575,"event":"start","argv":["<repo>/test/fixtures/agy/announcing-shim.mjs","<scratch>/out/shim.jsonl","--block-sec","305","--orch-env-file","<scratch>/agy-env/l1.env"],"cwd":"<scratch>/var-cache/orchestrator/zzz-repo-123456789abc","envNames":["AGY_CLI_DISABLE_AUTO_UPDATE","HOME","LANG","PATH","PWD","SHLVL","TMPDIR","USER","__CF_USER_TEXT_ENCODING"],"values":{"ORCH_LAUNCH_ID":{"value":"l1","source":"envFile"},"ORCH_TOKEN":{"value":"orch-r2-token-c5c78d2b","source":"envFile"},"ORCH_API":{"value":"http://127.0.0.1:53614","source":"envFile"},"PROBE_MARKER":{"value":"from-orch-env-file","source":"envFile"}},"envFile":"<scratch>/agy-env/l1.env","chain":[{"pid":90575,"ppid":89690,"pgid":89690,"comm":"node"},{"pid":89690,"ppid":86757,"pgid":89690,"comm":"antigravity"},{"pid":86757,"ppid":86755,"pgid":86755,"comm":"node"},{"pid":86755,"ppid":57229,"pgid":86755,"comm":"zsh"},{"pid":57229,"ppid":57143,"pgid":57143,"comm":"language_server"},{"pid":57143,"ppid":1,"pgid":57143,"comm":"Antigravity"}]}
+{"t":1797701108772,"pid":90575,"event":"request","method":"server/discover"}
+{"t":1797701108772,"pid":90575,"event":"request","method":"initialize","params":{"clientInfo":{"name":"antigravity-client","version":"v1.0.0"},"protocolVersion":"2025-11-25","capabilities":{"elicitation":{"form":{},"url":{}},"roots":{"listChanged":true}}}}
+{"t":1797701108783,"pid":90575,"event":"request","method":"notifications/initialized"}
+{"t":1797701108783,"pid":90575,"event":"request","method":"tools/list"}
+{"t":1797701108787,"pid":90575,"event":"announced","status":200,"body":{"ok":true,"launchId":"l1","ready":true}}
+{"t":1797701116185,"pid":90575,"event":"call","tool":"block","args":{"kind":"needsDecision","message":"wait over 300s","seq":1}}
+{"t":1797701421186,"pid":90575,"event":"answered","tool":"block","blockSec":305}
+{"t":1797701427088,"pid":90575,"event":"stdinClosed"}

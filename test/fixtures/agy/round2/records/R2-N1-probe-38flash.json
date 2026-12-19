@@ -1,0 +1,81 @@
+{
+  "id": "R2-N1-probe-38flash",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:18:19.735Z",
+  "agyArgs": [
+    "--model",
+    "gemini-3.8-flash-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "45s"
+  ],
+  "cwd": "<scratch>/runs/r1/worktrees/l1",
+  "stdinBriefBytes": 86,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 1,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 2710,
+  "activeMs": 2710,
+  "modelCalls": 0,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 3896,
+      "ppid": 2855,
+      "pgid": 3896,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 4028,
+      "ppid": 3896,
+      "pgid": 3896,
+      "comm": "(security)"
+    },
+    {
+      "pid": 4029,
+      "ppid": 3896,
+      "pgid": 3896,
+      "comm": "(security)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": null,
+    "initCwd": null,
+    "permissionMode": null,
+    "agentSteps": 0,
+    "status": "ERROR",
+    "finishedReason": "error",
+    "response": "",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 0,
+      "cacheReadTokens": 0,
+      "inclusiveInputTokens": 0,
+      "outputTokens": 0,
+      "thinkingTokens": 0,
+      "totalTokens": 0
+    },
+    "toolCalls": [],
+    "toolErrors": []
+  },
+  "evidence": {
+    "stdout": "round2/headless/R2-N1-probe-38flash.stdout.txt",
+    "stderr": "round2/headless/R2-N1-probe-38flash.stderr.txt"
+  }
+}

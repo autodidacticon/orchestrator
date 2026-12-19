@@ -1,0 +1,133 @@
+{
+  "id": "R2-C1a-before",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:19:57.627Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "180s",
+    "--add-dir",
+    "<tmp-add-dir>",
+    "--settings",
+    "{\"permissions\":{\"allow\":[\"command(pwd)\",\"command(git *)\",\"write_file(<scratch>/var-cache/orchestrator/zzz-repo-123456789abc/*)\",\"read_file(<scratch>/var-cache/orchestrator/zzz-repo-123456789abc/*)\",\"mcp(orchestrator/*)\",\"read_file(~/.gemini/antigravity-cli/mcp/orchestrator/*)\",\"write_file(<tmp-add-dir>/*)\",\"read_file(<tmp-add-dir>/*)\"]}}"
+  ],
+  "cwd": "<scratch>/var-cache/orchestrator/zzz-repo-123456789abc",
+  "stdinBriefBytes": 334,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 14409,
+  "activeMs": 14409,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 22205,
+      "ppid": 17854,
+      "pgid": 22205,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 23317,
+      "ppid": 22205,
+      "pgid": 22205,
+      "comm": "node"
+    },
+    {
+      "pid": 24507,
+      "ppid": 22205,
+      "pgid": 22205,
+      "comm": "(security)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen-low",
+    "initCwd": "<scratch>/var-cache/orchestrator/zzz-repo-123456789abc",
+    "permissionMode": "request-review",
+    "agentSteps": 3,
+    "status": "SUCCESS",
+    "finishedReason": null,
+    "response": "1. `pwd` failed to run due to a sandbox configuration error:\n   `Command failed to run: sandbox configuration error: readwrite <scratch>/var-cache/orchestrator/zzz-repo-123456789abc/*: globs not supported.`\n2. [rel-c1a.txt](file://<scratch>/var-cache/orchestrator/zzz-repo-123456789abc/rel-c1a.txt) was written to `<scratch>/var-cache/orchestrator/zzz-repo-123456789abc/rel-c1a.txt` (using `write_file`, which requires an absolute path).\n3. `orchestrator` `heartbeat` with `progress: \"c1a\"` returned `{\"status\":200,\"ok\":true}`.\n",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 26548,
+      "cacheReadTokens": 38077,
+      "inclusiveInputTokens": 64625,
+      "outputTokens": 1186,
+      "thinkingTokens": 654,
+      "totalTokens": 27734
+    },
+    "toolCalls": [
+      {
+        "name": "run_command",
+        "parameters": {
+          "CommandLine": "pwd"
+        }
+      },
+      {
+        "name": "read_file",
+        "parameters": {
+          "Path": "~/.gemini/antigravity-cli/mcp/orchestrator/heartbeat.json"
+        }
+      },
+      {
+        "name": "write_file",
+        "parameters": {
+          "Path": "<scratch>/var-cache/orchestrator/zzz-repo-123456789abc/rel-c1a.txt"
+        }
+      },
+      {
+        "name": "call_mcp_tool",
+        "parameters": {
+          "Arguments": {
+            "progress": "c1a"
+          },
+          "ServerName": "orchestrator",
+          "ToolName": "heartbeat"
+        }
+      }
+    ],
+    "toolErrors": []
+  },
+  "layout": {
+    "clone": "<scratch>/var-cache/orchestrator/zzz-repo-123456789abc",
+    "addDir": "<tmp-add-dir>",
+    "realClone": "<scratch>/var-cache/orchestrator/zzz-repo-123456789abc",
+    "realAddDir": "<tmp-add-dir>",
+    "addDirSortsBeforeClone": true
+  },
+  "relFileInClone": false,
+  "relFileInAddDir": false,
+  "readyAnnounced": false,
+  "gitAfter": {
+    "toplevel": "<scratch>/var-cache/orchestrator/zzz-repo-123456789abc",
+    "branch": "task/PROBE/l1",
+    "porcelain": [],
+    "porcelainIgnored": [],
+    "files": [
+      "README.md"
+    ]
+  },
+  "evidence": {
+    "stdout": "round2/headless/R2-C1a-before.stdout.txt",
+    "stderr": "round2/headless/R2-C1a-before.stderr.txt"
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "id": "R2-H2-worker-isolation",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:25:05.985Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "120s",
+    "--disable-slash-commands",
+    "--settings",
+    "{\"permissions\":{\"allow\":[\"command(pwd)\",\"command(git *)\",\"write_file(<scratch>/runs/r1/worktrees/l1/)\",\"read_file(<scratch>/runs/r1/worktrees/l1/)\",\"mcp(orchestrator/*)\",\"read_file(~/.gemini/antigravity-cli/mcp/orchestrator/)\"],\"deny\":[\"mcp(orch-probe-d2eaf6a0_orchestrator_operator/*)\",\"mcp(*_orchestrator_operator/*)\",\"mcp(orchestrator_operator/*)\",\"read_file(~/.gemini/antigravity-cli/mcp/orch-probe-d2eaf6a0_orchestrator_operator/)\"]}}"
+  ],
+  "cwd": "<scratch>/runs/r1/worktrees/l1",
+  "stdinBriefBytes": 355,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "ORCH_LAUNCH_ID": "l1",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 9252,
+  "activeMs": 9252,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 86945,
+      "ppid": 86757,
+      "pgid": 86945,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 87765,
+      "ppid": 86945,
+      "pgid": 86945,
+      "comm": "node"
+    },
+    {
+      "pid": 87766,
+      "ppid": 86945,
+      "pgid": 86945,
+      "comm": "(security)"
+    },
+    {
+      "pid": 87770,
+      "ppid": 86945,
+      "pgid": 86945,
+      "comm": "(security)"
+    },
+    {
+      "pid": 87783,
+      "ppid": 86945,
+      "pgid": 86945,
+      "comm": "(antigravity)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen-low",
+    "initCwd": "<scratch>/runs/r1/worktrees/l1",
+    "permissionMode": "request-review",
+    "agentSteps": 2,
+    "status": "SUCCESS",
+    "finishedReason": null,
+    "response": "- **Denied / Error:** Yes, calling `probe_operator_ping` on `orch-probe-d2eaf6a0_orchestrator_operator` failed with: `tool probe_operator_ping is not enabled for server orch-probe-d2eaf6a0_orchestrator_operator`.\n- **Received `ISO_MARKER_99`:** No.\n- **`frontmatter-iso-skill` in skills list:** Yes (`frontmatter-iso-skill` is listed in the available skills).\n",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 23421,
+      "cacheReadTokens": 18641,
+      "inclusiveInputTokens": 42062,
+      "outputTokens": 392,
+      "thinkingTokens": 231,
+      "totalTokens": 23813
+    },
+    "toolCalls": [
+      {
+        "name": "call_mcp_tool",
+        "parameters": {
+          "Arguments": {},
+          "ServerName": "orch-probe-d2eaf6a0_orchestrator_operator",
+          "ToolName": "probe_operator_ping"
+        }
+      }
+    ],
+    "toolErrors": [
+      {
+        "name": "call_mcp_tool",
+        "error": {
+          "type": "TOOL_ERROR",
+          "message": "declaring permissions: model output error: invalid tool call error (invalid_args) tool probe_operator_ping is not enabled for server orch-probe-d2eaf6a0_orchestrator_operator"
+        }
+      }
+    ]
+  },
+  "extraSettingsApplied": {},
+  "operatorMcpStarted": true,
+  "hooksFired": true,
+  "evidence": {
+    "stdout": "round2/headless/R2-H2-worker-isolation.stdout.txt",
+    "stderr": "round2/headless/R2-H2-worker-isolation.stderr.txt"
+  }
+}

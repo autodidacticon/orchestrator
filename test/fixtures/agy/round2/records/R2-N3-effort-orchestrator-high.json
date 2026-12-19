@@ -1,0 +1,71 @@
+{
+  "id": "R2-N3-effort-orchestrator-high",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:18:31.454Z",
+  "agyArgs": [
+    "--model",
+    "gemini-pro-orchestrator",
+    "--effort",
+    "high",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "45s"
+  ],
+  "cwd": "<scratch>/runs/r1/worktrees/l1",
+  "stdinBriefBytes": 86,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 1,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 2377,
+  "activeMs": 2377,
+  "modelCalls": 0,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 6787,
+      "ppid": 2855,
+      "pgid": 6787,
+      "comm": "antigravity"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": null,
+    "initCwd": null,
+    "permissionMode": null,
+    "agentSteps": 0,
+    "status": "ERROR",
+    "finishedReason": "error",
+    "response": "",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 0,
+      "cacheReadTokens": 0,
+      "inclusiveInputTokens": 0,
+      "outputTokens": 0,
+      "thinkingTokens": 0,
+      "totalTokens": 0
+    },
+    "toolCalls": [],
+    "toolErrors": []
+  },
+  "evidence": {
+    "stdout": "round2/headless/R2-N3-effort-orchestrator-high.stdout.txt",
+    "stderr": "round2/headless/R2-N3-effort-orchestrator-high.stderr.txt"
+  }
+}

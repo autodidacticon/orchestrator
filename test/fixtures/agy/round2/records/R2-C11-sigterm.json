@@ -1,0 +1,128 @@
+{
+  "id": "R2-C11-sigterm",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:23:05.184Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "120s",
+    "--settings",
+    "{\"permissions\":{\"allow\":[\"command(node <scratch>/out/spawn-tree.mjs)\",\"command(node *)\"]}}"
+  ],
+  "cwd": "<scratch>/runs/r1/worktrees/l1",
+  "stdinBriefBytes": 207,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 1,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": {
+    "why": "pidsReady",
+    "atMs": 22366,
+    "escalated": false,
+    "settledAfterTermMs": 312
+  },
+  "ms": 22678,
+  "activeMs": 22678,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 59458,
+      "ppid": 59277,
+      "pgid": 59458,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 59737,
+      "ppid": 59458,
+      "pgid": 59458,
+      "comm": "(security)"
+    },
+    {
+      "pid": 59738,
+      "ppid": 59458,
+      "pgid": 59458,
+      "comm": "(security)"
+    },
+    {
+      "pid": 59739,
+      "ppid": 59458,
+      "pgid": 59458,
+      "comm": "(security)"
+    },
+    {
+      "pid": 59740,
+      "ppid": 59458,
+      "pgid": 59458,
+      "comm": "(security)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen-low",
+    "initCwd": "<scratch>/runs/r1/worktrees/l1",
+    "permissionMode": "request-review",
+    "agentSteps": 2,
+    "status": "ERROR",
+    "finishedReason": "interrupted",
+    "response": "",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 23855,
+      "cacheReadTokens": 18580,
+      "inclusiveInputTokens": 42435,
+      "outputTokens": 367,
+      "thinkingTokens": 154,
+      "totalTokens": 24222
+    },
+    "toolCalls": [
+      {
+        "name": "run_command",
+        "parameters": {
+          "CommandLine": "node <scratch>/out/spawn-tree.mjs"
+        }
+      },
+      {
+        "name": "run_command",
+        "parameters": {
+          "CommandLine": "node <scratch>/out/spawn-tree.mjs"
+        }
+      }
+    ],
+    "toolErrors": []
+  },
+  "evidence": {
+    "stdout": "round2/headless/R2-C11-sigterm.stdout.txt",
+    "stderr": "round2/headless/R2-C11-sigterm.stderr.txt"
+  },
+  "processGroupCheck": {
+    "snapshotBeforeTerm": {
+      "agyRootPid": 59458,
+      "agyRootPgid": 59458,
+      "shellChildPid": 64731,
+      "shellChildPpid": 59458,
+      "shellChildPgid": 64731,
+      "grandchildPid": 64732,
+      "grandchildPgid": 64731
+    },
+    "afterChecks": {
+      "shellChildAliveAfter": false,
+      "grandchildAliveAfter": false
+    }
+  }
+}

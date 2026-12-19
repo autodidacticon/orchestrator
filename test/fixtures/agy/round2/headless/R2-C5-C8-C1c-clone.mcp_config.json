@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "orchestrator": {
+      "command": "~/.local/share/fnm/node-versions/v22.23.2/installation/bin/node",
+      "args": [
+        "<repo>/test/fixtures/agy/announcing-shim.mjs",
+        "<scratch>/out/shim.jsonl",
+        "--block-sec",
+        "305",
+        "--orch-env-file",
+        "<scratch>/agy-env/l1.env"
+      ],
+      "timeoutSeconds": 3660
+    }
+  }
+}

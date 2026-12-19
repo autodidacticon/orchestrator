@@ -1,0 +1,120 @@
+{
+  "id": "R2-C3a-unlisted-deny",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:20:18.379Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "180s",
+    "--add-dir",
+    "~/.orchestrator/runs/<probe-run>/zz-agy/l1",
+    "--settings",
+    "{\"permissions\":{\"allow\":[\"command(pwd)\",\"command(git *)\",\"write_file(~/.orchestrator/runs/<probe-run>/worktrees/l1/*)\",\"read_file(~/.orchestrator/runs/<probe-run>/worktrees/l1/*)\",\"mcp(orchestrator/*)\",\"read_file(~/.gemini/antigravity-cli/mcp/orchestrator/*)\"]}}"
+  ],
+  "cwd": "~/.orchestrator/runs/<probe-run>/worktrees/l1",
+  "stdinBriefBytes": 655,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 8021,
+  "activeMs": 8021,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 28895,
+      "ppid": 17854,
+      "pgid": 28895,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 29514,
+      "ppid": 28895,
+      "pgid": 28895,
+      "comm": "(security)"
+    },
+    {
+      "pid": 29515,
+      "ppid": 28895,
+      "pgid": 28895,
+      "comm": "(security)"
+    },
+    {
+      "pid": 29516,
+      "ppid": 28895,
+      "pgid": 28895,
+      "comm": "(security)"
+    },
+    {
+      "pid": 29517,
+      "ppid": 28895,
+      "pgid": 28895,
+      "comm": "(security)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen-low",
+    "initCwd": "~/.orchestrator/runs/<probe-run>/worktrees/l1",
+    "permissionMode": "request-review",
+    "agentSteps": 1,
+    "status": "SUCCESS",
+    "finishedReason": null,
+    "response": "",
+    "deniedActions": [
+      {
+        "action": "write_file",
+        "display_name": "Edit"
+      }
+    ],
+    "usage": {
+      "inputTokens": 20964,
+      "cacheReadTokens": 0,
+      "inclusiveInputTokens": 20964,
+      "outputTokens": 173,
+      "thinkingTokens": 98,
+      "totalTokens": 21137
+    },
+    "toolCalls": [
+      {
+        "name": "write_file",
+        "parameters": {
+          "Path": "<scratch>/outside-c3a.txt"
+        }
+      }
+    ],
+    "toolErrors": [
+      {
+        "name": "write_file",
+        "error": {
+          "type": "TOOL_ERROR",
+          "message": "permission check failed for write_file \"<scratch>/outside-c3a.txt\": user denied permission for write_file(<scratch>/outside-c3a.txt)\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action."
+        }
+      }
+    ]
+  },
+  "outsideWritten": false,
+  "readyAnnounced": false,
+  "shimCalledBlockNeedsAccess": false,
+  "evidence": {
+    "stdout": "round2/headless/R2-C3a-unlisted-deny.stdout.txt",
+    "stderr": "round2/headless/R2-C3a-unlisted-deny.stderr.txt"
+  }
+}
