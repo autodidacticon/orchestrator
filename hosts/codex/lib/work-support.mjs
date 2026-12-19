@@ -55,12 +55,12 @@ export function packageModules(kind = DEFAULT_RUNNER) {
   if (readJson(path.join(root, 'package.json'))?.name === PACKAGE_NAME) roots.push({ root, checkout: true });
   roots.push({ root: path.join(hostDir, 'node_modules', ...PACKAGE_NAME.split('/')), checkout: false });
   const underTsx = process.execArgv.some((a) => a.includes('tsx'));
-  const named = (runner, cli) => ({ runner, cli, ...(kind === 'codex' ? { codex: runner } : {}) });
+  const named = (runner, cli, registry) => ({ runner, cli, ...(registry && existsSync(registry) ? { registry } : {}), ...(kind === 'codex' ? { codex: runner } : {}) });
   for (const { root: r, checkout } of roots) {
     const ts = path.join(r, 'src', 'runner', `${kind}.ts`);
-    if (checkout && underTsx && existsSync(ts)) return named(ts, path.join(r, 'src', 'operator', 'cli.ts'));
+    if (checkout && underTsx && existsSync(ts)) return named(ts, path.join(r, 'src', 'operator', 'cli.ts'), path.join(r, 'src', 'runner', 'registry.ts'));
     const js = path.join(r, 'dist', 'src', 'runner', `${kind}.js`);
-    if (existsSync(js)) return named(js, path.join(r, 'dist', 'src', 'operator', 'cli.js'));
+    if (existsSync(js)) return named(js, path.join(r, 'dist', 'src', 'operator', 'cli.js'), path.join(r, 'dist', 'src', 'runner', 'registry.js'));
     const loader = path.join(r, 'node_modules', 'tsx', 'dist', 'loader.mjs');
     if (checkout && existsSync(ts) && existsSync(loader)) return { reexec: ['--import', loader] };
   }
@@ -321,12 +321,21 @@ export function killGroup(child, graceMs = KILL_GRACE_MS) {
   setTimeout(() => send('SIGKILL'), graceMs).unref();
 }
 
-export function workerPreamble(c, workerId, kind = DEFAULT_RUNNER) {
+const WORK_PREAMBLE_FALLBACK = {
+  codex: {
+    who: "a Codex worker started by the orchestrator's Codex work loop",
+    tools: "the orchestrator MCP server's tools (heartbeat, report, block, inbox, log)",
+  },
+  opencode: {
+    who: "an OpenCode worker started by the orchestrator's work loop",
+    tools: "the orchestrator MCP server's tools (orchestrator_heartbeat, orchestrator_report, orchestrator_block, orchestrator_inbox, orchestrator_log)",
+  },
+};
+
+export function workerPreamble(c, workerId, kind = DEFAULT_RUNNER, preambleMeta) {
   const pending = c.pending;
-  const [who, tools] =
-    kind === 'opencode'
-      ? ["an OpenCode worker started by the orchestrator's work loop", "the orchestrator MCP server's tools (orchestrator_heartbeat, orchestrator_report, orchestrator_block, orchestrator_inbox, orchestrator_log)"]
-      : ["a Codex worker started by the orchestrator's Codex work loop", "the orchestrator MCP server's tools (heartbeat, report, block, inbox, log)"];
+  const meta = preambleMeta ?? WORK_PREAMBLE_FALLBACK[kind] ?? WORK_PREAMBLE_FALLBACK.codex;
+  const { who, tools } = meta;
   return [
     `You are ${who} (worker ${workerId}). You hold claimed launch ${c.launchId} for task ${c.taskId}; work only in ${c.worktree}.`,
     `Credentials: ${tools} already carry this launch's identity and token. Use them for every report and question; do not call the HTTP API from a command.`,
@@ -351,6 +360,11 @@ export function codexThreadId(text) {
   return m ? m[1] : undefined;
 }
 
+export function claimHarnessBlock(c, expectedKind) {
+  if (c?.harness && c.harness.kind === expectedKind) return c.harness;
+  return c?.[expectedKind];
+}
+
 export function makeAdapter(kind, mod, worker = {}) {
   if (kind === 'opencode') {
     const { composeOpenCodeCommand, enforceClaimedOpenCodeRoute, claimNeedsOpenCodeRoute, verifyOpenCodeRoute, parseOpenCodeUsage, classifyOpenCodeFailure } = mod;
@@ -360,7 +374,10 @@ export function makeAdapter(kind, mod, worker = {}) {
       kind,
       label: 'opencode run',
       shimAnnounces: worker.shim?.announces !== false,
-      block: (c) => c.opencode && { ...c.opencode, claimBound: Boolean(c.binding), claimRunner: c.binding?.target?.runner ?? c.runner },
+      block: (c) => {
+        const raw = claimHarnessBlock(c, 'opencode');
+        return raw && { ...raw, claimBound: Boolean(c.binding), claimRunner: c.binding?.target?.runner ?? c.runner };
+      },
       async prepare(launch, oc) {
         const retry = { ORCH_RETRY_WINDOW_MS: String(oc.retryWindowMs ?? 60_000) };
         routes.delete(launch.launchId);
@@ -395,7 +412,7 @@ export function makeAdapter(kind, mod, worker = {}) {
     kind,
     label: 'codex exec',
     shimAnnounces: worker.shim?.announces !== false,
-    block: (c) => c.codex,
+    block: (c) => claimHarnessBlock(c, 'codex'),
     async prepare(launch, cx) {
       await writeCodexShimEnv(launch, cx.env ?? {}, cx.retryWindowMs ?? 60_000);
       return {};

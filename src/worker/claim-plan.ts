@@ -61,7 +61,15 @@ export interface RemoteClaim {
   lease?: { ttlMs?: number; renewEveryMs?: number };
   runner?: string;
   binding?: NegotiatedBinding;
+  harness?: RemoteHarnessBlock;
   opencode?: RemoteOpenCodeBlock;
+}
+
+/** The neutral `harness` claim block the daemon sends for every runner kind. */
+export interface RemoteHarnessBlock extends RemoteOpenCodeBlock {
+  kind?: string;
+  retryWindowMs?: number;
+  env?: Record<string, string>;
 }
 
 /** The parts of a claim's `opencode` block the loop reads. */
@@ -98,6 +106,7 @@ export function claimOf(body: Record<string, unknown>): RemoteClaim {
     lease: body['lease'] && typeof body['lease'] === 'object' ? (body['lease'] as RemoteClaim['lease']) : undefined,
     ...(str('runner') ? { runner: str('runner') } : {}),
     ...(body['binding'] && typeof body['binding'] === 'object' ? { binding: body['binding'] as NegotiatedBinding } : {}),
+    ...(body['harness'] && typeof body['harness'] === 'object' ? { harness: body['harness'] as RemoteHarnessBlock } : {}),
     ...(body['opencode'] && typeof body['opencode'] === 'object' ? { opencode: body['opencode'] as RemoteOpenCodeBlock } : {}),
   };
 }

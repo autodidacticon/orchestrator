@@ -19,6 +19,7 @@
 import { constants as fsConstants } from 'node:fs';
 import { access, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { RUNNER_DESCRIPTORS } from './registry.js';
 import type { RunnerKind } from './selection.js';
 
 export const AVAILABILITY_STATUSES = ['available', 'missing', 'unknown'] as const;
@@ -60,7 +61,9 @@ export interface RunnerAvailability {
 }
 
 /** The CLI each kind's built-in template runs; a found program with another name is a custom command (`unknown`). */
-export const RUNNER_PROGRAMS: Readonly<Record<RunnerKind, string>> = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode' };
+export const RUNNER_PROGRAMS: Readonly<Record<RunnerKind, string>> = Object.freeze(
+  Object.fromEntries(RUNNER_DESCRIPTORS.map((d) => [d.kind, d.program])) as Record<RunnerKind, string>,
+);
 
 /** Shell builtins and keywords: never a file to look up, and the program they run is not the first word. */
 const SHELL_WORDS = new Set([

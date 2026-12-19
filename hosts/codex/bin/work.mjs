@@ -103,6 +103,8 @@ export {
 export async function runWork(opts, mods) {
   const kind = opts.runner ?? DEFAULT_RUNNER;
   const mod = await import(pathToFileURL(mods.runner ?? mods.codex).href);
+  const regMod = mods.registry ? await import(pathToFileURL(mods.registry).href) : undefined;
+  const descriptor = regMod?.descriptorOf ? regMod.descriptorOf(kind) : undefined;
   const profile = opts.executionProfile ?? (opts.executionProfileFile ? loadExecutionProfile(await readFile(opts.executionProfileFile, 'utf8'), kind) : undefined);
   const material = kind === 'opencode' ? (opts.openCodeRoutes ?? (opts.openCodeRoutesFile ? loadOpenCodeRoutes(await readFile(opts.openCodeRoutesFile, 'utf8'), mod) : undefined)) : undefined;
   if (kind === 'opencode' && profile && !material) log('warning: an execution profile without --opencode-routes (ORCH_OPENCODE_ROUTES): every claim bound to an OpenCode route is released before opencode starts');
@@ -189,9 +191,11 @@ export async function runWork(opts, mods) {
     try {
       extraEnv = await adapter.prepare(launch, blk);
       const brief = await readFile(c.briefPath ?? path.join(orchDir, 'brief.md'), 'utf8').catch(() => '');
-      await writeFile(promptFile, workerPreamble(c, workerId, kind) + brief, 'utf8');
-      cmd = adapter.compose(launch, blk, promptFile);
+      const fullPrompt = workerPreamble(c, workerId, kind, descriptor?.workPreamble) + brief;
+      await writeFile(promptFile, fullPrompt, 'utf8');
+      cmd = await adapter.compose(launch, blk, promptFile, fullPrompt);
     } catch (err) {
+      await adapter.cleanup?.(launch);
       const why = err?.message ?? String(err);
       log(`${workerId}: ${c.taskId} refused before ${adapter.label} started: ${why}`);
       await release(c, `${kind} was not started: ${why}`, false);
@@ -286,6 +290,7 @@ export async function runWork(opts, mods) {
     renewal?.stop();
     active.delete(workerId);
     await new Promise((r) => out.end(r));
+    await adapter.cleanup?.(launch);
 
     const usage = adapter.parseUsage(text);
     if (usage?.tokens) {

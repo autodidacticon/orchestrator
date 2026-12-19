@@ -10,6 +10,7 @@ import { hasAllowedToolsSlot, hasEffortSlot, hasModelSlot } from '../runner/comm
 import { storeWithholding } from './childEnv.js';
 import { DEFAULT_PROFILE_EQUIVALENCE_DIGEST, matrixDigestOf, policyDigestOf, profileEquivalenceConfigSchema } from '../runner/equivalence-config.js';
 import type { ProfileEquivalencePolicy } from '../runner/equivalence.js';
+import { RUNNER_NAMESPACES, type RunnerNamespace } from '../runner/registry.js';
 import {
   anyModelSchema,
   CODEX_SANDBOXES,
@@ -21,7 +22,6 @@ import {
   effortSchema,
   effortSchemaFor,
   isModelNameFor,
-  isRunnerKind,
   modelSchemaFor,
   OPENCODE_DATA_DIRS,
   OPENCODE_PERMISSIONS,
@@ -33,35 +33,24 @@ import {
 import type { ToolchainRecord } from '../toolchain/detect.js';
 import { type AllowedToolsParts, composeAllowedTools, isSafeRule } from '../toolchain/tools.js';
 
-export const OVERRIDABLE_KEYS = ['checkCommand', 'integrationBranch', 'capacity', 'allowedTools', 'runnerCommand', 'runnerKind', 'model', 'effort', 'claude', 'codex', 'opencode', 'budgets', 'health', 'profileEquivalence'] as const;
+export const OVERRIDABLE_KEYS = [
+  'checkCommand',
+  'integrationBranch',
+  'capacity',
+  'allowedTools',
+  'runnerCommand',
+  'runnerKind',
+  'model',
+  'effort',
+  ...RUNNER_NAMESPACES,
+  'budgets',
+  'health',
+  'profileEquivalence',
+] as const;
 export type OverridableKey = (typeof OVERRIDABLE_KEYS)[number];
 export const START_ONLY_KEYS: readonly OverridableKey[] = ['integrationBranch'];
 
-/** The override namespace of each runner kind, and the leaves it holds. */
-export const NAMESPACE_OF = { 'claude-code': 'claude', codex: 'codex', opencode: 'opencode' } as const satisfies Record<RunnerKind, string>;
-type Namespace = (typeof NAMESPACE_OF)[RunnerKind];
-const NAMESPACES: readonly Namespace[] = ['claude', 'codex', 'opencode'];
-const NAMESPACE_LEAVES: Record<Namespace, readonly string[]> = {
-  claude: ['model', 'effort', 'commit'],
-  codex: ['model', 'effort', 'sandbox', 'commit', 'command', 'networkAccess'],
-  opencode: ['model', 'effort', 'commit', 'command', 'permission', 'dataDir'],
-};
-
-/**
- * The limit blocks and the leaves an override may hold in each: the launch time budget and the two stuck limits.
- * The other keys of `budgets` and `health` stay start-time keys. See specs/toolchain-discovery "Runtime limit overrides".
- */
 type LimitBlock = 'budgets' | 'health';
-const LIMIT_BLOCKS: readonly LimitBlock[] = ['budgets', 'health'];
-const LIMIT_LEAVES: Record<LimitBlock, readonly string[]> = {
-  budgets: ['maxLaunchMs'],
-  health: ['stuckAfterMs', 'stuckFailAfterMs'],
-};
-/** Every nested override block: the runner-kind namespaces and the limit blocks. */
-const BLOCKS: readonly string[] = [...NAMESPACES, ...LIMIT_BLOCKS];
-const BLOCK_LEAVES: Record<string, readonly string[]> = { ...NAMESPACE_LEAVES, ...LIMIT_LEAVES };
-const LIMIT_DOTTED = LIMIT_BLOCKS.flatMap((b) => LIMIT_LEAVES[b].map((l) => `${b}.${l}`));
-const isBlock = (k: unknown): boolean => BLOCKS.includes(k as string);
 
 /** A limit in milliseconds: an integer from 0 to Number.MAX_SAFE_INTEGER; 0 disables it. */
 const limitMs = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
@@ -256,7 +245,7 @@ function fileRunnerBlock(raw: Record<string, unknown> | undefined): Record<strin
 }
 
 /** The file's `runner.<namespace>` block as written. */
-function fileRunner(raw: Record<string, unknown> | undefined, ns: Namespace): Record<string, unknown> {
+function fileRunner(raw: Record<string, unknown> | undefined, ns: RunnerNamespace): Record<string, unknown> {
   const block = fileRunnerBlock(raw)[ns];
   return isObject(block) ? block : {};
 }
@@ -265,137 +254,6 @@ function fileRunner(raw: Record<string, unknown> | undefined, ns: Namespace): Re
 function fileLimits(raw: Record<string, unknown> | undefined, block: LimitBlock): Record<string, unknown> {
   const b = raw?.[block];
   return isObject(b) ? b : {};
-}
-
-/** Merge a patch into an override document: a null clears the key; inside a nested block (a kind's namespace, `budgets`, `health`) a null clears one leaf. */
-export function mergeOverrides(current: Overrides, patch: Overrides): Overrides {
-  const out: Record<string, unknown> = { ...current };
-  for (const [k, v] of Object.entries(patch)) {
-    if (v === null) delete out[k];
-    else if (v === undefined) continue;
-    else if (isBlock(k) && isObject(v)) {
-      const ns: Record<string, unknown> = isObject(out[k]) ? { ...(out[k] as Record<string, unknown>) } : {};
-      for (const [leaf, lv] of Object.entries(v)) {
-        if (lv === null) delete ns[leaf];
-        else if (lv !== undefined) ns[leaf] = lv;
-      }
-      if (Object.keys(ns).length) out[k] = ns;
-      else delete out[k];
-    } else out[k] = v;
-  }
-  return out as Overrides;
-}
-
-/** Move a patch's flat `model` and `effort` under the namespace of `kind`; an explicit namespaced leaf wins. */
-function bindFlat(patch: Record<string, unknown>, kind: RunnerKind): { doc: Record<string, unknown>; bound: Set<string> } {
-  const ns = NAMESPACE_OF[kind];
-  const bound = new Set<string>();
-  if (patch[ns] === null || (patch[ns] !== undefined && !isObject(patch[ns]))) return { doc: patch, bound };
-  const doc: Record<string, unknown> = { ...patch };
-  const nested: Record<string, unknown> = isObject(patch[ns]) ? { ...(patch[ns] as Record<string, unknown>) } : {};
-  for (const key of ['model', 'effort']) {
-    if (doc[key] === undefined) continue;
-    if (nested[key] === undefined) nested[key] = doc[key];
-    delete doc[key];
-    bound.add(key);
-  }
-  if (bound.size) doc[ns] = nested;
-  return { doc, bound };
-}
-
-export type PatchResult = { ok: true; patch: Overrides } | { ok: false; key: string; error: string };
-
-/**
- * Validate an override patch. With a kind (the patch's own `runnerKind` first),
- * the flat `model` and `effort` are bound to that kind's namespace and `effort`
- * is checked against the kind's set; without one they stay flat.
- */
-export function parseOverridePatch(patch: unknown, kind?: RunnerKind): PatchResult {
-  let doc = patch ?? {};
-  let bound = new Set<string>();
-  let ns: Namespace | undefined;
-  if (isObject(doc)) {
-    const k = isRunnerKind(doc['runnerKind']) ? doc['runnerKind'] : kind;
-    if (k) {
-      ns = NAMESPACE_OF[k];
-      ({ doc, bound } = bindFlat(doc, k));
-      const d = doc as Record<string, unknown>;
-      if (d[ns] === null && (d['model'] !== undefined || d['effort'] !== undefined)) return { ok: false, key: ns, error: `a null ${ns} clears its model and effort and cannot be combined with a flat model or effort` };
-    }
-  }
-  const parsed = overridesSchema.safeParse(doc);
-  if (parsed.success) return { ok: true, patch: parsed.data };
-  const issue = parsed.error.issues[0];
-  const path = issue?.code === 'unrecognized_keys' ? [...issue.path, String(issue.keys[0] ?? '')] : (issue?.path ?? []);
-  // A flat key bound to the kind keeps its own name in the refusal; the message names the kind.
-  // The policy is one key, but its refusal names the field inside it, such as profileEquivalence.aliases.1.alias.
-  const named = path[0] === 'profileEquivalence' ? path : isBlock(path[0]) ? path.slice(0, 2) : path.slice(0, 1);
-  const key = named.length === 2 && named[0] === ns && bound.has(String(named[1])) ? String(named[1]) : named.map(String).join('.');
-  return { ok: false, key, error: issue?.message ?? 'invalid value' };
-}
-
-/**
- * Operator-surface arguments into an override patch: `sandbox` and `networkAccess` are codex's,
- * `permission` and `dataDir` are opencode's, and `commit` lands under the
- * namespace of the patch's own `runnerKind`, else of `kind` (the kind in force).
- * Used by `orchestrator-ctl config` and the MCP `start` and `configure` tools.
- * See specs/operator-control "Configuration route".
- */
-export function foldRunnerArgs(args: Record<string, unknown>, kind: RunnerKind): Record<string, unknown> {
-  const { sandbox, networkAccess, permission, dataDir, commit, ...out } = args;
-  const put = (ns: Namespace, leafKey: string, v: unknown) => {
-    if (v === undefined) return;
-    // A key cleared and set in one call is a conflict, not a fold: the daemon refuses the same patch shape.
-    if (out[ns] === null) throw new Error(`${ns} is cleared and ${ns}.${leafKey} is set in the same call; drop one of them`);
-    if (isObject(out[ns]) && out[ns][leafKey] === null) throw new Error(`${ns}.${leafKey} is both cleared and set in the same call; drop one of them`);
-    out[ns] = { ...(isObject(out[ns]) ? out[ns] : {}), [leafKey]: v };
-  };
-  put('codex', 'sandbox', sandbox);
-  put('codex', 'networkAccess', networkAccess);
-  put('opencode', 'permission', permission);
-  put('opencode', 'dataDir', dataDir);
-  put(NAMESPACE_OF[isRunnerKind(out['runnerKind']) ? out['runnerKind'] : kind], 'commit', commit);
-  return out;
-}
-
-export type ApplyResult ={ ok: true; patch: Overrides; next: Overrides } | { ok: false; key: string; error: string };
-
-/**
- * Validate a patch against the document in force and merge it. The flat `model`
- * and `effort` bind to the kind in force once the patch applies: its own
- * `runnerKind`, else the kind the current document resolves to.
- */
-export function applyOverridePatch(inputs: ResolveInputs, current: Overrides, patch: unknown): ApplyResult {
-  const raw = isObject(patch) ? patch['runnerKind'] : undefined;
-  const kind = isRunnerKind(raw) ? raw : resolveLayers(inputs, raw === null ? { ...current, runnerKind: undefined } : current).kind.value;
-  const parsed = parseOverridePatch(patch, kind);
-  if (!parsed.ok) return parsed;
-  const next = mergeOverrides(current, parsed.patch);
-  // The pair rule is evaluated only for a patch that touches a stuck limit, so a file whose own pair breaks it still starts and takes other keys.
-  const h = parsed.patch.health;
-  if (h === null || (h !== undefined && (h.stuckAfterMs !== undefined || h.stuckFailAfterMs !== undefined))) {
-    const problem = stuckPairProblem(resolveLayers(inputs, next).health);
-    if (problem) {
-      const key = h === null || h.stuckFailAfterMs !== undefined ? 'health.stuckFailAfterMs' : 'health.stuckAfterMs';
-      return { ok: false, key, error: problem };
-    }
-  }
-  return { ok: true, patch: parsed.patch, next };
-}
-
-/**
- * The stuck pair rule: with both limits above 0, `health.stuckFailAfterMs` must be above `health.stuckAfterMs`,
- * or a silent launch is failed before it is ever flagged stuck. Returns the problem, naming both keys, values and
- * sources, or undefined. See specs/toolchain-discovery "Runtime limit overrides".
- */
-export function stuckPairProblem(h: HealthLeaves): string | undefined {
-  const flag = h.stuckAfterMs;
-  const fail = h.stuckFailAfterMs;
-  if (!(flag.value > 0 && fail.value > 0 && fail.value <= flag.value)) return undefined;
-  return (
-    `health.stuckFailAfterMs ${fail.value} (${fail.source}) must be above health.stuckAfterMs ${flag.value} (${flag.source}) when both are above 0, ` +
-    'or a silent launch is failed without being flagged stuck first; raise health.stuckFailAfterMs, lower health.stuckAfterMs, or set one of them to 0'
-  );
 }
 
 /** A scalar leaf: argument over file over default; an in-memory config with no file stands for the file layer. */
@@ -639,118 +497,19 @@ export function configSummary(report: ConfigReport): Record<string, unknown> {
   };
 }
 
-/**
- * The override document kept in the store under `config.overrides`; empty when absent or unreadable.
- * A document stored before runner kinds holds a flat `model` and `effort`; they are read as `claude.*`.
- */
-export function readOverrides(store: { getKv(key: string): string | undefined }): Overrides {
-  const raw = store.getKv('config.overrides');
-  if (!raw) return {};
-  try {
-    let doc: unknown = JSON.parse(raw);
-    // The store block is never an override: the document lives in the store being selected. See specs/state-backend "Store selection".
-    if (isObject(doc) && 'store' in doc) {
-      const { store: _ignored, ...rest } = doc;
-      doc = rest;
-    }
-    if (isObject(doc) && (doc['model'] !== undefined || doc['effort'] !== undefined)) doc = bindFlat(doc, 'claude-code').doc;
-    const parsed = overridesSchema.safeParse(doc);
-    return parsed.success ? parsed.data : {};
-  } catch {
-    return {};
-  }
-}
-
-const DOTTED_KEYS = BLOCKS.flatMap((b) => (BLOCK_LEAVES[b] ?? []).map((l) => `${b}.${l}`));
-
-/**
- * `--set key=value` flags into an override document: `capacity` as an integer,
- * `allowedTools` as a JSON array or one rule per flag (appended), `claude.<leaf>`,
- * `codex.<leaf>` and `opencode.<leaf>` folded into their namespace, `codex.networkAccess` as exactly `true` or `false` (or
- * `claude=`/`codex=`/`opencode=` as a JSON object), `budgets.maxLaunchMs`, `health.stuckAfterMs` and
- * `health.stuckFailAfterMs` as decimal digits only (or `budgets=`/`health=` as a JSON object), `profileEquivalence`
- * as the complete policy in one JSON object, the rest as strings. With a `runnerKind` flag or a `kind`, the flat
- * `model` and `effort` bind to that kind and `effort` is checked against its set.
- * Throws a usage error on an unknown key or a bad value.
- */
-export function parseSetFlags(flags: readonly string[], kind?: RunnerKind): Overrides {
-  const out: Record<string, unknown> = {};
-  for (const flag of flags) {
-    const eq = flag.indexOf('=');
-    if (eq <= 0) throw new Error(`--set expects key=value, not ${JSON.stringify(flag)}`);
-    const key = flag.slice(0, eq).trim();
-    const raw = flag.slice(eq + 1);
-    if (LIMIT_DOTTED.includes(key)) {
-      // Decimal digits only: `Number('')` is 0 and `Number('0x10')` is 16, and an empty value must never disable a limit.
-      const n = /^\d+$/.test(raw) ? Number(raw) : NaN;
-      if (!Number.isSafeInteger(n)) throw new Error(`--set ${key} expects milliseconds as decimal digits, an integer from 0 to ${Number.MAX_SAFE_INTEGER} (0 disables the limit), not ${JSON.stringify(raw)}`);
-      const [block, leafKey] = key.split('.') as [LimitBlock, string];
-      out[block] = { ...(isObject(out[block]) ? out[block] : {}), [leafKey]: n };
-      continue;
-    }
-    if (key === 'codex.networkAccess') {
-      // Exactly `true` or `false`: `Boolean('false')` is true, and an empty value must never read as a clear.
-      if (raw !== 'true' && raw !== 'false') throw new Error(`--set codex.networkAccess expects true or false, not ${JSON.stringify(raw)}`);
-      out['codex'] = { ...(isObject(out['codex']) ? out['codex'] : {}), networkAccess: raw === 'true' };
-      continue;
-    }
-    if (DOTTED_KEYS.includes(key)) {
-      const [ns, leafKey] = key.split('.') as [Namespace, string];
-      if (!raw.trim()) throw new Error(`--set ${key} expects a non-empty value`);
-      out[ns] = { ...(isObject(out[ns]) ? out[ns] : {}), [leafKey]: raw };
-      continue;
-    }
-    if (key === 'profileEquivalence') {
-      // One JSON object, the complete policy: it replaces the policy in force as a whole, so it is never merged with a second flag.
-      if (out[key] !== undefined) throw new Error('--set profileEquivalence is given twice; give the complete policy once');
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        parsed = undefined;
-      }
-      if (!isObject(parsed)) throw new Error(`--set profileEquivalence expects the complete policy as a JSON object, not ${JSON.stringify(raw)}`);
-      out[key] = parsed;
-      continue;
-    }
-    if (!(OVERRIDABLE_KEYS as readonly string[]).includes(key)) throw new Error(`--set: unknown key ${JSON.stringify(key)}; one of ${[...OVERRIDABLE_KEYS.filter((k) => !isBlock(k)), ...DOTTED_KEYS].join(', ')}`);
-    if (isBlock(key)) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        parsed = undefined;
-      }
-      if (!isObject(parsed)) throw new Error(`--set ${key} expects a JSON object, or use ${(BLOCK_LEAVES[key] ?? []).map((l) => `${key}.${l}`).join(', ')}`);
-      out[key] = { ...(isObject(out[key]) ? out[key] : {}), ...parsed };
-    } else if (key === 'capacity') {
-      const n = Number(raw);
-      if (!raw.trim() || !Number.isInteger(n) || n <= 0) throw new Error(`--set capacity expects a positive integer, not ${JSON.stringify(raw)}`);
-      out[key] = n;
-    } else if (key === 'allowedTools') {
-      let rules: string[];
-      if (raw.trim().startsWith('[')) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(raw);
-        } catch {
-          parsed = undefined;
-        }
-        if (!Array.isArray(parsed) || !parsed.every((r) => typeof r === 'string')) throw new Error(`--set allowedTools expects a JSON array of rules or one rule, not ${JSON.stringify(raw)}`);
-        rules = parsed as string[];
-      } else {
-        rules = [raw];
-      }
-      out[key] = [...((out[key] as string[] | undefined) ?? []), ...rules];
-    } else {
-      if (!raw.trim()) throw new Error(`--set ${key} expects a non-empty value`);
-      out[key] = raw;
-    }
-  }
-  const parsed = parseOverridePatch(out, kind);
-  if (!parsed.ok) throw new Error(`--set ${parsed.key}: ${parsed.error}`);
-  return parsed.patch;
-}
+export {
+  type ApplyResult,
+  applyOverridePatch,
+  foldRunnerArgs,
+  mergeOverrides,
+  NAMESPACE_OF,
+  OVERRIDE_BLOCKS,
+  parseOverridePatch,
+  parseSetFlags,
+  type PatchResult,
+  readOverrides,
+  stuckPairProblem,
+} from './overrides.js';
 
 export type SetConfigResult =
   | { ok: true; applied: OverridableKey[]; report: ConfigReport }

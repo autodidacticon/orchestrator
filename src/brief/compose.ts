@@ -5,7 +5,7 @@
 import type { BriefInput, BriefLimits, BriefRunner } from '../workspace/workspace.js';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { checkCommandPatterns } from '../runner/opencode.js';
+import { type BriefRuleContext, codexNetworkBriefRules, descriptorOf } from '../runner/registry.js';
 import { scopeOf } from '../loop/schedule.js';
 import type { BriefBinding } from '../launch/negotiation.js';
 
@@ -105,19 +105,7 @@ const limitsLines = (limits: BriefLimits | undefined): string[] => {
  * the short one when it is true under workspace-write, nothing otherwise (danger-full-access, or the field absent).
  */
 export function codexNetworkRule(runner: BriefRunner | undefined, checkCommand: string | undefined): string[] {
-  const check = checkCommand ? 'the check' : "the project's test suite";
-  const daemonRuns = checkCommand ? ' The orchestrator runs the check command itself, outside the sandbox, on a clean checkout of your work after you submit.' : '';
-  const submit = 'do not ask with a `needsAccess` question and do not wait: submit, and name in the report summary each part that did not run and the error it gave.';
-  const login = 'A login, a credential or a token you lack is not covered: ask for it with a `needsAccess` question.';
-  if (runner?.networkAccess === false)
-    return [
-      `- Your commands have no network access in this sandbox: a package install that must download fails, and a test that opens a port or a local socket can fail. Retrying does not help. An install can also be refused because it writes to a package store outside this worktree.${daemonRuns} Run the parts of ${check} that do run. When the rest cannot run in the sandbox, for lack of network or for a refused write to a package store outside the worktree, ${submit} This is the exception to the \`needsAccess\` rule under Workspace. ${login}`,
-    ];
-  if (runner?.networkAccess === true && runner.sandbox === 'workspace-write')
-    return [
-      `- \`runner.codex.networkAccess\` is on for this launch, but a test that opens a port or a local socket may still be refused, and so may an install that writes to a package store outside this worktree.${daemonRuns} When a part of ${check} is refused in this way, ${submit} ${login}`,
-    ];
-  return [];
+  return codexNetworkBriefRules({ networkAccess: runner?.networkAccess, sandbox: runner?.sandbox, checkCommand });
 }
 
 /** The "Execution profile" section of a brief rebuilt for a negotiated binding. See provider-profile-equivalence task 3.3. */
@@ -250,6 +238,14 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
   const description = String(node.payload['description'] ?? '');
   // Without a runner the brief is the Claude Code text under the `agent` commit policy. See specs/worker-runners "Sandbox and commit policy".
   const kind = input.runner?.kind ?? 'claude-code';
+  const descriptor = descriptorOf(kind);
+  const briefCtx: BriefRuleContext = {
+    allowedTools: input.allowedTools,
+    checkCommand: input.checkCommand,
+    sandbox: input.runner?.sandbox,
+    networkAccess: input.runner?.networkAccess,
+    permission: input.runner?.permission,
+  };
   const daemonCommits = input.runner?.commitPolicy === 'daemon';
   // A remote worker works in its own clone: no daemon path, the branch pushed to origin. See specs/agent-protocol "Standalone brief".
   const remote = launch.access === 'remote';
@@ -299,7 +295,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
       ? [`- Dependencies are installed: the orchestrator ran \`${input.prepareCommand}\` in this worktree before you started, outside any sandbox. Do not run it again unless your change needs it.`]
       : []),
     // A sandboxed Codex worker submits when the check cannot run for lack of network (ORC-84). See specs/agent-protocol "Codex brief states the network limit".
-    ...(kind === 'codex' ? codexNetworkRule(input.runner, input.checkCommand) : []),
+    ...descriptor.brief.definitionOfDoneRules(briefCtx),
     // Workers that edited openspec/specs directly lost the per-change record and collided on the main spec files (ORC-74).
     ...((opts.openspec ?? existsSync(path.join(launch.worktree, 'openspec'))) ? [OPENSPEC_CHANGE_RULE] : []),
     '- If the task needs no changes, say so explicitly with `noChanges: { justification }` in your report.',
@@ -319,30 +315,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
       `- Submit: commit all work on branch \`${launch.branch}\`. The \`report\` tool of the \`orchestrator\` MCP server, called with kind submit, pushes the branch to \`origin\` and names the pushed commit. If you call the API yourself instead, first run \`git push origin ${launch.branch}\` and send the tip's full sha as \`sealedSha\`. The orchestrator reads your work from \`origin\`, not from your clone.`,
     );
   else lines.push(`- Worktree: \`${launch.worktree}\``, `- Branch: \`${launch.branch}\``, `- Base commit: \`${launch.baseSha}\``, `- Integration branch: \`${input.integrationBranch}\``);
-  if (kind === 'claude-code' && input.allowedTools?.length) {
-    const bash = input.allowedTools.filter((r) => r.startsWith('Bash('));
-    lines.push(
-      `- If the orchestrator spawned you, these Bash rules are in force: ${bash.map((r) => `\`${r}\``).join(', ')}. A worker holding a claimed launch runs under its own permissions instead.`,
-      '- Run commands from the worktree root without `cd`: every part of a compound command must match a rule on its own. When you need a command these rules do not cover, ask with a `needsAccess` question naming the command rather than retrying it.',
-    );
-  }
-  if (kind === 'codex') {
-    const sandbox = input.runner?.sandbox ? `the Codex sandbox \`${input.runner.sandbox}\`` : 'the Codex sandbox';
-    lines.push(
-      `- You run under ${sandbox} with approvals disabled: a command the sandbox refuses fails with 'Operation not permitted' and will not be approved at runtime. Do not retry it; ask with a \`needsAccess\` question naming the command. The operator can run it for you, or change \`runner.codex.sandbox\` for your next launch.`,
-    );
-  }
-  // The derived ruleset denies what it does not allow; a denied call returns an error and the run goes on. See specs/agent-protocol "Check command and tool rules in the brief".
-  if (kind === 'opencode') {
-    const permission = input.runner?.permission;
-    const patterns = [...new Set([...(permission?.bashPatterns?.length ? permission.bashPatterns : ['git *']), ...checkCommandPatterns(input.checkCommand)])];
-    lines.push(
-      "- You run with OpenCode permission rules in force and nothing else confining your commands: a command a rule does not allow fails with 'The user has specified a rule which prevents you from using this specific tool call.' and will not be approved at runtime. Do not retry it; ask with a `needsAccess` question naming the command, then continue with what you can. The operator can run it for you, or set `runner.opencode.permission` to `allow` for your next launch.",
-      permission?.mode === 'allow'
-        ? '- If the orchestrator spawned you, the rules allow every command and every tool. A worker holding a claimed launch runs under its own permissions instead.'
-        : `- If the orchestrator spawned you, the rules allow the file tools (read, glob, grep, list, edit, write), the orchestrator tools, and these bash commands: ${patterns.map((p) => `\`${p}\``).join(', ')}; every other command is denied, and each command of a chain (\`&&\`, \`;\`, \`|\`) must match one of them on its own. A worker holding a claimed launch runs under its own permissions instead.`,
-    );
-  }
+  lines.push(...descriptor.brief.workspaceRules(briefCtx));
   lines.push(
     '- Notices may arrive in your inbox (the `inbox` operation): `stuck` when no progress has been observed for a while, `nudge` with a message from the operator, `baseMoved` with the new integration `head` and the `files` that changed, and `payloadChanged` when your task\'s description was edited (re-read the brief file). Check the inbox after long steps.',
     '',
@@ -357,7 +330,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
       lines.push(`- Previous attempt failed: ${JSON.stringify(c['priorFailure'])}`);
       const rf = (c['priorFailure'] as { detail?: { runnerFailure?: { reason?: unknown; detail?: unknown } } }).detail?.runnerFailure;
       if (rf && typeof rf.reason === 'string') {
-        lines.push(`- The runner's diagnosis of the previous launch: \`${rf.reason}\`${typeof rf.detail === 'string' && rf.detail ? `: ${rf.detail}` : ''}. Fix or avoid that cause rather than retrying the same way; if it is outside the worktree (model, login, MCP setup, ${kind === 'opencode' ? 'permission rules' : 'sandbox'}), ask with a question.`);
+        lines.push(`- The runner's diagnosis of the previous launch: \`${rf.reason}\`${typeof rf.detail === 'string' && rf.detail ? `: ${rf.detail}` : ''}. Fix or avoid that cause rather than retrying the same way; if it is outside the worktree (model, login, MCP setup, ${descriptor.brief.diagnosisScope}), ask with a question.`);
       }
     }
     if (c['verifierOutput']) lines.push('- Verifier output:', '', '```', String(c['verifierOutput']).slice(0, 8000), '```');
@@ -430,16 +403,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
     );
   }
   lines.push('## Reporting', '');
-  // A Codex sandbox refuses network access to commands, so the API is reachable only through the MCP server, which Codex runs outside the sandbox.
-  if (kind === 'codex')
-    lines.push(
-      '- Call these operations through the `orchestrator` MCP server\'s tools (`heartbeat`, `report`, `block`, `inbox`, `log`). Do not call the API from a command (curl, a script): the sandbox blocks its network access. Use the fallback file below only when an MCP tool call itself fails.',
-    );
-  // No sandbox stands between an OpenCode agent and loopback, so the API stays usable; the tools are still preferred.
-  if (kind === 'opencode')
-    lines.push(
-      "- Call these operations through the `orchestrator` MCP server's tools, which you see as `orchestrator_heartbeat`, `orchestrator_report`, `orchestrator_block`, `orchestrator_inbox` and `orchestrator_log`. Prefer them to calling the API below from a command; use the fallback file only when both fail.",
-    );
+  lines.push(...descriptor.brief.reportingRules());
   lines.push(
     `- API: \`${input.apiBaseUrl}/v1/launches/${launch.launchId}/...\` with header \`Authorization: Bearer <token from brief.json>\`.`,
     '- Operations: heartbeat, report (kind submit|fail, with seq), block (a question; waits for the answer), inbox, log.',

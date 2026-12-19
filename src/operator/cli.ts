@@ -31,7 +31,7 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { daemonState, listRuns, reviveDaemon, startDaemon, stopDaemon } from '../runs/lifecycle.js';
-import { foldRunnerArgs, NAMESPACE_OF, type Overrides, parseSetFlags } from '../runs/resolve.js';
+import { foldRunnerArgs, NAMESPACE_OF, OVERRIDE_BLOCKS, type Overrides, parseSetFlags } from '../runs/resolve.js';
 import { isRunnerKind, OPENCODE_DATA_DIRS, type RunnerKind } from '../runner/selection.js';
 import { repoOfWorktree, remoteRunError, resolveRepoPath, runPaths, runStoreKind } from '../runs/runDir.js';
 import { createRunWorkflow, savedRunRepo } from './run.js';
@@ -176,7 +176,7 @@ function isPlainObject(v: unknown): v is Record<string, unknown> {
 }
 
 /** The nested override blocks: a block named whole (`--clear health`) names every leaf under it. */
-const CONFIG_BLOCKS = ['claude', 'codex', 'opencode', 'budgets', 'health'];
+const CONFIG_BLOCKS = OVERRIDE_BLOCKS;
 
 interface Naming {
   /** The leaves a flag names: a key, or `block.leaf`; more than one when the target is not known before the call. */

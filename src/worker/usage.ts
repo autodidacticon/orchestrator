@@ -4,7 +4,7 @@
  * cost to `POST /v1/launches/:id/usage` as the last step of the launch. Both helpers here are pure.
  * See specs/worker-pool "Usage post".
  */
-import { parseUsage } from '../runner/claude-code.js';
+import { parseUsageByKind } from '../runner/adapter.js';
 import type { TokenUsage } from '../runner/runner.js';
 
 /** How much of the agent's standard output the loop keeps: what `parseUsage` reads. */
@@ -51,8 +51,8 @@ export interface UsagePostBody {
  * `backend` is passed through when the caller knows which backend served the launch; the daemon checks it against a
  * bound endpoint policy (provider-profile-equivalence 5.2).
  */
-export function usagePostBody(text: string, o: { workerId: string; model?: string; backend?: UsageBackend }): UsagePostBody | undefined {
-  const u = parseUsage(text);
+export function usagePostBody(text: string, o: { workerId: string; runner?: string; model?: string; backend?: UsageBackend }): UsagePostBody | undefined {
+  const u = parseUsageByKind(o.runner, text);
   if (!u?.tokens) return undefined;
   return {
     workerId: o.workerId,

@@ -404,3 +404,10 @@ With `ORCH_GIT_SSH_KEY_FILE` set, the worker loop SHALL give its git commands, i
 #### Scenario: Worker key reaches the agent
 - **WHEN** `ORCH_GIT_SSH_KEY_FILE=/var/run/secrets/orchestrator/git/ssh-privatekey`
 - **THEN** the agent's `GIT_SSH_COMMAND` is `ssh -i '/var/run/secrets/orchestrator/git/ssh-privatekey' -o IdentitiesOnly=yes`
+
+### Requirement: Per-kind remote worker usage and supervision
+`orchestrator-work` and `orchestrator-worker` SHALL supervise spawned agent process groups through the shared supervisor and parse finished launch output with the claimed runner kind's usage parser before posting to `POST /v1/launches/:id/usage`.
+
+#### Scenario: Supervisor and kind usage parser handle non-Claude output
+- **WHEN** a supervised worker process exceeds its silence limit under fake time, or exits after printing `codex` or `opencode` JSONL usage in `orchestrator-worker`
+- **THEN** the supervisor signals the process group after the configured silence window (excluding clock gaps), and `usagePostBody` extracts the runner kind's token counts

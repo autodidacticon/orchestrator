@@ -7,17 +7,14 @@ import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { allowedEnv, sshEnv, withoutStore } from '../runs/childEnv.js';
 import type { Launch } from '../state/store.js';
-import { classifyClaudeFailure } from '../runner/claude-code.js';
-import { classifyCodexFailure } from '../runner/codex.js';
+import { classifyFailureByKind } from '../runner/adapter.js';
 import {
   claimNeedsOpenCodeRoute,
-  classifyOpenCodeFailure,
   enforceClaimedOpenCodeRoute,
   OpenCodeRouteRefused,
   type OpenCodeRouteMaterial,
   type RouteInventoryEntry,
 } from '../runner/opencode.js';
-import type { RunnerFailure } from '../runner/runner.js';
 import { isAnnouncingShim, resolveShimStartupFailure, shimCommand, shimEnv, type ShimSpec } from '../runner/shim-command.js';
 import { FALLBACK_FILE, gitOut, ORCH_DIR, prepareClone } from './clone.js';
 import { composeAgentCommand, heartbeatEveryMs, launchState, type RemoteClaim, type Schedule, startLoopHeartbeat, startOf } from './claim-plan.js';
@@ -143,7 +140,7 @@ export async function agentRunOf(
       shimAnnounces: isAnnouncingShim(shim),
     };
   }
-  const oc = claim.opencode;
+  const oc = (claim.harness?.kind === 'opencode' ? claim.harness : undefined) ?? claim.opencode;
   if (!oc?.settings) throw new OpenCodeRouteRefused('the claim carries no opencode settings block (an older daemon)');
   const base = { ...agentEnv(s, claim, clone), ORCH_ACCESS: 'remote', ORCH_BRANCH: claim.branch };
   const done = await enforceClaimedOpenCodeRoute({
@@ -165,11 +162,8 @@ export async function agentRunOf(
   return { command: done.command, env: done.env, shimRegistered: true, shimAnnounces: isAnnouncingShim(shim) };
 }
 
-function classifyRemoteLog(kind: string | undefined, text: string): RunnerFailure | undefined {
-  if (!text.trim()) return undefined;
-  if (kind === 'codex') return classifyCodexFailure(text);
-  if (kind === 'opencode') return classifyOpenCodeFailure(text);
-  return classifyClaudeFailure(text);
+function classifyRemoteLog(kind: string | undefined, text: string) {
+  return classifyFailureByKind(kind, text);
 }
 
 /** Execute one claimed launch from clone preparation to release or report verdict. */
@@ -286,7 +280,7 @@ async function workClaimed(
         commandCode = stopped.killed ? stopped.code : await agent.closed;
       }
       t.err(`worker ${s.workerId} agent ${claim.taskId} exited with ${commandCode}\n`);
-      usage = usagePostBody(kept.text(), { workerId: s.workerId, model: claim.model });
+      usage = usagePostBody(kept.text(), { workerId: s.workerId, runner: claim.binding?.target?.runner ?? claim.runner, model: claim.model });
     }
     log('agent-exit', claim);
   } catch (e) {

@@ -120,6 +120,7 @@ import type { ToolchainRecord } from '../toolchain/detect.js';
 import { PUSH_REFUSED, pushRetryDue, recordPushRetry } from '../verify/push-retry.js';
 import { renewVerifyLeases, verifyJobChanged, wakeVerifyWaiters } from '../verify/claims.js';
 import { type KindWork, type WorkCounts, type WorkRunFacts, workByKindOf, workVerdict } from './verdict.js';
+import { claimRunnerBlocks, claimSettingsOf } from './claim-harness.js';
 
 /** The triggers that remove a task's prepare retry entry. See specs/pull-runner "Prepare failure limit". */
 const PREPARE_RETRY_RESETS: ReadonlySet<string> = new Set(['unblock', 'reopen', 'uncancel', 'cascade']);
@@ -3123,35 +3124,26 @@ export class Orchestrator implements OrchestratorCore {
    * bound target (task 3.3), so the blocks are always the target runner's and never the source's.
    */
   private runnerBlocks(launch: Launch): Record<string, unknown> {
-    // A negotiated launch's blocks also name the bound route: the full model id, the effort action, the endpoint policy
-    // and its digest, and the credential reference (the worker's own configuration for that route; no secret).
-    const b = launch.binding;
-    const profile = b
-      ? {
-          profile: {
-            model: b.target.model,
-            effort: b.target.effort,
-            effortAction: b.target.effortAction,
-            effortControl: b.target.effortControl,
-            ...(b.target.servingProvider !== undefined ? { servingProvider: b.target.servingProvider } : {}),
-            ...(b.target.endpointPolicy !== undefined ? { endpointPolicy: b.target.endpointPolicy } : {}),
-            ...(b.target.endpointPolicyDigest !== undefined ? { endpointPolicyDigest: b.target.endpointPolicyDigest } : {}),
-            ...(b.target.adapterDigest !== undefined ? { adapterDigest: b.target.adapterDigest } : {}),
-            credentialRef: { runner: b.target.runner, provider: b.target.servingProvider ?? b.target.author, source: 'worker' },
-          },
-        }
-      : {};
-    return {
-      // A codex worker loop composes the same `codex exec` as a spawned launch: the effective runner.codex keys, the long-poll ceiling, and the agent environment. See specs/pull-runner "Claim".
-      ...(runnerOf(launch) === 'codex' ? { codex: { settings: this.effective().config.runner.codex, maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } } : {}),
-      // An opencode loop likewise composes the same `opencode run` and per-launch config; `allowedTools` are the rules the derived permission ruleset comes from.
-      ...(runnerOf(launch) === 'opencode'
-        ? { opencode: { settings: omissionSafeSettings(this.effective().config.runner.opencode, b), allowedTools: this.openCodeAllowedTools(),
-          ...(launch.worker?.native ? { permissionRules: openCodePermission(this.effective().config.runner.opencode.permission, this.openCodeAllowedTools(), checkCommandForTask(this.effective().config, launch.taskId)) } : {}),
-          maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } }
-        : {}),
-      ...(runnerOf(launch) === 'claude-code' && b ? { claudeCode: profile } : {}),
-    };
+    const cfg = this.effective().config;
+    const kind = runnerOf(launch);
+    const maxWaitMs = this.config.maxWaitMs;
+    const retryWindowMs = this.config.retryWindowMs;
+    const env = this.agentEnv(launch);
+    const checkCommand = checkCommandForTask(cfg, launch.taskId);
+    const derivedAllowedTools = () => this.openCodeAllowedTools();
+    // Neutral `harness` block plus legacy `codex`, `opencode`, and `claudeCode` keys for pull workers.
+    // Negotiated launches carry the bound target route and worker credentialRef (no secret).
+    // See specs/pull-runner "Claim" and specs/worker-runners "Runner descriptor registry and harness adapter".
+    return claimRunnerBlocks({
+      launch,
+      kind,
+      runnerConfig: cfg.runner,
+      maxWaitMs,
+      retryWindowMs,
+      env,
+      derivedAllowedTools,
+      checkCommand,
+    });
   }
 
   // ---- negotiated binding artifacts (provider-profile-equivalence task 3.3) ----
@@ -3184,10 +3176,18 @@ export class Orchestrator implements OrchestratorCore {
 
   /** The runner settings (no environment) a claim response of this launch carries. */
   private settingsOf(launch: Launch): unknown {
+    const cfg = this.effective().config;
     const kind = runnerOf(launch);
-    if (kind === 'codex') return { codex: this.effective().config.runner.codex };
-    if (kind === 'opencode') return { opencode: omissionSafeSettings(this.effective().config.runner.opencode, launch.binding ?? launch.pendingBinding), allowedTools: this.openCodeAllowedTools() };
-    return {};
+    const derivedAllowedTools = () => this.openCodeAllowedTools();
+    // Runner settings included in the negotiated binding artifact digest (environment omitted).
+    // Preserves legacy codex/opencode/claude-code shapes and derives new kinds from their descriptor.
+    // See specs/pull-runner "Claim" and specs/worker-runners "Runner descriptor registry and harness adapter".
+    return claimSettingsOf(
+      launch,
+      kind,
+      cfg.runner,
+      derivedAllowedTools,
+    );
   }
 
   /**

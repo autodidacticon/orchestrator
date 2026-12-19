@@ -290,7 +290,7 @@ async function makeKindSlice(kind: RunnerKind, mode: string, opts: { shim?: Shim
 describe('shim readiness per existing runner kind', () => {
   it.each(['claude-code', 'codex', 'opencode'] as const)('%s: healthy MCP shim announces readiness, completes submission, and records usage', async (kind) => {
     h = await makeKindSlice(kind, 'submit');
-    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done');
+    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done' && h!.store.listLaunches({ taskId: 'T1' })[0]?.status === 'ended');
     const [launch] = h.store.listLaunches({ taskId: 'T1' });
     expect(launch?.shimAnnounces).toBe(true);
     expect(launch?.shimReadyAt).toBeDefined();
@@ -308,7 +308,7 @@ describe('shim readiness per existing runner kind', () => {
 
   it.each(['claude-code', 'codex', 'opencode'] as const)('%s: lost /ready announcement never reclassifies a launch that reported', async (kind) => {
     h = await makeKindSlice(kind, 'submit', { blockReady: true });
-    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done');
+    await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done' && h!.store.listLaunches({ taskId: 'T1' })[0]?.status === 'ended');
     const [launch] = h.store.listLaunches({ taskId: 'T1' });
     expect(launch?.shimReadyAt).toBeUndefined();
     expect(launch?.shimContactedAt).toBeDefined();
