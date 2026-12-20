@@ -590,7 +590,6 @@ describe('agy daemon runner slices', () => {
 
     h = await makeAgySlice('submit', {
       graph: twoTaskGraph,
-      realVerifier: true,
       budgets: {
         maxRunCostUsd: 0.004,
         prices: {
@@ -602,7 +601,14 @@ describe('agy daemon runner slices', () => {
         },
       },
     });
-    await h.waitFor(() => h!.orch.isPaused() && h!.store.listLaunches({ taskId: 'T1' })[0]?.status === 'ended');
+    await h.orch.tick();
+    const l1 = h.launchOf('T1');
+    const exitDeadline = Date.now() + 15_000;
+    while ((h.orch.entry('T1').status.kind === 'running' || (await h.orch.runner.alive(l1))) && Date.now() < exitDeadline) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    await h.waitFor(() => h!.orch.isPaused() && h!.orch.entry('T1').status.kind === 'done' && h!.store.listLaunches({ taskId: 'T1' })[0]?.status === 'ended');
+    expect(h.orch.status().pausedReason).toBe('costBudget');
     expect(h.orch.status().cost.unpricedLaunches).toBe(0);
     expect(h.orch.status().cost.runUsd).toBe(0.00425);
     expect(h.store.listLaunches({ taskId: 'T2' })).toHaveLength(0);
