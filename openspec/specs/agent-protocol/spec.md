@@ -1156,3 +1156,32 @@ A worker brief with declared scope, milestone integration criteria and a configu
 #### Scenario: Broken component submitted
 - **WHEN** a worker submits a component that fails its configured check
 - **THEN** verification prevents publication and retains the check failure
+
+### Requirement: Shim readiness announcement
+After responding to MCP `initialize`, `orchestrator-mcp-shim` SHALL asynchronously send `POST /v1/launches/:id/ready` with the launch bearer token without delaying the stdio handshake. The daemon SHALL authenticate the launch token (`401` when invalid or ended), store `shimReadyAt` idempotently on the durable `Launch` row under both `local` and `remote` access, and SHALL NOT treat the announcement as progress or a lease renewal.
+
+#### Scenario: Announcement persists across restart without resetting stuck timers
+- **WHEN** a live launch's shim completes MCP `initialize` and posts `POST /v1/launches/:id/ready`, and the daemon restarts
+- **THEN** the response is `200`, `shimReadyAt` remains on the reloaded `Launch` row, `progressAt`, `lastSignal`, and `stuckSince` are unchanged, and a repeated `POST /v1/launches/:id/ready` returns `200` with `recorded: false`
+
+#### Scenario: Stale or wrong token rejected
+- **WHEN** `POST /v1/launches/:id/ready` is called with another launch's token or after the launch has been revoked or ended
+- **THEN** the response is `401` and `shimReadyAt` is not modified
+
+#### Scenario: Announcement works under remote access
+- **WHEN** `orchestrator-mcp-shim` starts with `ORCH_ACCESS=remote` and completes MCP `initialize`
+- **THEN** `POST /v1/launches/:id/ready` succeeds with `200` and records `shimReadyAt` on the remote launch
+
+### Requirement: Antigravity (`agy`) agent environment allowlist and check-environment denial
+The built-in `AGENT_ENV` allowlist SHALL list the exact Antigravity CLI environment variables (`AGY_CLI_DISABLE_AUTO_UPDATE`, `AGY_ACCOUNT`, `AGY_ADC_AUTH`, `AGY_LLM_GATEWAY_MODELS`, `ANTIGRAVITY_PROJECT_ID`, `ANTIGRAVITY_CONFIG_REL_DIR`, `ANTIGRAVITY_EXECUTABLE_DATA_DIR`, `GEMINI_API_KEY`) without `AGY_*` or `ANTIGRAVITY_*` wildcards, and `CHECK_DENIED_ENV` SHALL deny `AGY_*` and `ANTIGRAVITY_*` alongside `GEMINI_*` and `GOOGLE_API_KEY`.
+
+#### Scenario: Exact `agy` variables reach agents while check commands and unallowlisted variables are stripped
+- **WHEN** the daemon, `orchestrator-work`, or `orchestrator-worker` builds an agent or verifier child environment
+- **THEN** agents receive only the exact listed `agy` variables (never arbitrary `AGY_*`/`ANTIGRAVITY_*`, store, operator, or verifier secrets), and check/prepare commands strip `AGY_*` and `ANTIGRAVITY_*` even if `verifier.env` includes wildcards
+
+### Requirement: Antigravity (`agy`) brief rules
+When composing a brief for `runner.kind: "agy"`, `composeBrief` SHALL describe the Antigravity permission rules in Workspace and instruct the worker in Reporting to invoke the `orchestrator` MCP tools via `call_mcp_tool` (`ServerName: "orchestrator"`, `ToolName: "heartbeat" | "report" | "block" | "inbox" | "log"`).
+
+#### Scenario: `agy` Workspace and Reporting brief sections
+- **WHEN** a brief is composed for an `agy` launch
+- **THEN** Workspace states the derived `agy` `--settings` command/file rules and `needsAccess` guidance, and Reporting names `call_mcp_tool` with `ServerName: "orchestrator"`

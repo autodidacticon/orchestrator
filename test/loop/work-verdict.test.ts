@@ -125,6 +125,7 @@ describe('status().workByKind (criterion 2)', () => {
       'claude-code': { verdict: 'claim', claimable: 1, preparing: 0, working: 0 },
       codex: { verdict: 'claim', claimable: 1, preparing: 0, working: 0 },
       opencode: { verdict: 'idle', claimable: 0, preparing: 0, working: 0 },
+      agy: { verdict: 'idle', claimable: 0, preparing: 0, working: 0 },
     });
     expect((await claim(h, 'w1', 'claude-code')).status).toBe(200);
     const w = look(h);

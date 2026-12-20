@@ -37,11 +37,14 @@ describe('codexNetworkAccess', () => {
 // See specs/worker-runners "Runner kinds and defaults" and "Per-kind effort sets".
 describe('the opencode kind', () => {
   it('is the third kind, with its effort set, ultra fallback, and default model', () => {
-    expect(RUNNER_KINDS).toEqual(['claude-code', 'codex', 'opencode']);
-    expect(zeroByKind()).toEqual({ 'claude-code': 0, codex: 0, opencode: 0 });
+    expect(RUNNER_KINDS).toEqual(['claude-code', 'codex', 'opencode', 'agy']);
+    expect(zeroByKind()).toEqual({ 'claude-code': 0, codex: 0, opencode: 0, agy: 0 });
     expect(EFFORT_LEVELS_BY_KIND.opencode).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
     expect(EFFORT_FALLBACK.opencode).toEqual({ ultra: 'max' });
     expect(DEFAULT_MODEL_BY_KIND.opencode).toBe('anthropic/claude-opus-5-5');
+    expect(EFFORT_LEVELS_BY_KIND.agy).toEqual(['low', 'medium', 'high', 'xhigh']);
+    expect(EFFORT_FALLBACK.agy).toEqual({ max: 'xhigh', ultra: 'xhigh' });
+    expect(DEFAULT_MODEL_BY_KIND.agy).toBe('gemini-4-neon');
   });
 
   it('defaults runner.opencode and checks its model and effort per kind', () => {

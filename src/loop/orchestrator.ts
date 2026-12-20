@@ -59,7 +59,7 @@ import { deriveEffects } from '../tracker/effects.js';
 import { clearOwnership, ownershipPending } from '../tracker/ownership.js';
 import { accountBoundUsage, boundAccountingRoute, budgetOverrides, ceilingUsd, costByTask, elapsedMs, exceedsTimeBudget, priceFor, priceUsage, runCostUsd, tokensOf, type UsageDiscrepancy, usageDiscrepancies, type UsageReport, unmeteredLaunches, unpricedLaunches } from '../health/budgets.js';
 import { applyFingerprint, recordSignal } from '../health/progress.js';
-import { FINGERPRINT_PATTERN } from '../workspace/fingerprint.js';
+import { agentIntegerError, announceLaunchShimReady, diagnoseLaunchExit, heartbeatFingerprintError, noteShimContact, workerShimFields } from './shim-ready.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
 import { exactSelection, resolveProfile, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
@@ -120,6 +120,7 @@ import type { ToolchainRecord } from '../toolchain/detect.js';
 import { PUSH_REFUSED, pushRetryDue, recordPushRetry } from '../verify/push-retry.js';
 import { renewVerifyLeases, verifyJobChanged, wakeVerifyWaiters } from '../verify/claims.js';
 import { type KindWork, type WorkCounts, type WorkRunFacts, workByKindOf, workVerdict } from './verdict.js';
+import { claimRunnerBlocks, claimSettingsOf, kindDefaultsOf, runnerTemplatesOf, sourceDefaultsOf } from './claim-harness.js';
 
 /** The triggers that remove a task's prepare retry entry. See specs/pull-runner "Prepare failure limit". */
 const PREPARE_RETRY_RESETS: ReadonlySet<string> = new Set(['unblock', 'reopen', 'uncancel', 'cascade']);
@@ -155,26 +156,9 @@ export const submitBodySchema = z.object({
 // `.int()` admits 1e30; a count must be a safe integer. See specs/agent-protocol "Integer fields".
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 
-/**
- * A 400 naming the field when an agent call's integer field is present and not a safe non-negative integer; undefined
- * otherwise. Checked before the call writes anything. See specs/agent-protocol "Integer fields".
- */
-export function agentIntegerError(body: Record<string, unknown>): ApiResponse | undefined {
-  const s = body['seq'];
-  if (s === undefined) return undefined;
-  if (typeof s === 'number' && Number.isSafeInteger(s) && s >= 0) return undefined;
-  return { status: 400, body: { error: `seq must be a non-negative safe integer, got ${typeof s === 'number' ? String(s) : typeof s}`, field: 'seq' } };
-}
-
-/**
- * A 400 naming `fingerprint` when a remote launch's heartbeat carries one that is not `<full hex sha>:<hex hash>`;
- * undefined otherwise. Checked before the call writes anything. See specs/health-monitoring "Progress signals".
- */
-export function heartbeatFingerprintError(body: Record<string, unknown>): ApiResponse | undefined {
-  const fp = body['fingerprint'];
-  if (fp === undefined || (typeof fp === 'string' && FINGERPRINT_PATTERN.test(fp))) return undefined;
-  return { status: 400, body: { error: 'fingerprint must be a full hex head sha, a colon and a hex hash', field: 'fingerprint' } };
-}
+export {
+  agentIntegerError, heartbeatFingerprintError,
+};
 
 /** A 400 naming the first bad field of a worker usage body, or undefined when it parses. Checked before anything is written. */
 export function workerUsageError(body: unknown): ApiResponse | undefined {
@@ -456,7 +440,7 @@ export interface StatusReport {
   preparingByKind: Record<RunnerKind, number>;
   /** Per runner kind, whether a worker loop has work in sight, with the counts behind it; every kind present. See specs/operator-control "Work verdict". */
   workByKind: Record<RunnerKind, KindWork>;
-  workers: Array<{ id: string; launchId: string; taskId: Id; claimedAt: number; native?: { coordinator: string; child?: string } }>;
+  workers: Array<{ id: string; launchId: string; taskId: Id; claimedAt: number; native?: { coordinator: string; child?: string }; shimReady?: boolean; shimContacted?: boolean }>;
   /** Tracker sync: the recorded tracker, pending effects, and effects that failed at the retry cap. */
   tracker: TrackerRecord | undefined;
   outboxPending: number;
@@ -1030,8 +1014,8 @@ export class Orchestrator implements OrchestratorCore {
     const eff = this.effective();
     const policy = eff.profileEquivalence.value;
     const portable = policy.mode === 'pull-equivalent' && (mode ?? this.effectiveMode()) === 'pull';
-    const { claude, codex, opencode } = eff.config.runner;
-    return exactSelection(payload, eff.kind.value, { 'claude-code': claude, codex, opencode }, portable ? policy : undefined);
+    const defaults = kindDefaultsOf(eff.config);
+    return exactSelection(payload, eff.kind.value, defaults, portable ? policy : undefined);
   }
 
   // ---- profile hold (specs/model-selection "Profile hold at admission") ----
@@ -1136,11 +1120,7 @@ export class Orchestrator implements OrchestratorCore {
       const r = raw.runners[kind];
       return r === undefined ? 'none' : r instanceof SubprocessRunner ? 'command' : 'other';
     };
-    const templates: Record<RunnerKind, string> = {
-      'claude-code': cfg.runnerCommand,
-      codex: cfg.runner.codex.command ?? DEFAULT_CODEX_COMMAND,
-      opencode: cfg.runner.opencode.command ?? DEFAULT_OPENCODE_COMMAND,
-    };
+    const templates = runnerTemplatesOf(cfg);
     return RUNNER_KINDS.map((runner) => ({ runner, adapter: adapterOf(runner), template: templates[runner], pathEnv }));
   }
 
@@ -1188,7 +1168,7 @@ export class Orchestrator implements OrchestratorCore {
       policy: eff.profileEquivalence.value,
       task: this.payloadOf(this.requireNode(taskId)),
       runKind: eff.kind.value,
-      defaults: { 'claude-code': eff.config.runner.claude, codex: eff.config.runner.codex, opencode: eff.config.runner.opencode },
+      defaults: kindDefaultsOf(eff.config),
       candidates,
     });
     return { alternatives: r.alternatives, unmapped: r.unmapped };
@@ -1338,6 +1318,10 @@ export class Orchestrator implements OrchestratorCore {
           ? { sandbox: eff.config.runner.codex.sandbox, networkAccess: codexNetworkAccess(eff.config.runner.codex.sandbox, eff.config.runner.codex.networkAccess) }
           : {}),
         ...(runnerOf(launch) === 'opencode' ? { permission: this.openCodePermissionFor() } : {}),
+        ...(runnerOf(launch) === 'agy'
+          ? {
+              agyBashPatterns: [...new Set(['git *', ...bashPatterns(this.openCodeAllowedTools())])] }
+          : {}),
       },
     };
   }
@@ -1764,13 +1748,29 @@ export class Orchestrator implements OrchestratorCore {
 
   /** Read and store the launch's usage once, when it is observed dead or ended. */
   /**
+   * Record an announcing MCP shim's readiness after `initialize`.
+   * Authenticated by the launch token; never renews the lease or resets stuck timers.
+   * See specs/agent-protocol "Shim readiness announcement".
+   */
+  announceShimReady(launchId: string, token: string): ApiResponse {
+    const launch = this.authenticate(launchId, token);
+    if (!launch) {
+      return { status: 401, body: { error: 'unauthorized' } };
+    }
+    return announceLaunchShimReady(this.store, launch, this.now());
+  }
+
+  /**
    * The `exitedWithoutReport` reason of a launch whose process ended without a report, with the
    * runner's diagnosis in the message and in `detail.runnerFailure` when it has one.
    * See specs/task-lifecycle "Health failure reasons".
    */
   async exitedWithoutReport(launch: Launch, message: string): Promise<FailedReason> {
-    const failure = await this.runner.readFailure?.(launch).catch(() => undefined);
-    if (!failure) return { kind: 'exitedWithoutReport', message };
+    const raw = await this.runner.readFailure?.(launch).catch(() => undefined);
+    const failure = diagnoseLaunchExit(this.store, launch, raw);
+    if (!failure) {
+      return { kind: 'exitedWithoutReport', message };
+    }
     return {
       kind: 'exitedWithoutReport',
       message: `${message}: ${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}`,
@@ -1932,7 +1932,7 @@ export class Orchestrator implements OrchestratorCore {
    * One agent operation. `opts.connected` tells whether the caller is still there to read the answer (the HTTP route
    * passes its socket's state); without it the caller is taken to be there.
    */
-  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
+  async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; fromShim?: boolean; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
     if (opts.boundChild !== undefined) {
       const bound = this.store.getLaunch(launchId);
       if (!bound || bound.worker?.native?.child !== opts.boundChild || !this.isActiveNativeClaim(bound) ||
@@ -1949,6 +1949,7 @@ export class Orchestrator implements OrchestratorCore {
     if (bad) return bad;
     const badFingerprint = op === 'heartbeat' && accessOf(launch) === 'remote' ? heartbeatFingerprintError(body) : undefined;
     if (badFingerprint) return badFingerprint;
+    noteShimContact(this.store, launch, op, body, Boolean(opts.fromShim), this.now());
     this.renewLease(launch);
     this.recordProgress(launch, op, body);
     switch (op) {
@@ -2877,7 +2878,7 @@ export class Orchestrator implements OrchestratorCore {
       matrixDigest: facts.matrixDigest,
       task: this.payloadOf(this.requireNode(taskId)),
       runKind: eff.kind.value,
-      defaults: { 'claude-code': leaf('claude-code', eff.config.runner.claude), codex: leaf('codex', eff.config.runner.codex), opencode: leaf('opencode', eff.config.runner.opencode) },
+      defaults: sourceDefaultsOf(eff.config, leaf),
       worker: profile,
       bindingKey,
     });
@@ -3123,35 +3124,26 @@ export class Orchestrator implements OrchestratorCore {
    * bound target (task 3.3), so the blocks are always the target runner's and never the source's.
    */
   private runnerBlocks(launch: Launch): Record<string, unknown> {
-    // A negotiated launch's blocks also name the bound route: the full model id, the effort action, the endpoint policy
-    // and its digest, and the credential reference (the worker's own configuration for that route; no secret).
-    const b = launch.binding;
-    const profile = b
-      ? {
-          profile: {
-            model: b.target.model,
-            effort: b.target.effort,
-            effortAction: b.target.effortAction,
-            effortControl: b.target.effortControl,
-            ...(b.target.servingProvider !== undefined ? { servingProvider: b.target.servingProvider } : {}),
-            ...(b.target.endpointPolicy !== undefined ? { endpointPolicy: b.target.endpointPolicy } : {}),
-            ...(b.target.endpointPolicyDigest !== undefined ? { endpointPolicyDigest: b.target.endpointPolicyDigest } : {}),
-            ...(b.target.adapterDigest !== undefined ? { adapterDigest: b.target.adapterDigest } : {}),
-            credentialRef: { runner: b.target.runner, provider: b.target.servingProvider ?? b.target.author, source: 'worker' },
-          },
-        }
-      : {};
-    return {
-      // A codex worker loop composes the same `codex exec` as a spawned launch: the effective runner.codex keys, the long-poll ceiling, and the agent environment. See specs/pull-runner "Claim".
-      ...(runnerOf(launch) === 'codex' ? { codex: { settings: this.effective().config.runner.codex, maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } } : {}),
-      // An opencode loop likewise composes the same `opencode run` and per-launch config; `allowedTools` are the rules the derived permission ruleset comes from.
-      ...(runnerOf(launch) === 'opencode'
-        ? { opencode: { settings: omissionSafeSettings(this.effective().config.runner.opencode, b), allowedTools: this.openCodeAllowedTools(),
-          ...(launch.worker?.native ? { permissionRules: openCodePermission(this.effective().config.runner.opencode.permission, this.openCodeAllowedTools(), checkCommandForTask(this.effective().config, launch.taskId)) } : {}),
-          maxWaitMs: this.config.maxWaitMs, retryWindowMs: this.config.retryWindowMs, env: this.agentEnv(launch), ...profile } }
-        : {}),
-      ...(runnerOf(launch) === 'claude-code' && b ? { claudeCode: profile } : {}),
-    };
+    const cfg = this.effective().config;
+    const kind = runnerOf(launch);
+    const maxWaitMs = this.config.maxWaitMs;
+    const retryWindowMs = this.config.retryWindowMs;
+    const env = this.agentEnv(launch);
+    const checkCommand = checkCommandForTask(cfg, launch.taskId);
+    const derivedAllowedTools = () => this.openCodeAllowedTools();
+    // Neutral `harness` block plus legacy `codex`, `opencode`, and `claudeCode` keys for pull workers.
+    // Negotiated launches carry the bound target route and worker credentialRef (no secret).
+    // See specs/pull-runner "Claim" and specs/worker-runners "Runner descriptor registry and harness adapter".
+    return claimRunnerBlocks({
+      launch,
+      kind,
+      runnerConfig: cfg.runner,
+      maxWaitMs,
+      retryWindowMs,
+      env,
+      derivedAllowedTools,
+      checkCommand,
+    });
   }
 
   // ---- negotiated binding artifacts (provider-profile-equivalence task 3.3) ----
@@ -3184,10 +3176,18 @@ export class Orchestrator implements OrchestratorCore {
 
   /** The runner settings (no environment) a claim response of this launch carries. */
   private settingsOf(launch: Launch): unknown {
+    const cfg = this.effective().config;
     const kind = runnerOf(launch);
-    if (kind === 'codex') return { codex: this.effective().config.runner.codex };
-    if (kind === 'opencode') return { opencode: omissionSafeSettings(this.effective().config.runner.opencode, launch.binding ?? launch.pendingBinding), allowedTools: this.openCodeAllowedTools() };
-    return {};
+    const derivedAllowedTools = () => this.openCodeAllowedTools();
+    // Runner settings included in the negotiated binding artifact digest (environment omitted).
+    // Preserves legacy codex/opencode/claude-code shapes and derives new kinds from their descriptor.
+    // See specs/pull-runner "Claim" and specs/worker-runners "Runner descriptor registry and harness adapter".
+    return claimSettingsOf(
+      launch,
+      kind,
+      cfg.runner,
+      derivedAllowedTools,
+    );
   }
 
   /**
@@ -4116,7 +4116,7 @@ export class Orchestrator implements OrchestratorCore {
       prepareRetry,
       preparingByKind,
       workByKind,
-      workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : {}) })),
+      workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : workerShimFields(l)) })),
       tracker: trackerOf(this.store),
       ownershipPending: ownership,
       outboxPending: this.store.countOutbox('pending'),

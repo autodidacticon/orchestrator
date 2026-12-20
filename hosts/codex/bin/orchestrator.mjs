@@ -53,7 +53,7 @@ export function resolve(entry) {
   const e = ENTRIES[entry];
   if (!e) throw new Error(`unknown entry ${entry}; expected one of ${Object.keys(ENTRIES).join(', ')}`);
   const node = process.execPath;
-  // (a) a checkout: hosts/codex sits two levels below the package root
+  // (a) a checkout: hosts/codex sits two levels below the package root (specs/host-integration)
   const checkout = path.resolve(pluginDir, '..', '..');
   const checkoutPkg = readJson(path.join(checkout, 'package.json'));
   if (checkoutPkg?.name === PACKAGE_NAME) {
@@ -63,11 +63,11 @@ export function resolve(entry) {
     const ts = path.join(checkout, `${e.file}.ts`);
     if (existsSync(loader) && existsSync(ts)) return { source: 'checkout', command: node, args: ['--import', loader, ts], floor: floorOf(checkoutPkg) };
   }
-  // (b) the host-local install
+  // (b) the host-local install (specs/host-integration)
   const local = path.join(pluginDir, 'node_modules', ...PACKAGE_NAME.split('/'));
   const localJs = path.join(local, 'dist', `${e.file}.js`);
   if (existsSync(localJs)) return { source: 'plugin', command: node, args: [localJs], floor: floorOf(readJson(path.join(local, 'package.json'))) };
-  // (c) the published package through npx, pinned to the host package.json's dependency
+  // (c) the published package through npx, pinned to package.json (specs/host-integration)
   const version = readJson(path.join(pluginDir, 'package.json'))?.dependencies?.[PACKAGE_NAME] ?? 'latest';
   const npx = path.join(path.dirname(node), 'npx');
   return { source: 'npx', command: existsSync(npx) ? npx : 'npx', args: ['--yes', `--package=${PACKAGE_NAME}@${version}`, e.bin], floor: FLOOR_BEFORE_RESOLVE };
@@ -96,7 +96,7 @@ function main() {
       try {
         child.kill(sig);
       } catch {
-        /* gone */
+        /* EXTERNAL: child already exited */
       }
     });
   }
@@ -113,20 +113,20 @@ function main() {
   });
 }
 
-// Entry guard through any symlink or alias path (npm link bins, /var vs /private/var on macOS).
+// Entry guard through any symlink or alias path (specs/host-integration).
 function isEntrypoint() {
   if (!process.argv[1]) return false;
   let given = path.resolve(process.argv[1]);
   try {
     given = realpathSync(given);
   } catch {
-    /* keep as given */
+    /* EXTERNAL: path not yet resolvable */
   }
   let self = fileURLToPath(import.meta.url);
   try {
     self = realpathSync(self);
   } catch {
-    /* keep as is */
+    /* EXTERNAL: path not yet resolvable */
   }
   return given === self;
 }

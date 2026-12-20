@@ -46,6 +46,8 @@
       "hosts"
     ],
     "feature_public_entrypoints": [
+      "adapter",
+      "agy",
       "api",
       "auth",
       "branch",
@@ -72,6 +74,7 @@
       "opencode",
       "orchestrator",
       "query",
+      "registry",
       "remediate",
       "resolve",
       "routes",
@@ -87,6 +90,7 @@
       "storable",
       "store",
       "subprocess",
+      "supervisor",
       "template",
       "tools",
       "transitions",
@@ -158,9 +162,14 @@
           "src/worker/**",
           "src/verifier/**",
           "src/runner/subprocess.*",
+          "src/runner/adapter.*",
+          "src/runner/adapter-runner.*",
+          "src/runner/supervisor.*",
           "src/runner/claude-code.*",
           "src/runner/codex.*",
-          "src/runner/opencode.*"
+          "src/runner/opencode.*",
+          "src/runner/agy.*",
+          "src/runner/agy-parse.*"
         ],
         "reason": "Graph rules, state transitions, scheduling and profile selection operate on models and store contracts."
       },

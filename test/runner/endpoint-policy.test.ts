@@ -93,6 +93,7 @@ const DEFAULTS: Record<RunnerKind, SourceDefault> = {
   'claude-code': { model: DEFAULT_MODEL_BY_KIND['claude-code'], effort: 'medium', modelConfirmed: true, effortConfirmed: true },
   codex: { model: DEFAULT_MODEL_BY_KIND.codex, effort: 'medium', modelConfirmed: true, effortConfirmed: true },
   opencode: { model: DEFAULT_MODEL_BY_KIND.opencode, effort: 'medium', modelConfirmed: true, effortConfirmed: true },
+  agy: { model: DEFAULT_MODEL_BY_KIND.agy, effort: 'medium', modelConfirmed: true, effortConfirmed: true },
 };
 function resolve(task: TaskSelectors, policy: Json, w: ExecutionProfile): ResolutionResult {
   const p = policyOf(policy);

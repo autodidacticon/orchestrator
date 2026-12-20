@@ -554,16 +554,18 @@ describe('composeOpenCodeCommand in the loop', () => {
 });
 
 describe('work.mjs by kind', () => {
-  it('--runner defaults to codex and accepts opencode; another kind is refused', () => {
+  it('--runner defaults to codex and accepts opencode and agy; another kind is refused', () => {
     expect(parseWorkArgs([]).runner).toBe('codex');
     expect(parseWorkArgs(['--runner', 'opencode']).runner).toBe('opencode');
     expect(parseWorkArgs(['--runner', 'opencode']).runTag).toMatch(/^opencode-/);
-    expect(() => parseWorkArgs(['--runner', 'claude-code'])).toThrow(/codex, opencode/);
+    expect(parseWorkArgs(['--runner', 'agy']).runner).toBe('agy');
+    expect(parseWorkArgs(['--runner', 'agy']).runTag).toMatch(/^agy-/);
+    expect(() => parseWorkArgs(['--runner', 'claude-code'])).toThrow(/codex, opencode, agy/);
   });
 
-  it('--help names --runner <codex|opencode> with codex as the default', async () => {
+  it('--help names --runner <codex|opencode|agy> with codex as the default', async () => {
     const { stdout } = await execFileP(process.execPath, [workMjs, '--help']);
-    expect(stdout).toContain('--runner <codex|opencode>');
+    expect(stdout).toContain('--runner <codex|opencode|agy>');
     expect(stdout).toMatch(/--runner codex \(the default\)/);
   });
 

@@ -1,0 +1,115 @@
+{
+  "id": "R2-C2-C9-badshim",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:20:09.332Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "120s",
+    "--add-dir",
+    "~/.orchestrator/runs/<probe-run>/zz-agy/l1",
+    "--settings",
+    "{\"permissions\":{\"allow\":[\"command(pwd)\",\"command(git *)\",\"write_file(~/.orchestrator/runs/<probe-run>/worktrees/l1/*)\",\"read_file(~/.orchestrator/runs/<probe-run>/worktrees/l1/*)\",\"mcp(orchestrator/*)\",\"read_file(~/.gemini/antigravity-cli/mcp/orchestrator/*)\"]}}"
+  ],
+  "cwd": "~/.orchestrator/runs/<probe-run>/worktrees/l1",
+  "stdinBriefBytes": 251,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 10767,
+  "activeMs": 10767,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 26105,
+      "ppid": 17854,
+      "pgid": 26105,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 26220,
+      "ppid": 26105,
+      "pgid": 26105,
+      "comm": "(security)"
+    },
+    {
+      "pid": 26221,
+      "ppid": 26105,
+      "pgid": 26105,
+      "comm": "(security)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen-low",
+    "initCwd": "~/.orchestrator/runs/<probe-run>/worktrees/l1",
+    "permissionMode": "request-review",
+    "agentSteps": 2,
+    "status": "SUCCESS",
+    "finishedReason": null,
+    "response": "Calling `heartbeat` on the `orchestrator` MCP server with `progress: \"badshim\"` failed with the following error:\n\n```\nEncountered error in tool execution: server name orchestrator failed to load: fork/exec <scratch>/no-such-shim-binary: no such file or directory\n```\n",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 23248,
+      "cacheReadTokens": 18558,
+      "inclusiveInputTokens": 41806,
+      "outputTokens": 329,
+      "thinkingTokens": 182,
+      "totalTokens": 23577
+    },
+    "toolCalls": [
+      {
+        "name": "call_mcp_tool",
+        "parameters": {
+          "Arguments": {
+            "progress": "badshim"
+          },
+          "ServerName": "orchestrator",
+          "ToolName": "heartbeat"
+        }
+      }
+    ],
+    "toolErrors": [
+      {
+        "name": "call_mcp_tool",
+        "error": {
+          "type": "TOOL_ERROR",
+          "message": "server name orchestrator failed to load: fork/exec <scratch>/no-such-shim-binary: no such file or directory"
+        }
+      }
+    ]
+  },
+  "staleTokenRejectedStatus": 401,
+  "readyAnnounced": false,
+  "daemonEvents": [
+    {
+      "at": 1797700798031,
+      "method": "POST",
+      "url": "/v1/launches/l1/ready",
+      "authorized": false
+    }
+  ],
+  "evidence": {
+    "stdout": "round2/headless/R2-C2-C9-badshim.stdout.txt",
+    "stderr": "round2/headless/R2-C2-C9-badshim.stderr.txt"
+  },
+  "classifiedFailure": "mcpStartupFailed"
+}

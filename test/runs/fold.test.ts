@@ -33,7 +33,7 @@ describe('foldRunnerArgs', () => {
 describe('zeroByKind', () => {
   it('names every runner kind at zero, in RUNNER_KINDS order', () => {
     expect(Object.keys(zeroByKind())).toEqual([...RUNNER_KINDS]);
-    expect(zeroByKind()).toEqual({ 'claude-code': 0, codex: 0, opencode: 0 });
+    expect(zeroByKind()).toEqual({ 'claude-code': 0, codex: 0, opencode: 0, agy: 0 });
     expect(Object.values(zeroByKind()).every((n) => n === 0)).toBe(true);
   });
 });

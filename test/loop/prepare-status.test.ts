@@ -33,7 +33,7 @@ function fakeRunner(): { calls: Call[]; run: PrepareRunner } {
 const OK: PrepareRunResult = { code: 0, timedOut: false, output: 'installed' };
 const EXIT1: PrepareRunResult = { code: 1, timedOut: false, output: 'npm ERR! boom' };
 const MIN = 60_000;
-const ZERO = { 'claude-code': 0, codex: 0, opencode: 0 };
+const ZERO = { 'claude-code': 0, codex: 0, opencode: 0, agy: 0 };
 
 const CODEX = `nodes:
   - { id: A, runner: codex }`;

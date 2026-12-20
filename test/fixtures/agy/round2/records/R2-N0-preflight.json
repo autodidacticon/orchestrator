@@ -1,0 +1,142 @@
+{
+  "id": "R2-N0-preflight",
+  "kind": "zero",
+  "probedAt": "2026-12-19T17:18:16.214Z",
+  "version": "1.5.13",
+  "versionExit": {
+    "code": 0,
+    "signal": null
+  },
+  "modelsExit": {
+    "code": 0,
+    "signal": null
+  },
+  "modelCount": 23,
+  "models": [
+    {
+      "slug": "gemini-4-neon-high",
+      "label": "Gemini Neon (High)"
+    },
+    {
+      "slug": "gemini-4-neon-xhigh",
+      "label": "Gemini Neon (XHigh)"
+    },
+    {
+      "slug": "gemini-4-neon-medium",
+      "label": "Gemini Neon (Medium)"
+    },
+    {
+      "slug": "gemini-4-neon-low",
+      "label": "Gemini Neon (Low)"
+    },
+    {
+      "slug": "gemini-4-carbon-medium",
+      "label": "Gemini Carbon (Medium)"
+    },
+    {
+      "slug": "gemini-4-carbon-high",
+      "label": "Gemini Carbon (High)"
+    },
+    {
+      "slug": "gemini-4-carbon-low",
+      "label": "Gemini Carbon (Low)"
+    },
+    {
+      "slug": "gemini-helium-high",
+      "label": "Gemini Helium (High)"
+    },
+    {
+      "slug": "gemini-helium-xhigh",
+      "label": "Gemini Helium (XHigh)"
+    },
+    {
+      "slug": "gemini-helium-medium",
+      "label": "Gemini Helium (Medium)"
+    },
+    {
+      "slug": "gemini-helium-low",
+      "label": "Gemini Helium (Low)"
+    },
+    {
+      "slug": "gemini-4-hydrogen-high",
+      "label": "Gemini Hydrogen (High)"
+    },
+    {
+      "slug": "gemini-4-hydrogen-xhigh",
+      "label": "Gemini Hydrogen (XHigh)"
+    },
+    {
+      "slug": "gemini-4-hydrogen-medium",
+      "label": "Gemini Hydrogen (Medium)"
+    },
+    {
+      "slug": "gemini-4-hydrogen-low",
+      "label": "Gemini Hydrogen (Low)"
+    },
+    {
+      "slug": "gemini-pro-orchestrator-neon",
+      "label": "Orchestrator (Neon)"
+    },
+    {
+      "slug": "gemini-pro-orchestrator",
+      "label": "Orchestrator (Carbon)"
+    },
+    {
+      "slug": "claude-opus-5-5-low",
+      "label": "Claude Opus 5.5 (Low)"
+    },
+    {
+      "slug": "claude-opus-5-5-medium",
+      "label": "Claude Opus 5.5 (Medium)"
+    },
+    {
+      "slug": "claude-opus-5-5-high",
+      "label": "Claude Opus 5.5 (High)"
+    },
+    {
+      "slug": "claude-sonnet-5-5-low",
+      "label": "Claude Sonnet 5.5 (Low)"
+    },
+    {
+      "slug": "claude-sonnet-5-5-medium",
+      "label": "Claude Sonnet 5.5 (Medium)"
+    },
+    {
+      "slug": "claude-sonnet-5-5-high",
+      "label": "Claude Sonnet 5.5 (High)"
+    }
+  ],
+  "geminiApiKeyPresent": false,
+  "wrapperSetsDisableAutoUpdate": true,
+  "observedEnvVarsInBinaryAndWrapper": [
+    "AGY_ACCOUNT",
+    "AGY_ADC_AUTH",
+    "AGY_CLI_DISABLE_AUTO_UPDATE",
+    "AGY_CLI_FORCE_OSC8",
+    "AGY_CLI_LOGO_STYLE",
+    "AGY_CLI_OSC7501_MESSAGES",
+    "AGY_CLI_OSC94",
+    "AGY_LLM_GATEWAY_MODELS",
+    "AGY_PLUGIN_AUTH_CALLBACK_PORT",
+    "ANTIGRAVITY_CONFIG_REL_DIR",
+    "ANTIGRAVITY_CONVERSATION_ID",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_PERM_GRANTS",
+    "ANTIGRAVITY_PLUGIN_SHIM_DIR",
+    "ANTIGRAVITY_PROJECT_ID",
+    "GEMINI_API_KEY",
+    "GEMINI_CLI"
+  ],
+  "modelCalls": 0,
+  "ms": 1334,
+  "orphans": [],
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "evidence": {
+    "models": "round2/headless/R2-N0-models.stdout.txt"
+  }
+}

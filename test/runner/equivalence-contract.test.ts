@@ -40,6 +40,7 @@ const DEFAULTS: Record<RunnerKind, SourceDefault> = {
   'claude-code': { model: DEFAULT_MODEL_BY_KIND['claude-code'], effort: 'medium', modelConfirmed: true, effortConfirmed: true },
   codex: { model: DEFAULT_MODEL_BY_KIND.codex, effort: 'medium', modelConfirmed: true, effortConfirmed: true },
   opencode: { model: DEFAULT_MODEL_BY_KIND.opencode, effort: 'medium', modelConfirmed: true, effortConfirmed: true },
+  agy: { model: DEFAULT_MODEL_BY_KIND.agy, effort: 'medium', modelConfirmed: true, effortConfirmed: true },
 };
 
 const ep = (p: Json): EndpointPolicy => endpointPolicySchema.parse(p);

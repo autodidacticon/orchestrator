@@ -25,7 +25,7 @@ This repository enforces mechanical guardrails across **Antigravity**, **Codex**
 - **Fast check (runs automatically at turn-end)**:
   `python3 .agents/bin/guardrails.py --stage fast`
 - **Full verification (runs on pre-commit and before shipping)**:
-  `.agents/bin/verify --full`
+  `.agents/bin/verify --full` (includes OpenSpec 2.x dry-run `--strict` archive & executable backlink check via `python3 .agents/skills/openspec-gate/openspec_runner.py --audit --require-backlinks` when `openspec/config.yaml` is present)
 - **Runtime proof**:
   Use `.agents/bin/control-app.py` (and `.agents/skills/verify-app/SKILL.md` + its `references/features/` Feature Map) to run `doctor`, exercise the real user surface in an isolated port/data-dir when inside a git worktree (`test -f .git`), and save durable evidence to `.agents/evidence/`.
 
@@ -37,4 +37,5 @@ Load on-demand skills from `.agents/skills/<skill>/SKILL.md` (and cross-harness 
 - `verify-app` / `create-verification-skill` / `maintain-verification-skill`: Worktree-isolated runtime verification and scoped Feature Map maintenance.
 - `blind-eval`: Disguised-directory subagent evaluation and cross-model hill-climbing for testing skills and workflows without evaluation bias.
 - `no-comments` / `unslop`: Strip narrative prose and workaround code into clean structural fixes.
+- `openspec-gate`: OpenSpec 2.x (`openspec/config.yaml`) pre-archive `MODIFIED` `<= 500`-char & `SHALL`/`MUST` validator, scratch-copy `openspec` `2.x` CLI `--strict` archive runner, and executable test/`verify-app` traceability gate.
 <!-- END AGENT-RIG CONTRACT -->

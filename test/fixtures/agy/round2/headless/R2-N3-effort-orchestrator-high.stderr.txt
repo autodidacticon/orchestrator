@@ -1,0 +1,1 @@
+error: invalid model selection (--model "gemini-pro-orchestrator" --effort "high"): --effort is not supported for model "gemini-pro-orchestrator"

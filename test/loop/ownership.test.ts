@@ -1,3 +1,4 @@
+/** See specs/issue-ownership. */
 import { afterEach, describe, expect, it } from 'vitest';
 import { setTracker, type OutboxEffect } from '../../src/state/store.js';
 import { makeHarness, type Harness } from './harness.js';

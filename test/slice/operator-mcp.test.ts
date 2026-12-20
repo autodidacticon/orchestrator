@@ -219,7 +219,7 @@ describe('operator MCP server', () => {
     // The wait description quotes the cap in force, which a Codex registration sizes tool_timeout_sec against. See specs/operator-mcp "Wait tool".
     expect(tools.tools.find((t) => t.name === 'wait')?.description).toContain(`cap ${WAIT_CAP_MS}`);
     const configure = tools.tools.find((t) => t.name === 'configure');
-    expect(Object.keys((configure?.inputSchema as { properties: Record<string, unknown> }).properties).sort()).toEqual(['allowedTools', 'budgets', 'capacity', 'checkCommand', 'claude', 'codex', 'commit', 'dataDir', 'effort', 'endLive', 'health', 'model', 'networkAccess', 'opencode', 'permission', 'profileEquivalence', 'repo', 'runnerCommand', 'runnerKind', 'sandbox']);
+    expect(Object.keys((configure?.inputSchema as { properties: Record<string, unknown> }).properties).sort()).toEqual(['agy', 'allowedTools', 'budgets', 'capacity', 'checkCommand', 'claude', 'codex', 'commit', 'dataDir', 'effort', 'endLive', 'health', 'model', 'networkAccess', 'opencode', 'permission', 'profileEquivalence', 'repo', 'runnerCommand', 'runnerKind', 'sandbox']);
     // The provider profile equivalence policy on both tools. See openspec/changes/provider-profile-equivalence "Profile equivalence configuration surfaces".
     for (const t of [configure, tools.tools.find((x) => x.name === 'start')]) {
       const pe = (t?.inputSchema as { properties: Record<string, { description?: string }> }).properties['profileEquivalence'];

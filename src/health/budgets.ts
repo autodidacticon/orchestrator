@@ -169,7 +169,7 @@ export interface RouteAccounting {
 }
 
 /** The final model and serving route a bound launch is accounted at; undefined for rows without a final binding (legacy, exact spawn, mixed). */
-export function boundAccountingRoute(l: Pick<Launch, 'profileResolution' | 'binding' | 'model'>): Omit<RouteAccounting, 'modelMatch' | 'backendMatch' | 'costBasis'> & { endpointPolicyDigest?: string } | undefined {
+export function boundAccountingRoute(l: Pick<Launch, 'profileResolution' | 'binding' | 'model'>): Omit<RouteAccounting, 'modelMatch' | 'backendMatch' | 'costBasis'> & { endpointPolicyDigest?: string; effort?: Launch['effort'] | null } | undefined {
   const r = launchProfileResolution(l);
   if (!r || r.stage !== 'final') return undefined;
   const model = r.effective.model ?? l.model;
@@ -180,6 +180,7 @@ export function boundAccountingRoute(l: Pick<Launch, 'profileResolution' | 'bind
     model,
     runner: s.runner,
     author: s.author,
+    ...(r.effective.effort !== undefined ? { effort: r.effective.effort } : {}),
     ...(s.servingProvider !== undefined ? { servingProvider: s.servingProvider } : {}),
     ...(s.endpointPolicy !== undefined ? { endpointPolicy: s.endpointPolicy } : {}),
     ...(s.endpointPolicyDigest !== undefined ? { endpointPolicyDigest: s.endpointPolicyDigest } : {}),
@@ -195,9 +196,12 @@ let bundledRegistry: AliasRegistry | undefined;
  * serving provider's prefix; then a registered harness ID of the same canonical model under the same runner. No
  * substring, case folding, suffix (`:free`) or family match: the identity must be explicit.
  */
-export function matchReportedModel(bound: { model: string; runner: RunnerKind; servingProvider?: string }, reported: string | undefined, registry?: AliasRegistry): { match: ModelMatch; by?: NormalizedBy } {
+export function matchReportedModel(bound: { model: string; runner: RunnerKind; servingProvider?: string; effort?: Launch['effort'] | null }, reported: string | undefined, registry?: AliasRegistry): { match: ModelMatch; by?: NormalizedBy } {
   if (reported === undefined) return { match: 'unreported' };
   if (reported === bound.model) return { match: 'same' };
+  if (bound.runner === 'agy' && bound.effort && reported === `${bound.model}-${bound.effort}`) {
+    return { match: 'normalized', by: 'harness-id' };
+  }
   if (bound.runner === 'opencode') {
     if (openWeightCandidate(bound.model)?.apiId === reported) return { match: 'normalized', by: 'catalog-api-id' };
     const provider = bound.servingProvider ?? servingProviderOf(bound.model);

@@ -12,6 +12,7 @@ import { pidAlive } from '../runner/subprocess.js';
 import type { ToolchainRecord } from '../toolchain/detect.js';
 import { type ConfigReport, type OverridableKey, type Overrides, overridesSchema, START_ONLY_KEYS } from './resolve.js';
 import { DAEMON_PID, describeExit, ensureRunDir, orchHome, readDaemonJson, readRepoFile, remoteRunError, resolveRepoPath, runPaths, runStoreKind, type DaemonInfo, type ExitRecord, type RunPaths } from './runDir.js';
+export { ancestorPids } from './ancestry.js';
 
 export interface DaemonState {
   runDir: string;

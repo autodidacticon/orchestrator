@@ -121,8 +121,9 @@ describe('model-selection and pull-runner: retained claim scenarios with the pol
 });
 
 describe('P1 runner:claude-code: the import skills say an ordinary runner label is portable only under the enabled pull policy', () => {
-  it.each(['claude-code', 'codex', 'opencode'])('%s import skill', (host) => {
-    const text = readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), `../../../hosts/${host}/skills/import/SKILL.md`), 'utf8').replace(/\s+/g, ' ');
+  it.each(['claude-code', 'codex', 'opencode', 'agy'])('%s import skill', (host) => {
+    const folder = host === 'agy' ? 'orchestrator-import' : 'import';
+    const text = readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), `../../../hosts/${host}/skills/${folder}/SKILL.md`), 'utf8').replace(/\s+/g, ' ');
     expect(text).toContain('Use it when the runner or model is a hard requirement (a required tool, a provider restriction, compliance)');
     expect(text).toContain('a plain `runner:` label is a preference that pull-mode provider equivalence may translate once the operator enables it (it is off by default)');
   });

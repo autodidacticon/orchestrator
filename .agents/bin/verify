@@ -34,8 +34,20 @@ def main() -> int:
     if rc != 0:
         return rc
 
-    if stage == "full" and control_app.exists():
-        subprocess.run(["/usr/bin/python3", str(control_app), "--repo", str(repo_root), "doctor", "--quiet"], check=False)
+    if stage == "full":
+        openspec_runner = repo_root / ".agents" / "skills" / "openspec-gate" / "openspec_runner.py"
+        if openspec_runner.exists() and (repo_root / "openspec").exists():
+            os_proc = subprocess.run(
+                ["/usr/bin/python3", str(openspec_runner), "--repo", str(repo_root), "--audit", "--require-backlinks"],
+                capture_output=True,
+                text=True,
+            )
+            if os_proc.returncode != 0:
+                sys.stderr.write(os_proc.stdout or os_proc.stderr)
+                return os_proc.returncode
+
+        if control_app.exists():
+            subprocess.run(["/usr/bin/python3", str(control_app), "--repo", str(repo_root), "doctor", "--quiet"], check=False)
 
     return 0
 

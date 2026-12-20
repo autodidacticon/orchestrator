@@ -117,7 +117,7 @@ describe.skipIf(!hasHelm)('Helm chart: KEDA autoscaling (GH-37)', () => {
         ...BOTH,
         'autoscaling.worker.minReplicas=1', 'autoscaling.worker.maxReplicas=12', 'autoscaling.worker.threshold=2', 'autoscaling.worker.activationThreshold=0.5',
         'autoscaling.worker.pollingInterval=30', 'autoscaling.worker.cooldownPeriod=600', 'autoscaling.worker.scaleDownStabilizationSeconds=900',
-        'autoscaling.worker.runners[0]=codex', 'autoscaling.worker.runners[1]=opencode',
+        'autoscaling.worker.runners[0]=codex', 'autoscaling.worker.runners[1]=opencode', 'autoscaling.worker.runners[2]=agy',
         'autoscaling.worker.fallback.failureThreshold=3', 'autoscaling.worker.fallback.replicas=2',
         'autoscaling.verifier.minReplicas=1', 'autoscaling.verifier.maxReplicas=1',
         'autoscaling.prometheus.selector=job="orch-ci"',
@@ -129,7 +129,7 @@ describe.skipIf(!hasHelm)('Helm chart: KEDA autoscaling (GH-37)', () => {
     expect(w.spec).toMatchObject({ minReplicaCount: 1, maxReplicaCount: 12, pollingInterval: 30, cooldownPeriod: 600, fallback: { failureThreshold: 3, replicas: 2 } });
     expect(w.spec.advanced.horizontalPodAutoscalerConfig.behavior.scaleDown.stabilizationWindowSeconds).toBe(900);
     expect(w.spec.triggers[0].metadata).toMatchObject({ threshold: '2', activationThreshold: '0.5', authModes: 'bearer', namespace: 'tenant-a', unsafeSsl: 'true' });
-    expect(w.spec.triggers[0].metadata.query).toBe('sum(max by (runner, access) (orch_worker_demand{job="orch-ci",access="remote",runner=~"codex|opencode"}))');
+    expect(w.spec.triggers[0].metadata.query).toBe('sum(max by (runner, access) (orch_worker_demand{job="orch-ci",access="remote",runner=~"codex|opencode|agy"}))');
     expect(w.spec.triggers[0].authenticationRef).toEqual({ name: 'prom-auth', kind: 'TriggerAuthentication' });
     const v = find(rs, 'ScaledObject', 'ci-orchestrator-verifier');
     expect(v.spec).toMatchObject({ minReplicaCount: 1, maxReplicaCount: 1 });

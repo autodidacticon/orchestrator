@@ -6,6 +6,8 @@ import type { Launch } from '../state/store.js';
 
 export interface SpawnResult {
   pid: number;
+  /** Whether the per-launch MCP shim posts `/v1/launches/:id/ready` after MCP `initialize`. */
+  shimAnnounces?: boolean;
 }
 
 /** What the runner can say about a launch's process. See specs/health-monitoring "Process liveness". */
@@ -30,7 +32,7 @@ export interface TokenUsage {
   reasoningOutput?: number;
 }
 
-export type UsageSource = 'claude-code' | 'codex' | 'opencode' | 'scripted' | 'worker';
+export type UsageSource = 'claude-code' | 'codex' | 'opencode' | 'agy' | 'scripted' | 'worker';
 
 /**
  * Why a launch's process ended without a report, when the runner can tell. Runner-provided detail

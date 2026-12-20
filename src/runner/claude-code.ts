@@ -7,15 +7,15 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
 import { logPath, SubprocessRunner, type SubprocessRunnerOptions } from './subprocess.js';
-import type { SpawnResult, TokenUsage, Usage } from './runner.js';
-import { shimCommand, shimEnv } from './shim-command.js';
+import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
+import { isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
 export { DEFAULT_CLAUDE_COMMAND } from './command.js';
 export { shimCommand } from './shim-command.js';
 
 export interface ClaudeCodeRunnerOptions extends SubprocessRunnerOptions {
   retryWindowMs: number;
-  shim?: { command: string; args: string[] };
+  shim?: ShimSpec;
 }
 
 export class ClaudeCodeRunner extends SubprocessRunner {
@@ -41,7 +41,8 @@ export class ClaudeCodeRunner extends SubprocessRunner {
     await writeFile(mcpPath, JSON.stringify(mcp, null, 2), { encoding: 'utf8', mode: 0o600 });
     await chmod(mcpPath, 0o600);
     // Do not inherit a parent Claude Code session's marker; the agent is its own session.
-    return super.spawn(launch, { ...env, CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: '' });
+    const res = await super.spawn(launch, { ...env, CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: '' });
+    return { ...res, shimAnnounces: isAnnouncingShim(shim) };
   }
 
   /** `claude -p --output-format json` prints one JSON object at the end of its output. See specs/health-monitoring "Usage accounting". */
@@ -49,6 +50,53 @@ export class ClaudeCodeRunner extends SubprocessRunner {
     const text = await readFile(logPath(this.ccOpts.logDir, launch.launchId), 'utf8').catch(() => '');
     return parseUsage(text);
   }
+
+  /** Why the launch ended without a report, when Claude's output names an auth, model, flag, or MCP error. */
+  async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
+    const text = await readFile(logPath(this.ccOpts.logDir, launch.launchId), 'utf8').catch(() => undefined);
+    return text === undefined ? undefined : classifyClaudeFailure(text);
+  }
+}
+
+export type ClaudeFailureReason = 'unknownModel' | 'authFailed' | 'unknownFlag' | 'mcpStartupFailed' | 'permissionDenied';
+
+const CLAUDE_UNKNOWN_FLAG = /\bunknown (option|flag)\b|\bunrecognized (option|flag)\b|\bunexpected argument\s+'-[^']*'\s+found\b/i;
+const CLAUDE_UNKNOWN_MODEL = /model\b.*\b(does not exist|not found|is not supported|unknown)|unknown model|model_not_found|invalid_model/i;
+const CLAUDE_AUTH_FAILED = /\b401\b|unauthori[sz]ed|not logged in|claude login|invalid api key|api key\b.*\b(missing|invalid|not set)|authentication (failed|error|required)/i;
+const CLAUDE_MCP_STARTUP = /mcp server\b.*\b(failed to start|failed to connect|failed to initiali[sz]e)/i;
+const CLAUDE_PERMISSION_DENIED = /\bpermission denied\b|tool\b.*\bis not allowed\b/i;
+
+export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReason; detail?: string } | undefined {
+  const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
+  const lines = tail
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const candidates: string[] = [];
+  for (const line of lines) {
+    if (line.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(line) as Record<string, unknown>;
+        if (parsed['is_error'] === true && typeof parsed['result'] === 'string') candidates.push(parsed['result']);
+        else if (typeof parsed['error'] === 'string') candidates.push(parsed['error']);
+      } catch {
+        candidates.push(line);
+      }
+    } else {
+      candidates.push(line);
+    }
+  }
+  for (const [reason, re] of [
+    ['mcpStartupFailed', CLAUDE_MCP_STARTUP],
+    ['unknownFlag', CLAUDE_UNKNOWN_FLAG],
+    ['authFailed', CLAUDE_AUTH_FAILED],
+    ['unknownModel', CLAUDE_UNKNOWN_MODEL],
+    ['permissionDenied', CLAUDE_PERMISSION_DENIED],
+  ] as const) {
+    const hit = candidates.find((c) => re.test(c));
+    if (hit) return { reason, detail: hit.split('\n')[0]?.trim() ?? hit };
+  }
+  return undefined;
 }
 
 /**

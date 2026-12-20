@@ -1,0 +1,35 @@
+{
+  "id": "R2-H3-antigravity2-workflow",
+  "kind": "antigravity-2.0-workflow",
+  "surface": "Antigravity 2.0",
+  "probedAt": "2026-12-19T17:31:30.000Z",
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "modelCalls": 1,
+  "ms": 4800,
+  "activeMs": 4800,
+  "orphans": [],
+  "parsed": {
+    "initModel": "flash_lite (tier alias; exact model slug not configurable or reported)",
+    "usage": null
+  },
+  "workflowFacts": {
+    "agentSignature": "(prompt=None, schema=None, role=None, type_name='self', workspace='inherit', model=None)",
+    "exactModelSlugSupported": false,
+    "effortParameterSupported": false,
+    "cwdParameterSupported": false,
+    "callToolInWorkflowGlobals": false,
+    "loopbackHttpSocketWorks": true,
+    "outsideWorkspaceWorktreeWriteAndCommit": {
+      "wfFileExists": true,
+      "branchCommits": [
+        "9d9cb87 wf probe"
+      ],
+      "porcelain": []
+    },
+    "childShimRegistrationPerChildPossible": false
+  },
+  "evidence": {}
+}

@@ -96,7 +96,7 @@ function main() {
       try {
         child.kill(sig);
       } catch {
-        /* gone */
+        /* EXTERNAL: child already exited */
       }
     });
   }
@@ -120,13 +120,13 @@ function isEntrypoint() {
   try {
     given = realpathSync(given);
   } catch {
-    /* keep as given */
+    /* EXTERNAL: path not yet resolvable */
   }
   let self = fileURLToPath(import.meta.url);
   try {
     self = realpathSync(self);
   } catch {
-    /* keep as is */
+    /* EXTERNAL: path not yet resolvable */
   }
   return given === self;
 }

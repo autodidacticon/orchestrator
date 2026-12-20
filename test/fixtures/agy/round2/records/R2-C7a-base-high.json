@@ -1,0 +1,83 @@
+{
+  "id": "R2-C7a-base-high",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:20:37.209Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen",
+    "--effort",
+    "high",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "120s"
+  ],
+  "cwd": "<scratch>/runs/r1/worktrees/l1",
+  "stdinBriefBytes": 187,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 5700,
+  "activeMs": 5700,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 34406,
+      "ppid": 17854,
+      "pgid": 34406,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 34432,
+      "ppid": 34406,
+      "pgid": 34406,
+      "comm": "(security)"
+    },
+    {
+      "pid": 34433,
+      "ppid": 34406,
+      "pgid": 34406,
+      "comm": "(git)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen",
+    "initCwd": "<scratch>/runs/r1/worktrees/l1",
+    "permissionMode": "request-review",
+    "agentSteps": 1,
+    "status": "SUCCESS",
+    "finishedReason": null,
+    "response": "200\n",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 20800,
+      "cacheReadTokens": 0,
+      "inclusiveInputTokens": 20800,
+      "outputTokens": 359,
+      "thinkingTokens": 355,
+      "totalTokens": 21159
+    },
+    "toolCalls": [],
+    "toolErrors": []
+  },
+  "evidence": {
+    "stdout": "round2/headless/R2-C7a-base-high.stdout.txt",
+    "stderr": "round2/headless/R2-C7a-base-high.stderr.txt"
+  }
+}

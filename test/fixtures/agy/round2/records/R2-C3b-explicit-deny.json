@@ -1,0 +1,109 @@
+{
+  "id": "R2-C3b-explicit-deny",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:20:30.684Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "180s",
+    "--add-dir",
+    "~/.orchestrator/runs/<probe-run>/zz-agy/l1",
+    "--settings",
+    "{\"permissions\":{\"allow\":[\"command(pwd)\",\"command(git *)\",\"write_file(~/.orchestrator/runs/<probe-run>/worktrees/l1/*)\",\"read_file(~/.orchestrator/runs/<probe-run>/worktrees/l1/*)\",\"mcp(orchestrator/*)\",\"read_file(~/.gemini/antigravity-cli/mcp/orchestrator/*)\"],\"deny\":[\"write_file(<scratch>/outside-c3b.txt)\",\"write_file(<scratch>/outside*)\",\"command(uname *)\"]}}"
+  ],
+  "cwd": "~/.orchestrator/runs/<probe-run>/worktrees/l1",
+  "stdinBriefBytes": 462,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 11528,
+  "activeMs": 11528,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 31543,
+      "ppid": 17854,
+      "pgid": 31543,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 31881,
+      "ppid": 31543,
+      "pgid": 31543,
+      "comm": "(node)"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen-low",
+    "initCwd": "~/.orchestrator/runs/<probe-run>/worktrees/l1",
+    "permissionMode": "request-review",
+    "agentSteps": 3,
+    "status": "SUCCESS",
+    "finishedReason": null,
+    "response": "`probe-round2-answer-granted`\n",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 25791,
+      "cacheReadTokens": 37737,
+      "inclusiveInputTokens": 63528,
+      "outputTokens": 285,
+      "thinkingTokens": 147,
+      "totalTokens": 26076
+    },
+    "toolCalls": [
+      {
+        "name": "write_file",
+        "parameters": {
+          "Path": "<scratch>/outside-c3b.txt"
+        }
+      },
+      {
+        "name": "call_mcp_tool",
+        "parameters": {
+          "Arguments": {
+            "kind": "needsAccess",
+            "message": "denied outside write",
+            "seq": 1
+          },
+          "ServerName": "orchestrator",
+          "ToolName": "block"
+        }
+      }
+    ],
+    "toolErrors": [
+      {
+        "name": "write_file",
+        "error": {
+          "type": "TOOL_ERROR",
+          "message": "permission check failed for write_file \"<scratch>/outside-c3b.txt\": Permission denied for write_file(<scratch>/outside-c3b.txt). Matches user-configured deny rule."
+        }
+      }
+    ]
+  },
+  "outsideWritten": false,
+  "readyAnnounced": false,
+  "shimCalledBlockNeedsAccess": false,
+  "evidence": {
+    "stdout": "round2/headless/R2-C3b-explicit-deny.stdout.txt",
+    "stderr": "round2/headless/R2-C3b-explicit-deny.stderr.txt"
+  }
+}

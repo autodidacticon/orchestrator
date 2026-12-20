@@ -1,0 +1,36 @@
+{
+  "dir": "<scratch>/invalid-plugin",
+  "manifest": "plugin.json",
+  "name": "BAD NAME WITH SPACES",
+  "agentPluginsSpec": false,
+  "components": {
+    "agents": 0,
+    "hooks": 0,
+    "mcpServers": 0,
+    "rules": 0,
+    "sidecars": 0,
+    "skills": 0
+  },
+  "findings": [
+    {
+      "severity": "warning",
+      "file": "plugin.json",
+      "message": "no version: the plugin marketplace in Antigravity doesn't list a plugin without one. Add a \"version\", such as \"1.0.0\""
+    },
+    {
+      "severity": "warning",
+      "file": "plugin.json",
+      "message": "unknown field \"unknownTopKey\" is ignored"
+    },
+    {
+      "severity": "warning",
+      "file": "plugin.json",
+      "message": "name \"BAD NAME WITH SPACES\" isn't strict kebab-case (lowercase letters, digits and single hyphens), so it can't be published to the Antigravity Marketplace; try \"bad-name-with-spaces\""
+    },
+    {
+      "severity": "note",
+      "file": "plugin.json",
+      "message": "no logo: the plugin shows a generic icon. Add \"logo\": \"assets/logo.svg\" (a .png, .svg, .jpg, .jpeg or .webp file inside the plugin)"
+    }
+  ]
+}

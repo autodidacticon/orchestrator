@@ -1,0 +1,5 @@
+{
+  "slug": "gemini-4-hydrogen-low",
+  "base": "gemini-4-hydrogen",
+  "note": "gemini-3.8-flash-low rejected as invalid model selection in live 2026-12-19 catalog; selected lightest Gemini low-tier slug gemini-4-hydrogen-low"
+}

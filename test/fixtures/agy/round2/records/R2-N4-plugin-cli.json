@@ -1,0 +1,46 @@
+{
+  "id": "R2-N4-plugin-cli",
+  "kind": "zero",
+  "probedAt": "2026-12-19T17:18:33.683Z",
+  "exit": {
+    "code": 1,
+    "signal": null
+  },
+  "modelCalls": 0,
+  "ms": 118,
+  "orphans": [],
+  "validateValid": {
+    "exit": {
+      "code": 1,
+      "signal": null
+    },
+    "stdout": "{\n  \"dir\": \"<scratch>/valid-plugin\",\n  \"manifest\": \"plugin.json\",\n  \"name\": \"orchestrator\",\n  \"agentPluginsSpec\": false,\n  \"components\": {\n    \"agents\": 0,\n    \"hooks\": 1,\n    \"mcpServers\": 1,\n    \"rules\": 0,\n    \"sidecars\": 0,\n    \"skills\": 1\n  },\n  \"findings\": [\n    {\n      \"severity\": \"warning\",\n      \"file\": \"skills/folder-import/SKILL.md\",\n      \"message\": \"name \\\"frontmatter-import\\\" doesn't match its folder \\\"folder-import\\\"\"\n    },\n    {\n      \"severity\": \"note\",\n      \"file\": \"plugin.json\",\n      \"message\": \"no logo: the plugin shows a generic icon. Add \\\"logo\\\": \\\"assets/logo.svg\\\" (a .png, .svg, .jpg, .jpeg or .webp file inside the plugin)\"\n    }\n  ]\n}",
+    "stderr": "Error: validation failed in strict mode: 1 warning"
+  },
+  "validateInvalid": {
+    "exit": {
+      "code": 1,
+      "signal": null
+    },
+    "stdout": "{\n  \"dir\": \"<scratch>/invalid-plugin\",\n  \"manifest\": \"plugin.json\",\n  \"name\": \"BAD NAME WITH SPACES\",\n  \"agentPluginsSpec\": false,\n  \"components\": {\n    \"agents\": 0,\n    \"hooks\": 0,\n    \"mcpServers\": 0,\n    \"rules\": 0,\n    \"sidecars\": 0,\n    \"skills\": 0\n  },\n  \"findings\": [\n    {\n      \"severity\": \"warning\",\n      \"file\": \"plugin.json\",\n      \"message\": \"no version: the plugin marketplace in Antigravity doesn't list a plugin without one. Add a \\\"version\\\", such as \\\"1.0.0\\\"\"\n    },\n    {\n      \"severity\": \"warning\",\n      \"file\": \"plugin.json\",\n      \"message\": \"unknown field \\\"unknownTopKey\\\" is ignored\"\n    },\n    {\n      \"severity\": \"warning\",\n      \"file\": \"plugin.json\",\n      \"message\": \"name \\\"BAD NAME WITH SPACES\\\" isn't strict kebab-case (lowercase letters, digits and single hyphens), so it can't be published to the Antigravity Marketplace; try \\\"bad-name-with-spaces\\\"\"\n    },\n    {\n      \"severity\": \"note\",\n      \"file\": \"plugin.json\",\n      \"message\": \"no logo: the plugin shows a generic icon. Add \\\"logo\\\": \\\"assets/logo.svg\\\" (a .png, .svg, .jpg, .jpeg or .webp file inside the plugin)\"\n    }\n  ]\n}",
+    "stderr": "Error: validation failed in strict mode: 3 warnings"
+  },
+  "stagedPluginListEntry": {
+    "name": "orch-probe-4c4cabca",
+    "enabled": true,
+    "version": "0.7.0",
+    "path": "~/.gemini/config/plugins/<orch-probe>",
+    "skills": [
+      "frontmatter-import"
+    ],
+    "mcpServers": [
+      "orchestrator_operator"
+    ]
+  },
+  "mcpListWithStagedPlugin": "NAME            TYPE  STATUS   COMMAND/URL\nrpg-mattermost  http  enabled  https://mcp.moorhead.ai/mcp",
+  "userConfigChanged": [],
+  "evidence": {
+    "validateValid": "round2/host/R2-N4-validate-valid.json",
+    "validateInvalid": "round2/host/R2-N4-validate-invalid.json"
+  }
+}

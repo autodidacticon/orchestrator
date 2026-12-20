@@ -1,0 +1,63 @@
+{
+  "id": "R2-N2-settings-schema",
+  "kind": "zero",
+  "probedAt": "2026-12-19T17:18:23.250Z",
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "modelCalls": 0,
+  "ms": 0,
+  "orphans": [],
+  "settingsResults": {
+    "allow_and_deny": {
+      "exit": {
+        "code": 1,
+        "signal": null
+      },
+      "acceptedSchema": true,
+      "message": "error: Error: empty prompt. Usage: agy --print \"your prompt here\""
+    },
+    "allow_deny_ask": {
+      "exit": {
+        "code": 1,
+        "signal": null
+      },
+      "acceptedSchema": true,
+      "message": "error: Error: empty prompt. Usage: agy --print \"your prompt here\""
+    },
+    "disableDefaultCustomizations": {
+      "exit": {
+        "code": 1,
+        "signal": null
+      },
+      "acceptedSchema": false,
+      "message": "Error: --settings: unknown setting \"disableDefaultCustomizations\""
+    },
+    "disable_default_customizations": {
+      "exit": {
+        "code": 1,
+        "signal": null
+      },
+      "acceptedSchema": false,
+      "message": "Error: --settings: unknown setting \"disable_default_customizations\""
+    },
+    "enablePersonalCustomizations": {
+      "exit": {
+        "code": 1,
+        "signal": null
+      },
+      "acceptedSchema": false,
+      "message": "Error: --settings: unknown setting \"enablePersonalCustomizations\""
+    },
+    "pluginControls": {
+      "exit": {
+        "code": 1,
+        "signal": null
+      },
+      "acceptedSchema": false,
+      "message": "Error: --settings: unknown setting \"pluginControls\""
+    }
+  },
+  "evidence": {}
+}

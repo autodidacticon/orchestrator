@@ -151,7 +151,12 @@ describe('RunnerAvailabilityCache', () => {
 });
 
 describe('spawnAlternatives: proposals from the same matrix, never applied', () => {
-  const defaults = { 'claude-code': { model: 'claude-opus-5-5', effort: 'medium' as const }, codex: { model: 'gpt-6-astra', effort: 'medium' as const }, opencode: { model: 'anthropic/claude-sonnet-5-5', effort: 'medium' as const } };
+  const defaults = {
+    'claude-code': { model: 'claude-opus-5-5', effort: 'medium' as const },
+    codex: { model: 'gpt-6-astra', effort: 'medium' as const },
+    opencode: { model: 'anthropic/claude-sonnet-5-5', effort: 'medium' as const },
+    agy: { model: 'gemini-4-neon', effort: 'medium' as const },
+  };
   const policy = defaultProfileEquivalence();
 
   it('missing Claude with Codex available: a concrete Codex profile under the default policy (equivalence off)', () => {

@@ -1,0 +1,26 @@
+{
+  "dir": "<scratch>/valid-plugin",
+  "manifest": "plugin.json",
+  "name": "orchestrator",
+  "agentPluginsSpec": false,
+  "components": {
+    "agents": 0,
+    "hooks": 1,
+    "mcpServers": 1,
+    "rules": 0,
+    "sidecars": 0,
+    "skills": 1
+  },
+  "findings": [
+    {
+      "severity": "warning",
+      "file": "skills/folder-import/SKILL.md",
+      "message": "name \"frontmatter-import\" doesn't match its folder \"folder-import\""
+    },
+    {
+      "severity": "note",
+      "file": "plugin.json",
+      "message": "no logo: the plugin shows a generic icon. Add \"logo\": \"assets/logo.svg\" (a .png, .svg, .jpg, .jpeg or .webp file inside the plugin)"
+    }
+  ]
+}

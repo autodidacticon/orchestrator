@@ -1,3 +1,4 @@
+/** See specs/destination-dispatch. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Data = Record<string, any>;

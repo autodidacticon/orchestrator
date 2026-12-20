@@ -17,12 +17,7 @@ import type { Logger } from './loop/core.js';
 import { Orchestrator } from './loop/orchestrator.js';
 import { registerOperatorRoutes } from './operator/routes.js';
 import { authEnabled, tokensFromEnv } from './agent/auth.js';
-import { ClaudeCodeRunner } from './runner/claude-code.js';
-import { CodexRunner } from './runner/codex.js';
-import { DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from './runner/command.js';
-import { MultiRunner } from './runner/multi.js';
-import { OpenCodeRunner } from './runner/opencode.js';
-import { composeAllowedTools } from './toolchain/tools.js';
+import { buildMultiRunner } from './runner/adapter.js';
 import { openStore, type OpenedStore, otherSchemasWarning } from './state/open.js';
 import { RemoteVerifierBackend } from './verify/remote.js';
 import { GitVerifierBackend } from './verify/verifier.js';
@@ -82,11 +77,12 @@ where it came from (argument, file, pinned, detected, default) in
 <runDir>/config.json and in status. --set key=value stores a durable override
 for the run before resolving; keys: checkCommand, integrationBranch (start-only),
 capacity, allowedTools (a JSON array, or one rule per flag), runnerCommand,
-runnerKind (claude-code or codex), model and effort (bound to the kind in
-force), and the per-kind keys claude.model, claude.effort, claude.commit,
+runnerKind (claude-code, codex, opencode or agy), model and effort (bound to the
+kind in force), and the per-kind keys claude.model, claude.effort, claude.commit,
 codex.model, codex.effort, codex.sandbox, codex.commit, codex.command,
 codex.networkAccess (exactly true or false; applies to launches spawned or
-claimed after the change), and the limits budgets.maxLaunchMs, health.stuckAfterMs and health.stuckFailAfterMs
+claimed after the change), opencode.*, agy.model, agy.effort, agy.commit,
+agy.command, agy.printTimeoutSec, and the limits budgets.maxLaunchMs, health.stuckAfterMs and health.stuckFailAfterMs
 (milliseconds as decimal digits; 0 disables the limit; with both stuck limits
 above 0, health.stuckFailAfterMs must be above health.stuckAfterMs), and
 profileEquivalence (the complete provider profile equivalence policy as one JSON
@@ -346,35 +342,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   // The runner command, its allow list, and the check command are read from the effective configuration at every spawn and at every job start. See specs/toolchain-discovery "Runtime overrides and start-only keys".
   // One runner per kind; each launch is dispatched by the kind fixed on its row. The codex template, sandbox, and MCP keys are likewise read at every spawn. See specs/worker-runners "Runner dispatch by launch kind".
   let orch!: Orchestrator;
-  const runner = new MultiRunner({
-    'claude-code': new ClaudeCodeRunner({
-      command: () => orch.effective().config.runnerCommand,
-      allowedTools: () => orch.effective().allowedTools.value,
-      logDir: path.join(config.dataDir, 'logs'),
-      retryWindowMs: config.retryWindowMs,
-    }),
-    codex: new CodexRunner({
-      command: () => orch.effective().config.runner.codex.command ?? DEFAULT_CODEX_COMMAND,
-      settings: () => orch.effective().config.runner.codex,
-      maxWaitMs: config.maxWaitMs,
-      logDir: path.join(config.dataDir, 'logs'),
-      retryWindowMs: config.retryWindowMs,
-    }),
-    // The permission ruleset is derived from the composed allow list; under an opencode run, where none is composed, from the detected toolchain and the claude file rules. See specs/toolchain-discovery "Derived allowed tools".
-    opencode: new OpenCodeRunner({
-      command: () => orch.effective().config.runner.opencode.command ?? DEFAULT_OPENCODE_COMMAND,
-      settings: () => orch.effective().config.runner.opencode,
-      allowedTools: () => {
-        const eff = orch.effective();
-        if (eff.allowedTools.value.length) return eff.allowedTools.value;
-        const claude = eff.config.runner.claude;
-        return composeAllowedTools({ record: eff.toolchain, deriveTools: claude.deriveTools, fileRules: claude.allowedTools, argumentRules: eff.overrides.allowedTools ?? [] }).value;
-      },
-      maxWaitMs: config.maxWaitMs,
-      logDir: path.join(config.dataDir, 'logs'),
-      retryWindowMs: config.retryWindowMs,
-    }),
-  });
+  const runner = buildMultiRunner({ effective: () => orch.effective(), config });
   const worktreesRoot = process.env['ORCH_WORKTREES_DIR'];
   if (worktreesRoot !== undefined && !path.isAbsolute(worktreesRoot)) throw new Error('ORCH_WORKTREES_DIR must be an absolute directory for this run');
   const workspace = new GitWorkspace(config.repoPath, config.integrationBranch, worktreesRoot ?? path.join(config.dataDir, 'worktrees'));

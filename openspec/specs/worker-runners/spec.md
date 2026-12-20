@@ -821,3 +821,36 @@ Before spawning, the Codex runner SHALL write `.orchestrator/shim.env` with mode
 #### Scenario: No per-launch CODEX_HOME
 - **WHEN** a codex launch is spawned by a daemon whose own environment has no `CODEX_HOME`
 - **THEN** neither the Codex runner nor the daemon's agent environment adds a `CODEX_HOME`, so the agent's environment has none either
+
+### Requirement: Unannounced shim startup classification
+When a launch with an announcing MCP shim exits without a report across the daemon, `orchestrator-work`, or `orchestrator-worker`, and recorded neither `shimReadyAt` nor shim API contact, the executor SHALL classify the failure as `mcpStartupFailed` unless a stronger failure diagnosis or missing CLI exit `127` applies. Executors SHALL NEVER reclassify reported launches, legacy non-announcing shims, or native session workers.
+
+#### Scenario: Bad shim without log pattern classifies as mcpStartupFailed
+- **WHEN** a launch under `claude-code`, `codex`, or `opencode` runs with a broken shim command, prints no MCP error line, and exits `0` without reporting or announcing
+- **THEN** the executor classifies the failure as `mcpStartupFailed`
+
+#### Scenario: Stronger failure outranks missing announcement
+- **WHEN** a launch exits without reporting and without announcing, and its output diagnoses `authFailed`, `unknownModel`, `unknownFlag`, `printTimeout`, or `startupContended`
+- **THEN** the executor preserves that stronger failure reason instead of `mcpStartupFailed`
+
+#### Scenario: Reported launch, legacy shim, and native worker are not misclassified
+- **WHEN** a launch reports before exiting despite a lost `/ready` request, or runs with a legacy non-announcing shim or as a native session worker and exits without reporting
+- **THEN** none of those launches is classified as `mcpStartupFailed`
+
+### Requirement: Runner descriptor registry and harness adapter
+The runner subsystem SHALL define one descriptor per supported runner kind in a single registry driving `RUNNER_KINDS`, default models, effort sets and fallbacks, model patterns, CLI program names, override namespaces, and brief fragments. The daemon SHALL construct its `MultiRunner` from the registered harness adapters without changing existing runner defaults or golden briefs.
+
+#### Scenario: Selection tables and MultiRunner derive from the registry
+- **WHEN** `RUNNER_KINDS`, `DEFAULT_MODEL_BY_KIND`, `EFFORT_LEVELS_BY_KIND`, `zeroByKind`, and `buildMultiRunner` are evaluated
+- **THEN** every registered kind is present with its descriptor's defaults, effort set, model pattern, and `AgentRunner` adapter, and `test/fixtures/brief/*.md` remain byte-identical
+
+### Requirement: Antigravity (`agy`) runner command, shim registration, permissions, and exit classification
+The `agy` runner (`runner.kind: "agy"`) SHALL invoke `agy` with `--input-format stream-json --output-format stream-json`, `--print-timeout`, `--disable-slash-commands`, `--add-dir` sorting after the worktree, derived `--settings` permission rules, and a `0600` stdin JSONL brief file outside the worktree (never `-p`), passing credentials only via `--orch-env-file` (`0600`) and classifying `authFailed`, `unknownModel`, `unknownFlag`, `printTimeout`, `permissionDenied`, and `mcpStartupFailed`.
+
+#### Scenario: Stream-JSON stdin brief and external `--orch-env-file` shim registration
+- **WHEN** the daemon, `orchestrator-work`, or `orchestrator-worker` starts an `agy` launch
+- **THEN** it writes `{"event":"user","message":{"role":"user","content":"..."}}` to a `0600` file outside the worktree, registers `orchestrator` in a `0700` `--add-dir` sorting lexicographically after the checkout (`<runDir>/zz-agy/<launchId>` or `<clone>_zz_agy/<launchId>`) with `timeoutSeconds` above `ceil(maxWaitMs / 1000)` and `--orch-env-file` (`0600`, no token in `mcp_config.json`), and removes both directories on exit and startup sweep
+
+#### Scenario: Derived `--settings` rules, worker isolation, and exit failure classification
+- **WHEN** an `agy` launch runs under derived permissions
+- **THEN** `--disable-slash-commands` is passed, `--settings` allows `command(...)` rules, trailing-slash `write_file`/`read_file` checkout rules without `*`, and `mcp(orchestrator/*)` while denying `mcp(*_orchestrator_operator/*)` and `mcp(orchestrator_operator/*)`, and post-exit logs classify OAuth prompts as `authFailed`, `invalid model selection` as `unknownModel`, exit 2/bad flags as `unknownFlag`, `print_timeout` as `printTimeout`, `denied_actions` as `permissionDenied`, and unannounced silent exit 0 as `mcpStartupFailed`

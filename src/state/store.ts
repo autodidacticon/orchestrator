@@ -57,6 +57,11 @@ export interface Launch {
   endReason?: string;
   /** When a submit was accepted; the report grace runs from here. See specs/health-monitoring "Usage accounting". */
   reportedAt?: number;
+  /** When the per-launch MCP shim announced readiness after `initialize`, and when an agent/shim call arrived. See specs/agent-protocol "Shim readiness announcement". */
+  shimReadyAt?: number;
+  shimContactedAt?: number;
+  /** Whether the launch's configured MCP shim announces readiness after `initialize`. See specs/worker-runners "Unannounced shim startup classification". */
+  shimAnnounces?: boolean;
   createdAt: number;
   /** Last answered block, for replay after disconnect. */
   pendingAnswer?: { seq: number; answer: string };

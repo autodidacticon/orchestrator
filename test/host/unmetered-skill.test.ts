@@ -6,8 +6,9 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const editions = ['claude-code', 'codex', 'opencode'] as const;
-const skill = (host: string) => skillText(path.join(root, 'hosts', host, 'skills/run/SKILL.md'));
+const editions = ['claude-code', 'codex', 'opencode', 'agy'] as const;
+const skill = (host: string) =>
+  skillText(path.join(root, 'hosts', host, 'skills', host === 'agy' ? 'orchestrator-run' : 'run', 'SKILL.md'));
 
 /** Paragraphs and list items, whitespace normalised. */
 function paragraphs(text: string): string[] {
@@ -46,9 +47,10 @@ describe('run skills name unmetered launches', () => {
     expect(a).toContain('`cost.unmeteredLaunches`');
   });
 
-  it('the Codex and OpenCode editions carry the same paragraph', () => {
+  it('the Codex, OpenCode, and Antigravity editions carry the same paragraph', () => {
     const para = (host: string) => paragraphs(skill(host)).find((p) => p.includes('no usage recorded'));
     expect(para('opencode')).toBe(para('codex'));
+    expect(para('agy')).toBe(para('codex'));
     expect(para('claude-code')).toBe(para('codex'));
   });
 });

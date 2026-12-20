@@ -68,7 +68,7 @@ describe('spawn mode: a confirmed missing runner holds before launch', () => {
 
     const s = h.orch.status();
     expect(s.paused).toBe(false);
-    expect(s.runnerAvailability.runners.map((r) => [r.runner, r.status])).toEqual([['claude-code', 'missing'], ['codex', 'available'], ['opencode', 'missing']]);
+    expect(s.runnerAvailability.runners.map((r) => [r.runner, r.status])).toEqual([['claude-code', 'missing'], ['codex', 'available'], ['opencode', 'missing'], ['agy', 'missing']]);
     expect(s.runnerAvailability.unavailable).toEqual([
       expect.objectContaining({ runner: 'claude-code', model: 'claude-opus-5-5', effort: 'high', reason: 'executableMissing', held: 1, parked: 0, tasks: 1, sample: ['A'] }),
     ]);

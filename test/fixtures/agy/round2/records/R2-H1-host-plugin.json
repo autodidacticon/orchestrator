@@ -1,0 +1,97 @@
+{
+  "id": "R2-H1-host-plugin",
+  "kind": "headless",
+  "probedAt": "2026-12-19T17:23:12.251Z",
+  "agyArgs": [
+    "--model",
+    "gemini-4-hydrogen-low",
+    "--input-format",
+    "stream-json",
+    "--output-format",
+    "stream-json",
+    "--print-timeout",
+    "120s",
+    "--settings",
+    "{\"permissions\":{\"allow\":[\"mcp(orch-probe-f57ee082_orchestrator_operator/*)\",\"mcp(orch-manifest-probe_orchestrator_operator/*)\",\"mcp(orchestrator_operator/*)\",\"read_file(~/.gemini/antigravity-cli/mcp/)\"]}}"
+  ],
+  "cwd": "<scratch>/runs/r1/worktrees/l1",
+  "stdinBriefBytes": 463,
+  "stdinBriefMode": "600",
+  "env": {
+    "HOME": "~",
+    "LANG": "<set>",
+    "PATH": "<set>",
+    "TMPDIR": "<set>",
+    "USER": "<set>"
+  },
+  "exit": {
+    "code": 0,
+    "signal": null
+  },
+  "timedOut": false,
+  "termSent": null,
+  "ms": 6221,
+  "activeMs": 6221,
+  "modelCalls": 1,
+  "survivorsBeforeReap": [],
+  "orphans": [],
+  "processes": [
+    {
+      "pid": 65487,
+      "ppid": 59277,
+      "pgid": 65487,
+      "comm": "antigravity"
+    },
+    {
+      "pid": 65945,
+      "ppid": 65487,
+      "pgid": 65487,
+      "comm": "node"
+    }
+  ],
+  "userConfigChanged": [],
+  "parsed": {
+    "initModel": "gemini-4-hydrogen-low",
+    "initCwd": "<scratch>/runs/r1/worktrees/l1",
+    "permissionMode": "request-review",
+    "agentSteps": 1,
+    "status": "SUCCESS",
+    "finishedReason": null,
+    "response": "1. **Yes**, I received a `<SYSTEM_MESSAGE>` containing `ORCH_PROBE_SESSION_START_MARKER_771`.\n2. **`frontmatter-probe-skill`** appears in my available skills list.\n3. I do not see `probe_operator_ping` listed under any MCP server (the `orch-probe-f57ee082_orchestrator_operator` server has no tools listed), so I did not call it.\n",
+    "deniedActions": null,
+    "usage": {
+      "inputTokens": 21016,
+      "cacheReadTokens": 0,
+      "inclusiveInputTokens": 21016,
+      "outputTokens": 434,
+      "thinkingTokens": 333,
+      "totalTokens": 21450
+    },
+    "toolCalls": [],
+    "toolErrors": []
+  },
+  "operatorMcpStarted": true,
+  "hooksFired": [
+    {
+      "kind": "session-start",
+      "hookEventName": "SessionStart",
+      "terminationReason": null,
+      "hasConversationId": true
+    },
+    {
+      "kind": "stop",
+      "hookEventName": "Stop",
+      "terminationReason": "NO_TOOL_CALL",
+      "hasConversationId": true
+    }
+  ],
+  "evidence": {
+    "stdout": "round2/headless/R2-H1-host-plugin.stdout.txt",
+    "stderr": "round2/headless/R2-H1-host-plugin.stderr.txt",
+    "operatorMcp": "round2/host/R2-H1-operator-mcp.jsonl",
+    "hooks": "round2/host/R2-H1-hooks.jsonl"
+  },
+  "newMcpSchemaDirs": [
+    "<orch-probe>_orchestrator_operator"
+  ]
+}

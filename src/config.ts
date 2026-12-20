@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { renewEveryMsOf } from './brief/compose.js';
 import { DEFAULT_CLAUDE_COMMAND } from './runner/command.js';
 import { profileEquivalenceConfigSchema } from './runner/equivalence-config.js';
-import { anyModelSchema, CODEX_SANDBOXES, type CommitPolicy, COMMIT_POLICIES, defaultCodexCommit, DEFAULT_EFFORT, DEFAULT_MODEL_BY_KIND, effortSchemaFor, modelSchemaFor, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS } from './runner/selection.js';
+import { descriptorOf } from './runner/registry.js';
+import { anyModelSchema, CODEX_SANDBOXES, type CommitPolicy, COMMIT_POLICIES, DEFAULT_EFFORT, DEFAULT_MODEL_BY_KIND, effortSchemaFor, modelSchemaFor, OPENCODE_DATA_DIRS, OPENCODE_PERMISSIONS, RUNNER_KINDS } from './runner/selection.js';
 import { isSafeRule } from './toolchain/tools.js';
 import { ENV_PATTERN } from './runs/childEnv.js';
 
@@ -174,6 +175,16 @@ export const configSchema = z.object({
           ignoreUserConfig: z.boolean().default(false),
           pure: z.boolean().default(true),
           snapshots: z.boolean().default(false),
+        })
+        .default({}),
+      /** The Google Antigravity (`agy`) runner: base model or effort-suffixed slug, effort, command template, commit policy, and print timeout. */
+      agy: z
+        .object({
+          command: z.string().min(1).optional(),
+          model: modelSchemaFor('agy').default(DEFAULT_MODEL_BY_KIND.agy),
+          effort: effortSchemaFor('agy').default(DEFAULT_EFFORT),
+          commit: z.enum(COMMIT_POLICIES).default('agent'),
+          printTimeoutSec: z.number().int().nonnegative().default(0),
         })
         .default({}),
       /**
@@ -399,13 +410,15 @@ export function remoteAccessProblems(cfg: Pick<Config, 'runner' | 'git' | 'prepa
   return problems;
 }
 
-/** The commit policy a runner kind's configuration gives: codex derives it from its sandbox when `runner.codex.commit` is unset. See specs/worker-runners "Sandbox and commit policy". */
+/** The commit policy a runner kind's configuration gives: each kind's descriptor derives its default when unset. See specs/worker-runners "Sandbox and commit policy". */
 export function commitPolicyOfKind(cfg: Pick<Config, 'runner'>, kind: (typeof RUNNER_KINDS)[number]): CommitPolicy {
-  if (kind === 'codex') return cfg.runner.codex.commit ?? defaultCodexCommit(cfg.runner.codex.sandbox);
-  return kind === 'opencode' ? cfg.runner.opencode.commit : cfg.runner.claude.commit;
+  const d = descriptorOf(kind);
+  const block: Record<string, unknown> = { ...cfg.runner[d.namespace] };
+  const raw = block['commit'];
+  return raw === 'agent' || raw === 'daemon' ? raw : d.defaultCommit(block);
 }
 
-const commitKey = (kind: (typeof RUNNER_KINDS)[number]): string => `runner.${kind === 'claude-code' ? 'claude' : kind}.commit`;
+const commitKey = (kind: (typeof RUNNER_KINDS)[number]): string => `runner.${descriptorOf(kind).namespace}.commit`;
 
 /** The startup refusal for `remoteAccessProblems`, naming each unmet condition; undefined when there are none. */
 export function remoteAccessError(cfg: Pick<Config, 'runner' | 'git' | 'prepareCommand' | 'apiBaseUrl'>, mode?: string): string | undefined {
@@ -430,11 +443,39 @@ export function defaultConfig(overrides: ConfigInput = {}): Config {
   return configSchema.parse(overrides);
 }
 
-import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import {
+  clearStoreUrlFileCache,
+  leaseCoversFlushDeadline,
+  minLeaseTtlMs,
+  readStoreUrlFile,
+  redactedStore,
+  redactUrl,
+  storeDurabilityWarning,
+  StoreUrlError,
+  storeUrlSource,
+  type StoreUrlSource,
+  urlSecrets,
+  withStoreEnv,
+} from './config-store.js';
 import { DEFAULT_STORE_SCHEMA, storeSchemaError } from './state/pg/schema.js';
+
+export {
+  clearStoreUrlFileCache,
+  leaseCoversFlushDeadline,
+  minLeaseTtlMs,
+  readStoreUrlFile,
+  redactedStore,
+  redactUrl,
+  storeDurabilityWarning,
+  StoreUrlError,
+  storeUrlSource,
+  type StoreUrlSource,
+  urlSecrets,
+  withStoreEnv,
+};
 
 /** The schema in force for the Postgres store's tables: `store.schema`, else `DEFAULT_STORE_SCHEMA`. */
 export function storeSchemaOf(store: Pick<Config['store'], 'schema'>): string {
@@ -449,131 +490,6 @@ export async function loadConfig(file: string, env: NodeJS.ProcessEnv = process.
   const base = path.dirname(path.resolve(file));
   const abs = (p: string) => (path.isAbsolute(p) ? p : path.resolve(base, p));
   return { ...cfg, repoPath: abs(cfg.repoPath), graphPath: abs(cfg.graphPath), dataDir: abs(cfg.dataDir) };
-}
-
-/** A store URL source that cannot be used: two sources at once, or a URL file that cannot be read or is empty. Never carries the URL. */
-export class StoreUrlError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'StoreUrlError';
-  }
-}
-
-/** URL files already read by this process, by path: the daemon resolves its configuration more than once at startup, and every resolution sees the same URL. */
-const urlFileCache = new Map<string, string>();
-
-/** Forget the URL files read so far (tests). */
-export function clearStoreUrlFileCache(): void {
-  urlFileCache.clear();
-}
-
-/** The URL held by a store URL file: its content, trimmed. Read once per process and path; a failed read is not kept. */
-export function readStoreUrlFile(file: string, origin: string): string {
-  const cached = urlFileCache.get(path.resolve(file));
-  if (cached !== undefined) return cached;
-  let text: string;
-  try {
-    text = readFileSync(file, 'utf8');
-  } catch (err) {
-    throw new StoreUrlError(`cannot read the database URL file ${file} (${origin}): ${(err as NodeJS.ErrnoException).code ?? (err as Error).message}`);
-  }
-  const url = text.trim();
-  if (!url) throw new StoreUrlError(`the database URL file ${file} (${origin}) is empty`);
-  urlFileCache.set(path.resolve(file), url);
-  return url;
-}
-
-/**
- * `store.url` when the file leaves it unset. Under `store.kind: postgres`, in this order: the file named by
- * `store.urlFile`, else the file named by `DATABASE_URL_FILE`, else `DATABASE_URL`; `store.url` with
- * `store.urlFile`, or `DATABASE_URL` with `DATABASE_URL_FILE`, is refused. Under `sqlite` the config is returned
- * unchanged: no file is read and `DATABASE_URL` is not a store input (a `store.url` written in the file is kept).
- * The only environment inputs of the store block besides `ORCH_RUN_ID`. See specs/state-backend "Store URL from a file"
- * and "Store selection".
- */
-export function withStoreEnv(cfg: Config, env: NodeJS.ProcessEnv = process.env): Config {
-  if (cfg.store.url && cfg.store.urlFile) throw new StoreUrlError('store.url and store.urlFile are both set: set one');
-  if (cfg.store.url) return cfg;
-  if (cfg.store.kind !== 'postgres') return cfg;
-  const fromEnv = env['DATABASE_URL']?.trim();
-  const fileFromEnv = env['DATABASE_URL_FILE']?.trim();
-  if (fromEnv && fileFromEnv && !cfg.store.urlFile) throw new StoreUrlError('DATABASE_URL and DATABASE_URL_FILE are both set: set one');
-  let url: string | undefined;
-  if (cfg.store.urlFile) url = readStoreUrlFile(cfg.store.urlFile, 'store.urlFile');
-  else if (fileFromEnv) url = readStoreUrlFile(fileFromEnv, 'DATABASE_URL_FILE');
-  else url = fromEnv || undefined;
-  if (!url) return cfg;
-  return { ...cfg, store: { ...cfg.store, url } };
-}
-
-/** Where `store.url` came from: the config file, a URL file (`store.urlFile` or `DATABASE_URL_FILE`), `DATABASE_URL`, or nowhere. */
-export function storeUrlSource(cfg: Config, fileRaw: Record<string, unknown> | undefined, env: NodeJS.ProcessEnv = process.env): StoreUrlSource | undefined {
-  if (!cfg.store.url) return undefined;
-  const fileStore = fileRaw?.['store'] as { url?: unknown } | undefined;
-  if (typeof fileStore?.url === 'string' && fileStore.url) return 'file';
-  return cfg.store.kind === 'postgres' && (cfg.store.urlFile || env['DATABASE_URL_FILE']?.trim()) ? 'urlFile' : 'environment';
-}
-
-export type StoreUrlSource = 'file' | 'urlFile' | 'environment';
-
-/**
- * A connection URL with its password removed: from the userinfo, from a `password` query parameter, and from a
- * libpq `password=` keyword. Anything that does not parse is cut to its scheme. See specs/state-backend "Database URL redaction".
- */
-export function redactUrl(url: string | undefined): string | undefined {
-  if (url === undefined) return undefined;
-  const trimmed = url.trim();
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
-    // libpq keyword/value form: host=... password=...
-    return trimmed.replace(/(^|\s)password\s*=\s*('(?:[^'\\]|\\.)*'|\S*)/gi, '$1password=');
-  }
-  try {
-    const u = new URL(trimmed);
-    if (u.password) u.password = '';
-    for (const k of [...u.searchParams.keys()]) if (k.toLowerCase() === 'password') u.searchParams.delete(k);
-    return u.toString();
-  } catch {
-    return `${trimmed.slice(0, trimmed.indexOf('://') + 3)}<unparseable>`;
-  }
-}
-
-/** Every form the URL's password may be printed in (raw and percent-decoded), for scrubbing log text. */
-export function urlSecrets(url: string | undefined): string[] {
-  if (!url) return [];
-  const out = new Set<string>();
-  try {
-    const u = new URL(url.trim());
-    if (u.password) {
-      out.add(u.password);
-      try {
-        out.add(decodeURIComponent(u.password));
-      } catch {
-        /* keep the raw form */
-      }
-    }
-    for (const [k, v] of u.searchParams) if (k.toLowerCase() === 'password' && v) out.add(v);
-  } catch {
-    const m = /(?:^|\s)password\s*=\s*('(?:[^'\\]|\\.)*'|\S+)/i.exec(url);
-    if (m?.[1]) out.add(m[1].replace(/^'|'$/g, ''));
-  }
-  return [...out].filter((s) => s.length > 0);
-}
-
-/**
- * Whether a lease leaves the stated margin above the flush deadline. A worker renews every third of the lease
- * (`renewEveryMsOf`), so when a stall begins its lease may have only `leaseTtlMs - renewEveryMs` left. The stall lasts
- * at most `flushDeadlineMs` (then the daemon exits and restarts), and while it lasts the daemon is not ready and workers
- * cannot renew. The margin left above the deadline is one more renewal interval, for the worker's first renewal to
- * reach the daemon once it is ready again: `leaseTtlMs - 2 * renewEveryMs >= flushDeadlineMs`.
- * See specs/state-backend "Lease margin above the flush deadline".
- */
-export function leaseCoversFlushDeadline(leaseTtlMs: number, flushDeadlineMs: number): boolean {
-  return leaseTtlMs - 2 * renewEveryMsOf(leaseTtlMs) >= flushDeadlineMs;
-}
-
-/** A lease that always leaves the margin: three times the deadline (then a renewal interval is the deadline itself). */
-export function minLeaseTtlMs(flushDeadlineMs: number): number {
-  return 3 * flushDeadlineMs;
 }
 
 /**
@@ -598,21 +514,4 @@ export function storeConfigError(cfg: Pick<Config, 'store' | 'leaseTtlMs'>): str
     );
   }
   return undefined;
-}
-
-/**
- * The startup warning for a Postgres store with `git.pushIntegration` off, or undefined. The state then outlives the
- * clone, but the integration branch lives only in the clone: on a clone without a volume a restart loses every
- * publication while the store still records the tasks done. The daemon cannot tell a volume from an emptyDir, and a
- * locally started Postgres run keeps its clone on disk, so this warns rather than refuses.
- * See specs/state-backend "Postgres store without push integration".
- */
-export function storeDurabilityWarning(cfg: Pick<Config, 'store' | 'git'>): string | undefined {
-  if (cfg.store.kind !== 'postgres' || cfg.git.pushIntegration) return undefined;
-  return 'store.kind is postgres but git.pushIntegration is off: the integration branch and launch branches live only in this clone, so unless the clone is on a persistent volume a restart loses every publication while the store still records those tasks done; set git.pushIntegration: true (and git.originUrl) to make origin the source of truth';
-}
-
-/** The store block as printed: the URL without its password. */
-export function redactedStore(store: Config['store']): Config['store'] {
-  return { ...store, ...(store.url !== undefined ? { url: redactUrl(store.url) } : {}) };
 }
