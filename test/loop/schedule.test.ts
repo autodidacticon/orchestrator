@@ -1,3 +1,4 @@
+/** See specs/scheduling-policy. */
 import { describe, expect, it } from 'vitest';
 import { defaultConfig } from '../../src/config.js';
 import { parseGraph } from '../../src/graph/load.js';

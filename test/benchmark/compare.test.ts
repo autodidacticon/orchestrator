@@ -2,6 +2,7 @@
  * GH-252: the matched-pair comparison, offline. Fake arm drivers write the fixture's held variants into each arm's own
  * repository (as an agent would) and report usage; the real runner materializes, enforces deadline and budget, and
  * grades with the real held acceptance command after execution. No model call, no network.
+ * See specs/benchmark-comparison and specs/benchmark-fixture.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
