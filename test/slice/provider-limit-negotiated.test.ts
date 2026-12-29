@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { markExhausted } from '../../src/limits/index.js';
+import { buildAliasRegistry, identifySource, referenceTargetCell } from '../../src/runner/coding-v1.js';
 import { makeSlice, type SliceHarness } from './harness.js';
 
 // See specs/scheduling-policy "A held pool is enforced at every start boundary" and specs/operator-control "Status report: limit pools".
@@ -159,5 +160,32 @@ describe('a task whose negotiated destination is a held pool', () => {
     const daemonCommits = h.orch.commitPolicyFor(other) === 'daemon';
     expect(daemonCommits).toBe(true);
     expect(h.orch.routeHold('T1')).toMatchObject({ name: source });
+  });
+
+  it('after the sweep a remote replica without the exact task\'s effort level does not wait for it', async () => {
+    h = await makeSlice({ graph: G.replace('behavior: hang', 'behavior: hang, profilePolicy: exact'), config: { leaseTtlMs: 60_000, runner: { mode: 'pull', access: 'remote', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } as never });
+    h.store.setKv('run.destination', JSON.stringify({ value: 'remote-pool', source: 'file' }));
+    const source = h.orch.selectionFor('T1');
+    const replica = (levels: string[]) => ({ protocol: 1, runner: source.runner, inventory: [{ runner: source.runner, author: 'anthropic', model: source.model, effortControl: { kind: 'levels', levels } }] });
+    markExhausted(h.store, { name: source.runner, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    await h.orch.tick();
+    const matching = await http(h, '/v1/claims/preview', { workerId: 'w-ok', access: 'remote', executionProfile: replica([source.effort]) });
+    const other = ['low', 'medium', 'high'].find((l) => l !== source.effort)!;
+    const mismatched = await http(h, '/v1/claims/preview', { workerId: 'w-no', access: 'remote', executionProfile: replica([other]) });
+    expect(matching.body['verdict']).toBe('standby');
+    expect(mismatched.body['verdict']).not.toBe('standby');
+  });
+
+  it('holds a task whose only claimable role cell on an open runner is a held model', async () => {
+    const source = { runner: 'claude-code', model: 'claude-opus-5-5' };
+    const registry = buildAliasRegistry();
+    if (!registry.ok) throw new Error('registry');
+    const role = identifySource(registry.value, source.model)!.model.role!;
+    const cell = referenceTargetCell(role, 'codex').model;
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, limits: { pools: [{ name: 'cell', runners: ['codex'], models: [cell] }] }, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } as never });
+    const own = h.orch.selectionFor('T1');
+    markExhausted(h.store, { name: own.runner, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    markExhausted(h.store, { name: 'cell', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    expect(h.orch.routeHold('T1')).toMatchObject({ name: own.runner });
   });
 });

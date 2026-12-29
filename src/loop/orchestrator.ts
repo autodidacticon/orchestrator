@@ -64,8 +64,8 @@ import { applyFingerprint, recordSignal } from '../health/progress.js';
 import { agentIntegerError, announceLaunchShimReady, diagnoseLaunchExit, heartbeatFingerprintError, noteShimContact, workerShimFields } from './shim-ready.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
-import { buildAliasRegistry } from '../runner/coding-v1.js';
-import { captureSource, exactSelection, matchRule, resolveProfile, routeKey, routeOf, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
+import { buildAliasRegistry, mapEffort, targetModel } from '../runner/coding-v1.js';
+import { captureSource, declaredControl, exactSelection, matchRule, resolveProfile, routeKey, routeOf, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
 import type { ExecutionProfile, ResolutionResult } from '../runner/equivalence.js';
 import {
   activeBinding,
@@ -3015,8 +3015,8 @@ export class Orchestrator implements OrchestratorCore {
   /**
    * INVARIANT: with no replica inventory, the routes a portable task could run on are the ones the resolver's own rules
    * leave open: allowed routes its access and commit policy admit, the one rule that matches its source most
-   * specifically on each (an ambiguous match is no route), else the policy's target cells; only a model the policy does
-   * not name stays unknown. A source the resolver cannot translate has no route but its own.
+   * specifically on each (an ambiguous match is no route), then the same target-model and effort steps a claim takes;
+   * only a choice that needs a replica's inventory stays open among its candidates. A source the resolver cannot translate has no route but its own.
    */
   private knownRoutes(taskId: Id, source: { runner: string; model: string | undefined }): Array<{ runner: string; models: Array<string | undefined> }> {
     const policy = this.effective().profileEquivalence.value;
@@ -3030,8 +3030,21 @@ export class Orchestrator implements OrchestratorCore {
       if (executionConstraintRefusal({ launchAccess: this.config.runner.access, target: { runner: t.runner, commitPolicy: this.commitPolicyFor(t.runner as RunnerKind) }, ...this.opencodeCommandFact() })) continue;
       const ruled = matchRule(policy.rules, cap, identity, route, registry.value);
       if (!ruled.ok) continue;
-      const cells = policy.targets.filter((c) => routeKey(routeOf(c)) === routeKey(route)).map((c) => c.model);
-      const models: Array<string | undefined> = ruled.rule ? [ruled.rule.target.model] : cells.length ? cells : [undefined];
+      const matched = ruled.rule && { id: ruled.rule.id, target: ruled.rule.target };
+      const target = targetModel(identity, route, policy.targets, matched ? { rule: matched } : {});
+      let models: Array<string | undefined>;
+      if (target.ok) {
+        const control = declaredControl(policy, registry.value, route, target.value.model, target.value.cell);
+        const effort = control && mapEffort(cap.effort, { runner: route.runner, author: target.value.author, model: target.value.model, effortControl: control }, {
+          allowLossyEffort: policy.allowLossyEffort,
+          ...(ruled.rule ? { rule: { id: ruled.rule.id, ...(ruled.rule.target.effort !== undefined ? { effort: ruled.rule.target.effort } : {}), effortAction: ruled.rule.target.effortAction } } : {}),
+          omissionSupported: true,
+        });
+        if (effort && !effort.ok) continue;
+        models = [target.value.model];
+      } else if (target.reason === 'ambiguous-cell' && target.candidates?.length) {
+        models = target.candidates.map((c) => c.model);
+      } else continue;
       out.push({ runner: t.runner, models });
     }
     return out;
@@ -3252,7 +3265,7 @@ export class Orchestrator implements OrchestratorCore {
             if (heldExact.has(id)) return true;
             if (resolved.outcome !== 'exact') return false;
             const source = this.selectionFor(id);
-            return exactKinds.includes(source.runner as RunnerKind) && this.routeHold(id) !== undefined && (!pool || exactInventoryMatch(profile!, { runner: source.runner as RunnerKind, model: source.model, effort: undefined }));
+            return exactKinds.includes(source.runner as RunnerKind) && this.routeHold(id) !== undefined && (!pool || exactInventoryMatch(profile!, { runner: source.runner as RunnerKind, model: source.model, effort: source.effort }));
           }
           return !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target, ...this.opencodeCommandFact() });
         }).length
@@ -3992,7 +4005,8 @@ export class Orchestrator implements OrchestratorCore {
     if (authorizedDuring) return authorizedDuring;
     const touched = fingerprint !== undefined && launch.fingerprint !== undefined && fingerprint !== launch.fingerprint;
     const called = launch.lastSignal !== undefined && launch.lastSignal !== 'claimed' && launch.lastSignal !== 'spawned';
-    const progressed = touched || called;
+    // INVARIANT: a launch handed back as unstarted had no agent, so a heartbeat during its setup is not progress.
+    const progressed = !opts.unstarted && (touched || called);
     const bound = this.config.daemon.maxKeptReleases;
     const interruptions = entry.interruptions ?? 0;
     const wantsKeep = Boolean(opts.keep) && (progressed || entry.status.kind === 'waiting');
@@ -4069,7 +4083,7 @@ export class Orchestrator implements OrchestratorCore {
     const headSha = head.sha;
     let entry = this.entry(launch.taskId);
     const called = launch.lastSignal !== undefined && launch.lastSignal !== 'claimed' && launch.lastSignal !== 'spawned';
-    const progressed = called || (headSha !== undefined && headSha !== launch.baseSha.toLowerCase());
+    const progressed = !opts.unstarted && (called || (headSha !== undefined && headSha !== launch.baseSha.toLowerCase()));
     const bound = this.config.daemon.maxKeptReleases;
     const interruptions = entry.interruptions ?? 0;
     const wantsKeep = Boolean(opts.keep) && (progressed || entry.status.kind === 'waiting');

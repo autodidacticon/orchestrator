@@ -270,7 +270,8 @@ export function launchStatusUsable(status: Record<string, unknown>, claim: Pick<
   const live = ['running', 'waiting', 'submitted', 'done'].some((k) => ((by as Record<string, unknown[] | undefined>)[k] ?? []).includes(claim.taskId));
   const workers = status['workers'] as Array<Record<string, unknown>>;
   // INVARIANT: contradictory ownership fields read as unknown, never as an ended launch: a worker entry of ours with no launch, or our launch held while its task is in no live status.
-  return workers.every((w) => (w['id'] !== workerId || typeof w['launchId'] === 'string') && (w['launchId'] !== claim.launchId || live));
+  const running = ['running', 'waiting'].some((k) => ((by as Record<string, unknown[] | undefined>)[k] ?? []).includes(claim.taskId));
+  return workers.every((w) => (w['id'] !== workerId || typeof w['launchId'] === 'string') && (w['launchId'] !== claim.launchId || live)) && (!running || workers.some((w) => w['taskId'] === claim.taskId));
 }
 
 /** Where the daemon has a launch after its agent exited: reported, still held by this worker, or ended. */

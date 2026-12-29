@@ -127,4 +127,17 @@ describe('a first start withheld by a held pool', () => {
     expect(h.orch.entry('T1').status.kind).toBe('running');
     vi.restoreAllMocks();
   });
+
+  it('returns an unused grant uncharged even after a heartbeat during the worker\'s setup', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    const launchId = String(claim.body['launchId']);
+    h.store.setKv(`dispatch.owner.${launchId}`, 'w1');
+    h.store.updateLaunch(launchId, { lastSignal: 'heartbeat' } as never);
+    await post(`/v1/launches/${launchId}/dispatch-receipt`, { operation: 'begin', attempt: 'attempt-one-0001' }, { authorization: `Bearer ${claim.body['token']}` });
+    const returned = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true, attempt: 'attempt-one-0001' }, { 'x-orch-launch-token': String(claim.body['token']) });
+    expect(returned.status).toBe(200);
+    expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+  });
 });

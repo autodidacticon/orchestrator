@@ -169,7 +169,7 @@ Every path that starts or hands out a launch SHALL decide the hold on the pool i
 
 #### Scenario: A pre-start handback after an authorized start
 - **WHEN** a release marked `unstarted` arrives for a launch whose first-start receipt exists
-- **THEN** the daemon refuses it with `startAuthorized` and the launch stays live
+- **THEN** the daemon refuses it with `startAuthorized` and the launch stays live, unless it names the attempt id the grant was issued to
 
 #### Scenario: A lost first-start reply
 - **WHEN** the consumer that was granted a first start repeats its begin or hands the grant back, naming the attempt id it sent with the first begin

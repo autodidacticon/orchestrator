@@ -265,6 +265,7 @@ async function workClaimed(
   let usage: UsagePostBody | undefined;
   let run: AgentRun | undefined;
   let commandCode: number | undefined;
+  let started = false;
   const combined = new TailKeeper();
   try {
     if (!claim.repoUrl) throw new Error('the claim carries no repoUrl (set git.workerOriginUrl or git.originUrl on the daemon)');
@@ -310,6 +311,7 @@ async function workClaimed(
       if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t, undefined, true, attempt);
       return ending();
     }
+    started = true;
     log('agent-start', claim);
     if (s.agent === 'scripted') {
       const res = await runScriptedAgent({
@@ -354,6 +356,11 @@ async function workClaimed(
     log('agent-exit', claim);
   } catch (e) {
     log('agent-error', claim, e instanceof Error ? e.message : String(e));
+    if (!started) {
+      await stopHeartbeat();
+      await release(call, s, claim, `the worker could not set up the agent: ${e instanceof Error ? e.message : String(e)}`, t, undefined, true);
+      return ending();
+    }
   } finally {
     await run?.cleanup?.();
   }

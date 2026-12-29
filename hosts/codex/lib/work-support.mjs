@@ -502,7 +502,9 @@ export function usableStatus(body, workerId, c) {
   if (!by || typeof by !== 'object' || Array.isArray(by) || !['running', 'waiting', 'submitted', 'done'].every((k) => by[k] === undefined || Array.isArray(by[k]))) return false;
   if (!c) return true;
   const live = ['running', 'waiting', 'submitted', 'done'].some((k) => (by[k] ?? []).includes(c.taskId));
-  return body.workers.every((w) => (w.id !== workerId || typeof w.launchId === 'string') && (w.launchId !== c.launchId || live));
+  const listed = Object.values(by).some((l) => Array.isArray(l) && l.includes(c.taskId));
+  const running = ['running', 'waiting'].some((k) => (by[k] ?? []).includes(c.taskId));
+  return listed && body.workers.every((w) => (w.id !== workerId || typeof w.launchId === 'string') && (w.launchId !== c.launchId || live)) && (!running || body.workers.some((w) => w.taskId === c.taskId));
 }
 
 export const RELEASE_GONE_REASON = /^launch \S+ is (not a live claimed launch|superseded; task is \w+)$/;
