@@ -58,4 +58,32 @@ describe('a first start withheld by a held pool', () => {
     expect(released.status).toBe(200);
     expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' }, carry: { priorFailure: { kind: 'checkFailed' }, verifierOutput: 'FAIL test_x' } });
   });
+  it('keeps an already-authorized first start alive when a repeat consumer hands back before starting', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    const launchId = String(claim.body['launchId']);
+    h.store.setKv(`dispatch.owner.${launchId}`, 'w1');
+    const proof = { 'x-orch-launch-token': String(claim.body['token']) };
+    const begin = await post(`/v1/launches/${launchId}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${claim.body['token']}` });
+    expect(begin.body['action']).toBe('spawn');
+    const repeat = await post(`/v1/launches/${launchId}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${claim.body['token']}` });
+    expect(repeat.body['action']).toBe('reconcile');
+    const refused = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true }, proof);
+    expect(refused.status).toBe(409);
+    expect(refused.body['code']).toBe('startAuthorized');
+    expect(h.store.getLaunch(launchId)).toMatchObject({ status: 'live' });
+    expect(h.orch.entry('T1').status.kind).toBe('running');
+  });
+
+  it('hands back a never-started launch uncharged when no start was authorized', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    const launchId = String(claim.body['launchId']);
+    h.store.setKv(`dispatch.owner.${launchId}`, 'w1');
+    const done = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true }, { 'x-orch-launch-token': String(claim.body['token']) });
+    expect(done.status).toBe(200);
+    expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+  });
 });

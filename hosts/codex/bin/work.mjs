@@ -156,11 +156,11 @@ export async function runWork(opts, mods) {
     return { state: 'unknown' };
   }
 
-  async function release(c, reason, keep, limit) {
+  async function release(c, reason, keep, limit, unstarted) {
     let r;
     try {
       releasedKeep.set(c.launchId, keep);
-      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep, ...(limit ? { limit } : {}) });
+      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}) });
     } catch (err) {
       r = { status: 0, body: { reason: String(err) } };
     }
@@ -215,7 +215,7 @@ export async function runWork(opts, mods) {
         return 'repeated';
       }
       log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; handing the launch back`);
-      await release(c, `${kind} was not started: the daemon did not confirm that the launch may start`, false);
+      await release(c, `${kind} was not started: the daemon did not confirm that the launch may start`, false, undefined, true);
       return 'unconfirmed';
     }
     const logFile = path.join(orchDir, `${kind}-work.log`);

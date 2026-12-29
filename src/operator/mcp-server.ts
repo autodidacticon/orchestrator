@@ -497,11 +497,11 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     {
       description:
         'Hand a claimed launch back with a reason. Untouched: the task returns to unstarted at no cost; after progress: a failed attempt, unless keep is true, which commits uncommitted work on the launch branch, keeps the branch, and returns the task to unstarted at no cost with an interrupted context for the next brief (bounded by daemon.maxKeptReleases). A remote launch commits and pushes its work itself and passes headSha (the pushed launch branch tip, full sha) and optionally wipCommit; with keep, origin must hold headSha as the branch tip, or the answer is 409 and the launch stays live.',
-      inputSchema: { launchId: z.string(), reason: z.string(), keep: z.boolean().optional(), headSha: z.string().optional(), wipCommit: z.string().optional(), limit: z.object({ detail: z.string(), resetAt: z.number().optional(), resetAfterMs: z.number().optional() }).optional().describe('A verified provider rate or usage limit that ended the launch: it spends no attempt and holds the pool until its reset.') },
+      inputSchema: { launchId: z.string(), reason: z.string(), keep: z.boolean().optional(), headSha: z.string().optional(), wipCommit: z.string().optional(), unstarted: z.boolean().optional().describe('A handback before the agent started: refused while a start was already authorized for the launch, so it never ends another consumer\'s run.'), limit: z.object({ detail: z.string(), resetAt: z.number().optional(), resetAfterMs: z.number().optional() }).optional().describe('A verified provider rate or usage limit that ended the launch: it spends no attempt and holds the pool until its reset.') },
     },
     async (a, c) =>
       guarded(() =>
-        c.call('POST', `/v1/launches/${encodeURIComponent(a.launchId)}/release`, { reason: a.reason, ...(a.limit ? { limit: a.limit } : {}), ...(a.keep ? { keep: true } : {}), ...(a.headSha ? { headSha: a.headSha } : {}), ...(a.wipCommit ? { wipCommit: a.wipCommit } : {}) }),
+        c.call('POST', `/v1/launches/${encodeURIComponent(a.launchId)}/release`, { reason: a.reason, ...(a.unstarted ? { unstarted: true } : {}), ...(a.limit ? { limit: a.limit } : {}), ...(a.keep ? { keep: true } : {}), ...(a.headSha ? { headSha: a.headSha } : {}), ...(a.wipCommit ? { wipCommit: a.wipCommit } : {}) }),
       ),
   );
   const scoped = { launchId: z.string(), token: z.string().optional().describe('Omit after native Codex bootstrap.') };

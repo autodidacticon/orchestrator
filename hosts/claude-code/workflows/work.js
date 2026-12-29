@@ -269,7 +269,7 @@ async function loop(i) {
     }
     if (gate === 'unconfirmed') {
       log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; releasing it`)
-      await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}" and reason "the daemon did not confirm that the launch may start". Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
+      await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}", reason "the daemon did not confirm that the launch may start" and unstarted true. Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
       continue
     }
     log(`${workerId}: working ${c.taskId}`)

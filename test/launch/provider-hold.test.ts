@@ -2,6 +2,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConfigInput } from '../../src/config.js';
 import { prepareLaunch, spawnLaunch } from '../../src/launch/launch.js';
+import { digestOf } from '../../src/operator/routes.js';
 import { recover } from '../../src/launch/recovery.js';
 import { markExhausted } from '../../src/limits/index.js';
 import { Orchestrator } from '../../src/loop/orchestrator.js';
@@ -220,5 +221,14 @@ describe('recovery that finds the limit on a live death', () => {
     expect(prepared).toEqual([]);
     expect(o.store.getLaunch(b.launchId)).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
     expect(o.entry('B')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+  });
+});
+
+describe('the wait digest before a graph loads', () => {
+  it('lists a persisted hold as name, reset time and count only', () => {
+    const h = harness(graphOf(task('A')));
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 60_000, reason: 'usage limit reached', launchId: 'L1' }, h.now.value);
+    expect(h.orch.hasGraph()).toBe(false);
+    expect(digestOf(h.orch)['limitPools']).toEqual([{ name: 'claude-code', resetAt: h.now.value + 60_000, held: 0 }]);
   });
 });

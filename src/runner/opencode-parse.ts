@@ -54,7 +54,7 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
   const rejected: string[] = [];
   let events = 0;
   let completed = false;
-  let terminal: { message?: string; ref?: string; rateLimited?: boolean } | undefined;
+  let terminal: { message?: string; ref?: string; rateLimited?: boolean; provider?: boolean } | undefined;
   for (const line of tail.split('\n')) {
     const trimmed = line.replace(ANSI, '').trim();
     if (!trimmed) continue;
@@ -78,7 +78,8 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
       const message = nonEmpty(data?.['message']) ?? nonEmpty(err?.['message']) ?? nonEmpty(o['error']) ?? nonEmpty(err?.['name']);
       const ref = nonEmpty(data?.['ref']);
       errors.push({ ...(message ? { message } : {}), ...(ref ? { ref } : {}) });
-      terminal = { ...(message ? { message } : {}), ...(ref ? { ref } : {}), ...(err?.['name'] === 'APIError' && data?.['statusCode'] === 429 ? { rateLimited: true } : {}) };
+      const provider = err?.['name'] === 'APIError';
+      terminal = { ...(message ? { message } : {}), ...(ref ? { ref } : {}), ...(provider ? { provider } : {}), ...(provider && data?.['statusCode'] === 429 ? { rateLimited: true } : {}) };
     } else if (o['type'] === 'tool_use' && part) {
       const state = record(part['state']);
       const error = nonEmpty(state?.['error']);
@@ -106,8 +107,8 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
     if (message) return { reason, detail: message };
   }
   // INVARIANT: only the error that ends the run, with no completed step after it, is a provider limit; a recovered 429 is not.
-  const refLine = terminal?.ref ? errorLines.find((l) => l.includes(terminal?.ref as string)) : undefined;
-  const limited = [terminal?.message, refLine, events === 0 ? errorLines[errorLines.length - 1] : undefined].find((t) => t !== undefined && LIMIT.test(t));
+  const refLine = terminal?.provider && terminal.ref ? errorLines.find((l) => l.includes(terminal?.ref as string)) : undefined;
+  const limited = [terminal?.provider ? terminal.message : undefined, refLine, events === 0 ? errorLines[errorLines.length - 1] : undefined].find((t) => t !== undefined && LIMIT.test(t));
   if (limited) return providerLimitOf(logError(limited), limited);
   if (terminal?.rateLimited) return providerLimitOf(terminal.message ?? 'HTTP 429');
   if (events === 0) {

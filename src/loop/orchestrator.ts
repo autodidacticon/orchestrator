@@ -1860,7 +1860,7 @@ export class Orchestrator implements OrchestratorCore {
    * preview and its receipt) and a live launch run the source profile, so only the source's pool decides.
    */
   launchHold(l: Launch, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now()), exact = false): ExhaustedPool | undefined {
-    const target = negotiatedRecord(l)?.target;
+    const target = exact ? undefined : (l.binding ?? activeBinding(l, this.now()))?.target;
     if (target) return this.limitHold(target.runner as RunnerKind, target.model, holds);
     if (l.portable && !exact && l.status !== 'live') return this.heldOnEveryRoute(l.taskId, { runner: runnerOf(l), model: l.model }, holds);
     return this.limitHold(runnerOf(l), l.model, holds);
@@ -2988,7 +2988,14 @@ export class Orchestrator implements OrchestratorCore {
     if (this.store.getKv('dispatch.profile')) return first(this.destinationTarget(taskId) ?? source);
     const held = first(source);
     if (!held || (this.payloadOf(this.requireNode(taskId)) as { profilePolicy?: unknown }).profilePolicy === 'exact') return held;
-    const open = this.effective().profileEquivalence.value.allowedTargets.some((t) => runnerHold(this.config, t.runner as RunnerKind, holds) === undefined);
+    const policy = this.effective().profileEquivalence.value;
+    // INVARIANT: with no replica inventory, a target runner's models come from the rules that translate this source, else the policy's target cells, else any model of the runner.
+    const modelsOf = (runner: string): Array<string | undefined> => {
+      const ruled = policy.rules.filter((r) => (!r.source.runner || r.source.runner === source.runner) && r.source.model === source.model && r.target.runner === runner).map((r) => r.target.model);
+      const cells = ruled.length ? ruled : policy.targets.filter((c) => c.runner === runner).map((c) => c.model);
+      return cells.length ? cells : [undefined];
+    };
+    const open = policy.allowedTargets.some((t) => modelsOf(t.runner).some((m) => (m === undefined ? runnerHold(this.config, t.runner as RunnerKind, holds) : this.limitHold(t.runner as RunnerKind, m, holds)) === undefined));
     return open ? undefined : held;
   }
 
@@ -3132,12 +3139,14 @@ export class Orchestrator implements OrchestratorCore {
     const incompatible: Array<Record<string, unknown>> = [];
     const reserved: Array<{ taskId: Id; launchId: string; expiresAt: number }> = [];
     const heldRoutes = new Set<Id>();
+    const heldExact = new Set<Id>();
     // The claim's order: oldest parked first, then oldest created (the exact claim's and negotiableOrder's comparator).
     const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
     const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
     const addExactCandidate = (l: Launch): void => {
       const cooling = this.launchHold(l, undefined, true);
       if (cooling) {
+        heldExact.add(l.taskId);
         incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}` });
         return;
       }
@@ -3188,6 +3197,7 @@ export class Orchestrator implements OrchestratorCore {
     // count as claimable, since the claim it is told to send answers with them: a held launch is handed back only by an
     // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
     const pendingTasks = [...new Set([...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.heldTasks, ...facts.heldParked, ...heldRoutes, ...facts.prepareRetry.map((r) => r.taskId)])];
+    const heldExactExtra = [...heldExact].filter((id) => !pendingTasks.includes(id)).length;
     const preparingCount = recoveryOnly
       ? 0
       : negotiation.available
@@ -3201,7 +3211,7 @@ export class Orchestrator implements OrchestratorCore {
     const workingKinds = negotiation.available ? [profile!.runner] : exactKinds;
     const counts: WorkCounts = {
       claimable: eligible.length + (ownCounts ? 1 : 0) + (heldLaunch ? 1 : 0),
-      preparing: preparingCount + reserved.length,
+      preparing: preparingCount + heldExactExtra + reserved.length,
       working: facts.working.filter((l) => l === heldLaunch || workingKinds.includes(runnerOf(l))).length,
     };
     return {
@@ -3907,8 +3917,10 @@ export class Orchestrator implements OrchestratorCore {
    * releases are under the bound: then the work is preserved on the branch and the
    * task returns to unstarted with an `interrupted` context. See specs/pull-runner "Release".
    */
-  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown } = {}): Promise<ApiResponse> {
+  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean } = {}): Promise<ApiResponse> {
     const launch = this.store.getLaunch(launchId);
+    // INVARIANT: a pre-start handback never ends a launch whose first-start receipt exists; a lost reply or a repeat claim does not prove the authorized start is idle.
+    if (opts.unstarted && this.store.getKv('dispatch.spawn.' + launchId)) return { status: 409, body: { ok: false, code: 'startAuthorized', reason: `a start was already authorized for launch ${launchId}` } };
     if (!launch || launch.status !== 'live' || !launch.worker) {
       return { status: 409, body: { ok: false, reason: `launch ${launchId} is not a live claimed launch` } };
     }
@@ -3991,7 +4003,7 @@ export class Orchestrator implements OrchestratorCore {
    * A keep without `headSha` cannot be kept and is released without keep, with `keepError` naming the field.
    * See specs/pull-runner "Release".
    */
-  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown }): Promise<ApiResponse> {
+  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean }): Promise<ApiResponse> {
     const launchId = launch.launchId;
     const head = optionalFullSha(opts.headSha, 'headSha');
     if (!head.ok) return { status: 400, body: { error: head.error, field: head.field } };

@@ -305,7 +305,7 @@ async function workClaimed(
       const said = { hold: 'its pool ran out after the claim; the launch went back uncharged', bound: 'a start was already authorized for this launch; leaving it to its owner', unconfirmed: 'the first-start check got no answer that allows a start; the launch is handed back' };
       log(gate === 'hold' ? 'held' : 'start-' + gate, claim, said[gate]);
       await stopHeartbeat();
-      if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t);
+      if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t, undefined, true);
       return ending();
     }
     log('agent-start', claim);
@@ -363,7 +363,7 @@ async function workClaimed(
   let read = false;
   try {
     const st = await call('GET', '/v1/status');
-    if (st.status === 200 && launchStatusUsable(st.body)) {
+    if (st.status === 200 && launchStatusUsable(st.body, claim.taskId)) {
       statusBody = st.body;
       state = launchState(st.body, s.workerId, claim);
       read = true;
@@ -592,9 +592,9 @@ export function startVerdict(res: ApiResult | undefined): 'start' | 'hold' | 'bo
   return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : action === 'reconcile' || action === 'observe' ? 'bound' : 'unconfirmed';
 }
 
-export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }): Promise<void> {
+export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }, unstarted?: boolean): Promise<void> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}) }, { launch: claim.token });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}) }, { launch: claim.token });
     t.log('released', claim, `${reason} -> ${r.status} ${String(r.body['outcome'] ?? r.body['reason'] ?? '')}`);
   } catch (e) {
     t.log('release-failed', claim, e instanceof Error ? e.message : String(e));

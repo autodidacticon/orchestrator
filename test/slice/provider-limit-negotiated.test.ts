@@ -103,4 +103,25 @@ describe('a task whose negotiated destination is a held pool', () => {
     markExhausted(h.store, { name: other, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
     expect(h.orch.routeHold('T1')).toBeUndefined();
   });
+  it('an exact claim ignores an expired reservation whose target pool is held', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } });
+    await h.orch.tick();
+    const launch = h.store.listLaunches({ status: 'claimable' })[0]!;
+    const source = launch.runner as 'claude-code' | 'codex';
+    const other = source === 'codex' ? 'claude-code' : 'codex';
+    const pending = { state: 'pending', expiresAt: h.orch.now() - 1, workerId: 'w9', target: { runner: other, model: 'm', author: 'a' } };
+    h.store.updateLaunch(launch.launchId, { pendingBinding: pending as never });
+    markExhausted(h.store, { name: other, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    const granted = await http(h, '/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    expect(granted.status).toBe(200);
+  });
+  it('an exact worker whose source pool is held keeps the task as standby work while another route is open', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } });
+    await h.orch.tick();
+    const launch = h.store.listLaunches({ status: 'claimable' })[0]!;
+    markExhausted(h.store, { name: launch.runner as string, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    const preview = await http(h, '/v1/claims/preview', { workerId: 'w1', runner: launch.runner });
+    expect(preview.body['verdict']).toBe('standby');
+    expect(preview.body['counts']).toMatchObject({ claimable: 0, preparing: 1 });
+  });
 });

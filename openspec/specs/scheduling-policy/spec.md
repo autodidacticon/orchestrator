@@ -167,6 +167,10 @@ Every path that starts or hands out a launch SHALL decide the hold on the pool i
 - **WHEN** a pull worker's first-start request is answered `reconcile` or `observe`
 - **THEN** the worker starts no agent and releases nothing, leaving the launch to the consumer that holds the authorization
 
+#### Scenario: A pre-start handback after an authorized start
+- **WHEN** a release marked `unstarted` arrives for a launch whose first-start receipt exists
+- **THEN** the daemon refuses it with `startAuthorized` and the launch stays live
+
 #### Scenario: A preview names the hold
 - **WHEN** a worker previews claims while the pool of a parked launch's target is exhausted
 - **THEN** the launch is listed as incompatible with reason `poolExhausted`, as a claim would refuse it

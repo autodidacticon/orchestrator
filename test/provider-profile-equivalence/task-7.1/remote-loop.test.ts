@@ -147,7 +147,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
       });
     if (route === '/v1/claims') return claims++ < (s.launches ?? 1) ? json(200, claim) : json(404, { ok: false });
     if (route === '/v1/status' && s.statusCode) return json(s.statusCode, { error: 'unavailable' });
-    if (route === '/v1/status' && s.emptyStatus) return json(200, {});
+    if (route === '/v1/status' && s.emptyStatus) return json(200, { workers: [], byStatus: {} });
     if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1' }] });
     if (route.endsWith('/dispatch-receipt')) {
       if (s.receipt === 'lost') throw new TypeError('fetch failed');
