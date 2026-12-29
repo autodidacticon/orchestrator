@@ -165,3 +165,16 @@ describe('verified terminal records only', () => {
     expect(limitFailureOf({ detail: 'Rate limit reached. Please try again in 20s', resetAfterMs: 5000 })).toMatchObject({ resetAfterMs: 5000 });
   });
 });
+
+describe('typed and long diagnostics', () => {
+  it('OpenCode: a terminal APIError with status 429 and a generic message is a limit, a recovered one is not', () => {
+    const typed = '{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"message":"Request failed"}}}';
+    expect(classifyOpenCodeFailure(typed)).toMatchObject({ reason: 'providerLimit' });
+    expect(classifyOpenCodeFailure([typed, '{"type":"step_start","part":{}}'].join('\n'))).not.toMatchObject({ reason: 'providerLimit' });
+    expect(classifyOpenCodeFailure('{"type":"error","error":{"name":"APIError","data":{"statusCode":500,"message":"Request failed"}}}')).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('a release whose detail names its reset after the displayed text would be clipped keeps that reset', () => {
+    const detail = `Rate limit reached ${'x'.repeat(400)} Please try again in 20s`;
+    expect(limitFailureOf({ detail })).toMatchObject({ resetAfterMs: 20_000 });
+  });
+});

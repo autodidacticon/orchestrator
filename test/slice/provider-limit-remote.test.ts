@@ -48,4 +48,14 @@ describe('a first start withheld by a held pool', () => {
     expect(begin.body).toMatchObject({ action: 'hold' });
     expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' }, carry: { priorFailure: { kind: 'checkFailed' }, verifierOutput: 'FAIL test_x' } });
   });
+
+  it('an unconfirmed start handed back before any agent ran returns the same context', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { priorFailure: { kind: 'checkFailed' }, verifierOutput: 'FAIL test_x' } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    const released = await post(`/v1/launches/${claim.body['launchId']}/release`, { workerId: 'w1', reason: 'the daemon did not confirm that the launch may start' });
+    expect(released.status).toBe(200);
+    expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' }, carry: { priorFailure: { kind: 'checkFailed' }, verifierOutput: 'FAIL test_x' } });
+  });
 });

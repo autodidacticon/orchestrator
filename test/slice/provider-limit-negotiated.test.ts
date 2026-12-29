@@ -50,4 +50,18 @@ describe('a task whose negotiated destination is a held pool', () => {
     const preview = await http(h, '/v1/claims/preview', { workerId: 'codex-1', executionProfile: PROFILE });
     expect(preview.body['verdict']).toBe('standby');
   });
+
+  it('without an advertised destination a source-held task stays admitted while an allowed target is open, and is held only when every route is', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } });
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId)).toEqual(['T1']);
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId)).toEqual(['T1']);
+    expect(h.orch.limitPools()).toMatchObject([{ name: 'claude-code', held: 0 }]);
+    markExhausted(h.store, { name: 'codex', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: 'claimable' })).toEqual([]);
+    expect(h.orch.limitPools()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'claude-code', held: 1 })]));
+  });
 });

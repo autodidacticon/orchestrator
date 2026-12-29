@@ -380,10 +380,12 @@ async function workClaimed(
     if (handed.answered) await postUsage(call, claim, usage, t);
     return handed.code;
   }
-  if (state === 'held') {
-    const reason = heldReleaseReason(s, claim, run, statusBody, combined.text(), commandCode);
-    const failure = classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, combined.text(), commandCode);
-    await release(call, s, claim, reason, t, failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined);
+  const failure = state === 'held' || !read ? classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, combined.text(), commandCode) : undefined;
+  const limit = failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined;
+  // INVARIANT: an unreadable status is unknown ownership, not a lost launch; a verified limit is still settled through the scoped release, which the daemon refuses when the launch is no longer this worker's.
+  if (state === 'held' || (!read && limit)) {
+    const reason = state === 'held' ? heldReleaseReason(s, claim, run, statusBody, combined.text(), commandCode) : 'the agent exited on a provider limit';
+    await release(call, s, claim, reason, t, limit);
   } else {
     log('ended', claim);
   }
@@ -585,7 +587,7 @@ export function startVerdict(res: ApiResult | undefined): 'start' | 'hold' | 'un
   if (res.status === 404) return 'start';
   if (res.status !== 200) return 'unconfirmed';
   const action = res.body['action'];
-  return action === 'hold' ? 'hold' : action === 'spawn' || action === 'reconcile' || action === 'observe' ? 'start' : 'unconfirmed';
+  return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : 'unconfirmed';
 }
 
 export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }): Promise<void> {

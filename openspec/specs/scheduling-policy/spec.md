@@ -160,7 +160,7 @@ Every path that starts or hands out a launch SHALL decide the hold on the pool i
 - **THEN** the daemon ends the launch as `poolExhausted` uncharged and answers `hold`, and the worker starts nothing
 
 #### Scenario: A pull worker gets no positive answer
-- **WHEN** a pull worker's first-start request is lost, refused or answered with a server error
+- **WHEN** a pull worker's first-start request is lost, refused, answered with a server error, or answered `reconcile` or `observe`
 - **THEN** the worker starts no agent and hands the launch back, while an older daemon answering 404 leaves the claim as the authorization
 
 #### Scenario: A preview names the hold

@@ -116,7 +116,7 @@ function startVerdict(res) {
   if (!res) return 'unconfirmed'
   if (res.status === 404) return 'start'
   if (res.status !== 200) return 'unconfirmed'
-  return res.action === 'hold' ? 'hold' : ['spawn', 'reconcile', 'observe'].includes(res.action) ? 'start' : 'unconfirmed'
+  return res.action === 'hold' ? 'hold' : res.action === 'spawn' ? 'start' : 'unconfirmed'
 }
 
 const OUTCOME_SCHEMA = {

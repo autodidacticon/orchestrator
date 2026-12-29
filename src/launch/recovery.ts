@@ -123,6 +123,12 @@ export async function recover(o: Orchestrator): Promise<void> {
   settle(true);
 }
 
+async function settleHeldParked(o: Orchestrator, launch: Launch): Promise<boolean> {
+  if (!o.releaseHeldLaunch(launch)) return false;
+  if (!(await o.workspace.remove(launch).catch(() => false))) o.queueRemoval(launch.launchId);
+  return true;
+}
+
 async function recoverNow(o: Orchestrator): Promise<void> {
   if (!o.hasGraph()) return;
   const { store, runner, workspace } = o;
@@ -192,6 +198,8 @@ async function recoverNow(o: Orchestrator): Promise<void> {
       await workspace.remove(launch);
       continue;
     }
+    // INVARIANT: a parked row on a held pool is settled before recovery rebuilds anything for it, so it returns through ordinary admission at the reset.
+    if (await settleHeldParked(o, launch)) continue;
     await refreshParkedBrief(o, launch);
     // With a prepare command set, a parked launch it has not run for is ended and admission makes it again; one it ran
     // for stays parked as it is. See specs/crash-recovery "Prepare command at recovery".
@@ -273,6 +281,8 @@ async function recoverNow(o: Orchestrator): Promise<void> {
     o.endLaunch(launch, 'recovered-dead', runnerFailure ? { runnerFailure } : {});
     if (o.entry(launch.taskId).status.kind !== 'submitted') await workspace.remove(launch);
   }
+
+  for (const launch of store.listLaunches({ status: 'claimable' })) await settleHeldParked(o, launch);
 
   for (const launch of relaunch) {
     const entry = o.entry(launch.taskId);

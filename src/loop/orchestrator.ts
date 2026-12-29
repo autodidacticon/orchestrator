@@ -1854,10 +1854,15 @@ export class Orchestrator implements OrchestratorCore {
     return holds.get(poolOf(this.config, runner, model));
   }
 
-  /** `limitHold` for a launch, at the profile it executes: a negotiated binding's target, else the launch's own runner and model. */
-  launchHold(l: Launch, holds?: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
+  /**
+   * `limitHold` for a launch, at the profile it executes: a negotiated binding's target, else the routes an unbound
+   * portable launch could still take (see `routeHold`), else its own runner and model.
+   */
+  launchHold(l: Launch, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now())): ExhaustedPool | undefined {
     const target = negotiatedRecord(l)?.target;
-    return this.limitHold(target ? (target.runner as RunnerKind) : runnerOf(l), target ? target.model : l.model, holds);
+    if (target) return this.limitHold(target.runner as RunnerKind, target.model, holds);
+    if (l.portable) return this.heldOnEveryRoute(l.taskId, { runner: runnerOf(l), model: l.model }, holds);
+    return this.limitHold(runnerOf(l), l.model, holds);
   }
 
   launchHeld(launch: Launch): boolean {
@@ -1871,6 +1876,12 @@ export class Orchestrator implements OrchestratorCore {
   releaseHeldLaunch(launch: Launch, atFirstStart = false): boolean {
     const cur = this.store.getLaunch(launch.launchId);
     return cur !== undefined && this.launchHold(cur) !== undefined && this.withholdLaunch(cur, atFirstStart);
+  }
+
+  /** The brief context a claim cleared from the entry, restored when the launch never used it. */
+  private unusedCarry(launch: Launch, entry: Entry): Partial<Entry> | undefined {
+    const unused = entry.carry === undefined ? cachedContext(launch) : undefined;
+    return unused && Object.keys(unused).length ? { carry: unused } : undefined;
   }
 
   /**
@@ -1887,8 +1898,7 @@ export class Orchestrator implements OrchestratorCore {
       if (!cur || !(['claimable', 'preparing', 'launching'].includes(cur.status) || unstartedClaim)) return false;
       const e = this.entry(cur.taskId);
       if (e.status.kind === 'running' && e.lease?.launchId === cur.launchId) {
-        const unused = e.carry === undefined ? cachedContext(cur) : undefined;
-        this.transition(cur.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', unused && Object.keys(unused).length ? { carry: unused } : undefined);
+        this.transition(cur.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', this.unusedCarry(cur, e));
       }
       this.endLaunch(cur, 'poolExhausted');
       return true;
@@ -1904,20 +1914,14 @@ export class Orchestrator implements OrchestratorCore {
     const pools = exhaustedPools(this.store, now);
     if (!pools.length || !this.hasGraph()) return pools.map((p) => ({ ...p, held: 0 }));
     const held = new Map<string, number>();
-    const countIn = (name: string): void => {
-      held.set(name, (held.get(name) ?? 0) + 1);
+    const holds = activeHolds(this.store, now);
+    const count = (hold: ExhaustedPool | undefined): void => {
+      if (hold) held.set(hold.name, (held.get(hold.name) ?? 0) + 1);
     };
-    const count = (runner: RunnerKind, model: string | undefined): void => countIn(poolOf(this.config, runner, model));
     for (const node of this.graph().nodes.values()) {
-      if (node.kind !== 'task' || this.entry(node.id).status.kind !== 'unstarted') continue;
-      const sel = this.destinationTarget(node.id) ?? this.selectionFor(node.id);
-      count(sel.runner as RunnerKind, sel.model);
+      if (node.kind === 'task' && this.entry(node.id).status.kind === 'unstarted') count(this.routeHold(node.id, holds));
     }
-    for (const l of this.store.listLaunches({ status: 'claimable' })) {
-      const target = negotiatedRecord(l)?.target;
-      if (target) count(target.runner as RunnerKind, target.model);
-      else count(runnerOf(l), l.model);
-    }
+    for (const l of this.store.listLaunches({ status: 'claimable' })) count(this.launchHold(l, holds));
     return pools.map((p) => ({ ...p, held: held.get(p.name) ?? 0 }));
   }
 
@@ -2966,10 +2970,25 @@ export class Orchestrator implements OrchestratorCore {
     return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
   }
 
-  /** The pool a task would execute on: the route the advertised destination binds it to, else its own selection's. */
-  routeHold(taskId: Id, holds?: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
-    const target = this.destinationTarget(taskId) ?? this.selectionFor(taskId);
-    return this.limitHold(target.runner as RunnerKind, target.model, holds);
+  /** The hold on a task's routes: held only when every route it could execute on is. */
+  routeHold(taskId: Id, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now())): ExhaustedPool | undefined {
+    return this.heldOnEveryRoute(taskId, this.selectionFor(taskId), holds);
+  }
+
+  /**
+   * INVARIANT: one route rule for admission, sweep, claims, status and worker standby. A worker's advertised
+   * destination fixes the route; with equivalence on and no destination (a remote pool never advertises one, and no
+   * single replica's inventory stands for the pool) every allowed target runner is also a route. The task is held
+   * only when every route's pool is, and the hold named is the source's.
+   */
+  private heldOnEveryRoute(taskId: Id, source: { runner: string; model: string | undefined }, holds: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
+    const routes: Array<{ runner: string; model: string | undefined }> = [source];
+    if (this.parksPortable()) {
+      if (this.store.getKv('dispatch.profile')) routes[0] = this.destinationTarget(taskId) ?? source;
+      else for (const t of this.effective().profileEquivalence.value.allowedTargets) if (t.runner !== source.runner) routes.push({ runner: t.runner, model: undefined });
+    }
+    const held = routes.map((r) => this.limitHold(r.runner as RunnerKind, r.model, holds));
+    return held.every((h) => h !== undefined) ? held[0] : undefined;
   }
 
   private destinationTarget(taskId: Id): { runner: string; model: string | undefined } | undefined {
@@ -3944,7 +3963,7 @@ export class Orchestrator implements OrchestratorCore {
         outcome = 'blocked';
       } else if (!progressed || limited) {
         // INVARIANT: a limit hit never charges an attempt, with or without progress; kept work still rides in the carry.
-        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', limited ? keptPatch : undefined, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
+        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', progressed ? keptPatch : { ...this.unusedCarry(launch, entry), ...keptPatch }, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
         outcome = 'unstarted';
       } else if (kept) {
         this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', keptPatch);
@@ -4020,7 +4039,7 @@ export class Orchestrator implements OrchestratorCore {
         outcome = 'blocked';
       } else if (!progressed || limited) {
         // INVARIANT: a limit hit never charges an attempt, with or without progress; kept work still rides in the carry.
-        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', limited ? keptPatch : undefined, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
+        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', progressed ? keptPatch : { ...this.unusedCarry(launch, entry), ...keptPatch }, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
         outcome = 'unstarted';
       } else if (kept) {
         this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', keptPatch);

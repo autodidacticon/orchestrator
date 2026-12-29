@@ -126,6 +126,28 @@ describe('recovery with an exhausted pool', () => {
   });
 });
 
+describe('recovery of a parked launch on an exhausted pool', () => {
+  it('settles it uncharged without preparing a lost worktree again, and admission serves it after the reset', async () => {
+    const h = harness(graphOf(task('A')), { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } });
+    await h.orch.tick();
+    const parked = h.store.listLaunches({ status: 'claimable' })[0]!;
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 300_000, reason: 'usage limit reached' }, h.now.value);
+    const prepared: string[] = [];
+    h.workspace.exists = async () => false;
+    const prepare = h.workspace.prepare.bind(h.workspace);
+    h.workspace.prepare = async (...a: Parameters<typeof prepare>) => (prepared.push(a[0].launchId), prepare(...a));
+    const o = new Orchestrator({ store: harnessStore(path.join(h.dir, 'store.sqlite')), config: h.orch.config, graphSource: h.source, runner: new MultiRunner(h.runners), workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+    await o.loadGraph();
+    await recover(o);
+    expect(prepared).toEqual([]);
+    expect(h.store.getLaunch(parked.launchId)).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
+    expect(o.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    h.advance(301_000);
+    await o.tick();
+    expect(o.store.listLaunches({ status: 'claimable' })).toHaveLength(1);
+  });
+});
+
 describe('recovery that crashes after the relaunch decision', () => {
   it('leaves the interrupted row recoverable, and the next recovery releases it uncharged', async () => {
     const h = harness(graphOf(task('A')));

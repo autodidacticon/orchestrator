@@ -54,7 +54,7 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
   const rejected: string[] = [];
   let events = 0;
   let completed = false;
-  let terminal: { message?: string; ref?: string } | undefined;
+  let terminal: { message?: string; ref?: string; rateLimited?: boolean } | undefined;
   for (const line of tail.split('\n')) {
     const trimmed = line.replace(ANSI, '').trim();
     if (!trimmed) continue;
@@ -78,7 +78,7 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
       const message = nonEmpty(data?.['message']) ?? nonEmpty(err?.['message']) ?? nonEmpty(o['error']) ?? nonEmpty(err?.['name']);
       const ref = nonEmpty(data?.['ref']);
       errors.push({ ...(message ? { message } : {}), ...(ref ? { ref } : {}) });
-      terminal = { ...(message ? { message } : {}), ...(ref ? { ref } : {}) };
+      terminal = { ...(message ? { message } : {}), ...(ref ? { ref } : {}), ...(data?.['statusCode'] === 429 ? { rateLimited: true } : {}) };
     } else if (o['type'] === 'tool_use' && part) {
       const state = record(part['state']);
       const error = nonEmpty(state?.['error']);
@@ -109,6 +109,7 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
   const refLine = terminal?.ref ? errorLines.find((l) => l.includes(terminal?.ref as string)) : undefined;
   const limited = [terminal?.message, refLine, events === 0 ? errorLines[errorLines.length - 1] : undefined].find((t) => t !== undefined && LIMIT.test(t));
   if (limited) return providerLimitOf(logError(limited));
+  if (terminal?.rateLimited) return providerLimitOf(terminal.message ?? 'HTTP 429');
   if (events === 0) {
     const locked = stderr.find((l) => DB_LOCKED.test(l));
     if (locked) return { reason: 'startupContended', detail: locked };
