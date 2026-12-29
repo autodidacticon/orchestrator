@@ -81,8 +81,8 @@ export interface SliceHarness {
   config: Config;
   graphPath: string;
   pidlog: string;
-  /** Reopen the same store/repo with a fresh orchestrator (simulates a daemon restart). */
-  restart(): Promise<void>;
+  /** Reopen the same store/repo with a fresh orchestrator (simulates a daemon restart); `freshStore` also closes the store and opens its file again, so nothing survives in memory. */
+  restart(opts?: { freshStore?: boolean }): Promise<void>;
   /**
    * Tick until `pred` holds. `diag.context` is appended to the timeout error; `diag.abort`, read at every turn,
    * ends the wait at once with its reason (a fake agent that failed, a task that went blocked), so an early child
@@ -127,7 +127,8 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
     // A codex slice: launches run the Codex runner with the fake as `runner.codex.command`.
     ...(opts.kind === 'codex' ? { runner: { ...opts.config?.runner, kind: 'codex' as const, codex: { command: fakeCodexCommand, ...opts.config?.runner?.codex } } } : {}),
   });
-  const store = harnessStore(path.join(dataDir, 'store.sqlite'), opts.journal);
+  const storeFile = path.join(dataDir, 'store.sqlite');
+  let store = harnessStore(storeFile, opts.journal);
   const graphPath = path.join(dataDir, 'graph.yaml');
   if (opts.fileGraph) writeFileSync(graphPath, opts.graph);
   const source = opts.fileGraph ? new FileGraphSource(graphPath) : new StaticGraphSource(opts.graph);
@@ -160,6 +161,7 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
           checkCommand: (taskId: string) => checkCommandForTask(orch.effective().config, taskId),
           checkTimeoutMs: config.checkTimeoutMs,
           baselineSha: gitIn(repo, 'rev-parse', config.integrationBranch),
+          protectedPaths: config.verifier.protectedPaths,
         })
       : new PassthroughVerifier());
 
@@ -191,8 +193,15 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
     config,
     graphPath,
     pidlog,
-    restart: async () => {
-      await server.close();
+    restart: async (restartOpts) => {
+      if (restartOpts?.freshStore) {
+        await orch.stop().catch(() => undefined);
+        await server.close();
+        store.close();
+        store = harnessStore(storeFile, opts.journal);
+      } else {
+        await server.close();
+      }
       await boot();
       const { recover } = await import('../../src/launch/recovery.js');
       await recover(orch);

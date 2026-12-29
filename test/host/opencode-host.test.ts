@@ -120,6 +120,7 @@ const CODEX_EDITION_HASHES: Record<string, string[]> = {
     "9bf26b3bf6a30a09",
     "a255ce715a3f8bb4",
     "a7cc76a40df7caec",
+    "b3606dcbaf906c89",
     "bae167e000d08d6c",
     "bc729d2a99361204",
     "d80848fc87d573a2",

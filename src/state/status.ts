@@ -81,6 +81,8 @@ export type FailedKind =
   | 'emptySubmission'
   | 'missingAcceptanceEvidence'
   | 'integrationCapExceeded'
+  /** The operator rejected a green job held for modifying or deleting a protected file; the message is their reason. */
+  | 'heldRejected'
   | 'reaped'
   | 'malformedReport'
   | 'stuck'
@@ -230,9 +232,9 @@ export interface FailedWorkContext {
   baseSha?: string;
 }
 
-/** The work a failed launch left for its retry, for the failures that sealed real work: a red or timed-out check, missing acceptance evidence. */
+/** The work a failed launch left for its retry, for the failures that sealed real work: a red or timed-out check, missing acceptance evidence, an operator-rejected hold. */
 export function failedWorkOf(kind: string, launch: { launchId: string; branch: string } | undefined, sealedSha: string): FailedWorkContext | undefined {
-  if (!launch || (kind !== 'checkFailed' && kind !== 'checkTimeout' && kind !== 'missingAcceptanceEvidence')) return undefined;
+  if (!launch || (kind !== 'checkFailed' && kind !== 'checkTimeout' && kind !== 'missingAcceptanceEvidence' && kind !== 'heldRejected')) return undefined;
   return { priorLaunchId: launch.launchId, priorBranch: launch.branch, sealedSha };
 }
 

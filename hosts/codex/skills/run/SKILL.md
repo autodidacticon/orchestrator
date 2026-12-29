@@ -63,6 +63,7 @@ for these cases and tracker errors.
   the answer. Consult the relevant requirement only as needed. Present a question that needs
   a human decision verbatim and send the user's reply with `answer`.
 - For `awaitingReview`, use `orchestrator-review`.
+- For `heldForAccept`, tell the user which task and files held the job and wait; follow [run interventions](references/interventions.md).
 - For a configuration or profile hold, use the configuration reference. For access requests,
   missing runners, stuck or stalled launches, budget pauses, deferred scopes, proposals,
   reopening, pausing or stopping, follow [run interventions](references/interventions.md).

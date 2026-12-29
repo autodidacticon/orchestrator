@@ -257,6 +257,14 @@ For tracker effects and eligible answers, follow sections 2a and 2b.
   execution profile. A runner reported `unknown` is never held; a later login failure arrives
   as a normal launch failure.
 - **awaitingReview** non-empty: use the `orchestrator-review` skill for each milestone.
+- **heldForAccept** non-empty: a green job is held because its diff modifies or deletes a file
+  matching `verifier.protectedPaths`; nothing is published and the task stays `submitted`. For
+  each entry tell the user the task, that its check passed, and the `files` that held it, then
+  wait for the user. On their accept, call `accept_held` with the task and the entry's `holdId`: it publishes, rebased
+  and checked again first when the integration head moved meanwhile, and held
+  again for another decision when that recheck gives a different protected change. On their reject, call
+  `reject_held` with the task, the entry's `holdId` and their reason: the task fails and its next brief carries the
+  reason. Do not decide for the user, and do not call the run slow or stalled.
 - **finished** true: report the final state (done tasks, milestones) and stop.
 - **stalled** true: report `stallRoots` with their reasons. Offer the options that apply:
   `unblock` with an answer, `cancel` with release, `reopen`, or fixing the graph and

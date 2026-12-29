@@ -217,6 +217,11 @@ export const configSchema = z.object({
        * passed. Read at start. See specs/integration-pipeline "Check environment".
        */
       env: envListSchema('verifier.env'),
+      /**
+       * Globs, relative to the repository root, of files a green job may not modify or delete without an operator's
+       * accept. Read at start. See specs/integration-pipeline "Protected paths hold a green job".
+       */
+      protectedPaths: z.array(z.string().trim().min(1)).default([]),
     })
     .default({}),
   /** The integration branch's remote. See specs/integration-pipeline "Origin as source of truth". */

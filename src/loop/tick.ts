@@ -23,6 +23,8 @@ import type { Orchestrator } from './orchestrator.js';
 import { activeHolds } from '../limits/index.js';
 import { admit } from './schedule.js';
 import { clearPushRetry, PUSH_REFUSED } from '../verify/push-retry.js';
+import { HELD_REJECTED } from '../verify/job.js';
+import { sweepHeldRefs } from './held.js';
 import { expireVerifyLeases } from '../verify/claims.js';
 import { checkTimeBudget } from '../health/budgets.js';
 import { observeFingerprint, recordSignal } from '../health/progress.js';
@@ -90,7 +92,7 @@ export async function applyPendingCascade(o: Orchestrator): Promise<void> {
       await o.recordUsage(l);
     }
     o.store.transaction(() => {
-      for (const j of o.store.listJobs({ taskId: step.id, status: ['queued', 'checking', 'verified'] })) o.store.dropJob(j.jobId);
+      for (const j of o.store.listJobs({ taskId: step.id, status: ['queued', 'checking', 'verified', 'held'] })) o.store.dropJob(j.jobId);
       for (const l of live) o.endLaunch(l, 'cascade');
       const revision = o.revisionContext(step.id, isTarget ? 'reopened' : 'upstreamReopened', isTarget ? undefined : pending.target);
       const trigger = isTarget ? (kind === 'cancelled' ? 'uncancel' : 'reopen') : 'cascade';
@@ -231,6 +233,7 @@ export async function drainVerification(o: Orchestrator): Promise<void> {
     expireVerifyLeases(o);
     await retryPendingRemovals(o);
     await applyJobs(o);
+    await sweepHeldRefs(o);
   } finally {
     o.startVerifierIfIdle();
   }
@@ -238,7 +241,7 @@ export async function drainVerification(o: Orchestrator): Promise<void> {
 
 async function applyJobs(o: Orchestrator): Promise<void> {
   for (const job of o.store.listJobs({ applied: false })) {
-    if (job.status === 'queued' || job.status === 'checking' || job.status === 'verified' || job.status === 'publishing') continue;
+    if (job.status === 'queued' || job.status === 'checking' || job.status === 'verified' || job.status === 'publishing' || job.status === 'held') continue;
     const entry = o.entry(job.taskId);
     o.store.transaction(() => {
       if (entry.status.kind === 'submitted') {
@@ -261,6 +264,8 @@ async function applyJobs(o: Orchestrator): Promise<void> {
           // Origin refused the push git.pushRefusalLimit times: block with origin's text; no attempt is spent.
           const message = job.output ?? 'origin refused the publication push';
           o.transition(job.taskId, { kind: 'blocked', reason: { kind: 'pushRefused', message } }, 'verifier', 'pushRefused', undefined, { jobId: job.jobId });
+        } else if (job.status === 'failed' && job.failureKind === HELD_REJECTED) {
+          o.fail(job.taskId, { kind: HELD_REJECTED, message: job.output, detail: { files: job.held?.files ?? [] }, output: job.output }, 'verifier', 'verificationFailed', failedWorkOf(HELD_REJECTED, o.store.getLaunch(job.launchId), job.sealedSha));
         } else if (job.status === 'failed') {
           o.fail(job.taskId, { kind: (job.failureKind as FailedKind | undefined) ?? 'checkFailed', message: job.failureKind, output: job.output }, 'verifier', 'verificationFailed', failedWorkOf(job.failureKind ?? 'checkFailed', o.store.getLaunch(job.launchId), job.sealedSha));
         }

@@ -297,6 +297,23 @@ export async function pathsBetween(cwd: string, from: string, to: string): Promi
   return pathList((await git(cwd, ['diff', '--name-only', '-z', '--no-renames', from, to], { allowFail: true })).stdout);
 }
 
+export type PathChangeKind = 'added' | 'modified' | 'deleted';
+
+/**
+ * The paths that differ between two commits with how each changed, the mode and blob on each side, NUL-delimited and without
+ * rename detection: a rename is a deletion of the old path and an addition of the new one, so moving a protected file
+ * away is a deletion. A failed diff throws: a change list that could not be read is never an empty one.
+ */
+export async function changesBetween(cwd: string, from: string, to: string): Promise<Array<{ path: string; kind: PathChangeKind; before: string; after: string; modes: string }>> {
+  const fields = (await git(cwd, ['diff', '--raw', '--no-abbrev', '-z', '--no-renames', from, to])).stdout.split('\0');
+  const out: Array<{ path: string; kind: PathChangeKind; before: string; after: string; modes: string }> = [];
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const [oldMode, newMode, before, after, letter] = (fields[i] as string).slice(1).split(' ');
+    out.push({ path: fields[i + 1] as string, kind: letter === 'A' ? 'added' : letter === 'D' ? 'deleted' : 'modified', before: before as string, after: after as string, modes: `${oldMode}>${newMode}` });
+  }
+  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
 /** The paths a single commit changed against its parent (the whole tree for a root commit), listed as `pathsBetween` lists them. */
 export async function pathsOfCommit(cwd: string, sha: string): Promise<string[]> {
   return pathList((await git(cwd, ['diff-tree', '--no-commit-id', '--name-only', '-z', '--no-renames', '-r', '--root', sha], { allowFail: true })).stdout);

@@ -2,7 +2,7 @@
  * The API's route classes and their credentials (M6). The daemon reads two static tokens from its environment,
  * supplied from Secrets: `ORCH_OPERATOR_TOKEN` for operator routes and `ORCH_WORKER_TOKEN` for worker routes. Each is
  * sent as `Authorization: Bearer <token>`. Agent routes keep their per-launch bearer and the health probes stay open.
- * With neither token set (laptop mode) every route is open, as before; with either set, auth is on and a class whose
+ * With neither token set (laptop mode) every route is open, as before, except the `credentialed` ones (the held-job decisions); with either set, auth is on and a class whose
  * token is unset refuses every request. See specs/operator-control "API authentication".
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
@@ -10,9 +10,9 @@ import type http from 'node:http';
 
 /**
  * `open`: health probes; `agent`: the launch token is checked by the handler; `operator`, `worker` and `metrics`: a
- * static token. `metrics` is the read-only scrape credential of `GET /v1/metrics` and opens no other route.
+ * static token. `credentialed` is `operator` that laptop mode does not open: with no operator token configured it refuses every request. `metrics` is the read-only scrape credential of `GET /v1/metrics` and opens no other route.
  */
-export type RouteClass = 'open' | 'agent' | 'operator' | 'worker' | 'metrics';
+export type RouteClass = 'open' | 'agent' | 'operator' | 'worker' | 'metrics' | 'credentialed';
 
 export const OPERATOR_TOKEN_VAR = 'ORCH_OPERATOR_TOKEN';
 export const WORKER_TOKEN_VAR = 'ORCH_WORKER_TOKEN';
@@ -80,6 +80,7 @@ export function bearerOf(req: http.IncomingMessage): string {
  */
 export function authorized(req: http.IncomingMessage, classes: readonly RouteClass[], tokens: ApiTokens): boolean {
   if (classes.includes('open') || classes.includes('agent')) return true;
+  if (classes.includes('credentialed')) return secretEquals(bearerOf(req), tokens.operator);
   if (!authEnabled(tokens)) return true;
   const presented = bearerOf(req);
   let ok = false;

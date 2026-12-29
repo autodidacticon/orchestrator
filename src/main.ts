@@ -355,6 +355,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     prepareCommand: config.prepareCommand,
     prepareTimeoutMs: config.prepareTimeoutMs,
     baselineSha: store.getKv('baselineHead'),
+    protectedPaths: config.verifier.protectedPaths,
   };
   // Under verifier.mode remote the daemon offers each job to a verifier and runs neither the check nor the prepare command. See specs/verifier-pool.
   const verifier =
@@ -380,11 +381,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       stderrLogger.warn('could not write config.json', { err: String(err) });
     }
   };
-  // The static operator and worker tokens, supplied from Secrets through the environment. None set: every route is
-  // open, the laptop mode. See specs/operator-control "API authentication".
+  // The static operator and worker tokens, supplied from Secrets through the environment. None set: every route but the
+  // held-job decisions is open, the laptop mode. See specs/operator-control "API authentication".
   const tokens = tokensFromEnv(process.env);
   if (!authEnabled(tokens) && !isLoopbackBind(config.apiBind)) {
-    stderrLogger.warn('the API binds a non-loopback address with no ORCH_OPERATOR_TOKEN or ORCH_WORKER_TOKEN: every route is open to whoever reaches it', { bind: config.apiBind });
+    stderrLogger.warn('the API binds a non-loopback address with no ORCH_OPERATOR_TOKEN or ORCH_WORKER_TOKEN: every route except the held-job decisions is open to whoever reaches it', { bind: config.apiBind });
   } else if (authEnabled(tokens) && (!tokens.operator || !tokens.worker)) {
     stderrLogger.warn('only one API token is set: the routes of the other class refuse every request', { operatorToken: Boolean(tokens.operator), workerToken: Boolean(tokens.worker), metricsToken: Boolean(tokens.metrics) });
   }

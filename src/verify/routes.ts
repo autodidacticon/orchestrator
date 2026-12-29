@@ -7,6 +7,7 @@
 import type http from 'node:http';
 import type { ApiServer } from '../agent/server.js';
 import type { Orchestrator } from '../loop/orchestrator.js';
+import { registerHeldRoutes } from './held-routes.js';
 import { claimVerifyJob, postVerifyResult, releaseVerifyJob, verifyHeartbeat } from './claims.js';
 
 /** The header that carries a verify job's token. See specs/verifier-pool "Verify job token". */
@@ -19,6 +20,7 @@ function jobToken(req: http.IncomingMessage): string {
 }
 
 export function registerVerifyRoutes(server: ApiServer, orch: Orchestrator): void {
+  registerHeldRoutes(server, orch);
   server.addRoute('POST', /^\/v1\/verify\/claims$/, async (_req, body) => claimVerifyJob(orch, body), 'worker');
   server.addRoute('POST', /^\/v1\/verify\/([^/]+)\/heartbeat$/, async (req, _body, [id]) => verifyHeartbeat(orch, id as string, jobToken(req)), 'worker');
   server.addRoute('POST', /^\/v1\/verify\/([^/]+)\/result$/, async (req, body, [id]) => postVerifyResult(orch, id as string, jobToken(req), body), 'worker');

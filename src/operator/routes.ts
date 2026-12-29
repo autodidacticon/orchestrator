@@ -79,7 +79,7 @@ export function digestOf(orch: Orchestrator, includeCompleted = false): Record<s
     /** Pools held by a provider limit: name, reset time (epoch ms) and the tasks held. See specs/operator-mcp "Wait digest: limitPools". */
     limitPools: s.limitPools.map(({ name, resetAt, held }) => ({ name, resetAt, held })),
     /** Candidates skipped by the scope filter; `status` names their blockers. */
-    deferred: s.deferred.length, outOfScope: s.outOfScope,
+    deferred: s.deferred.length, outOfScope: s.outOfScope, ...(s.heldForAccept && { heldForAccept: s.heldForAccept }),
     openQuestions: s.openQuestions,
     /** Milestones awaiting a human; tasks awaiting the verifier are `verifying`. */
     awaitingReview: s.awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone'),
