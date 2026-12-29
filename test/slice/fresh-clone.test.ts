@@ -7,7 +7,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commitMissing } from '../../src/launch/recovery.js';
 import type { VerifierJob } from '../../src/state/store.js';
 import type { VerifierBackend, VerifierOutcome } from '../../src/verify/job.js';
@@ -166,14 +166,14 @@ describe('startup on a fresh clone', () => {
     if (onOrigin) gitIn(first.worktree, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
     expect((await h.orch.release(first.launchId, 'done with it')).status).toBe(200);
     h.store.updateLaunch(first.launchId, { access: 'remote' });
-    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha } } });
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha, baseSha: first.baseSha } } });
     await h.store.durable();
 
     freshClone(h, o.origin);
     await h.restart();
 
     const failedWork = h.orch.entry('T1').carry?.failedWork;
-    if (kept) expect(failedWork).toEqual({ priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha });
+    if (kept) expect(failedWork).toEqual({ priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha, baseSha: first.baseSha });
     else {
       expect(failedWork).toBeUndefined();
       expect(h.store.listEvents({ kind: 'recovery.workLost', taskId: 'T1' })).toMatchObject([{ payload: { field: 'failedWork', priorBranch: first.branch, sealedSha } }]);
@@ -203,6 +203,30 @@ describe('startup on a fresh clone', () => {
     expect(readFileSync(briefFile, 'utf8')).not.toContain(first.branch);
   }, 60_000);
 
+  it('a local red check not yet applied does not name a seal the fresh clone lost', async () => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'sealed\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'sealed');
+    const sealedSha = gitIn(first.worktree, 'rev-parse', 'HEAD');
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), status: { kind: 'submitted' }, lease: undefined, attempts: 0 });
+    h.store.createJob({ jobId: 'j1', taskId: 'T1', launchId: first.launchId, sealedSha, baseSha: first.baseSha, status: 'failed', failureKind: 'checkFailed', output: 'FAIL', applied: false, createdAt: 1, updatedAt: 1 });
+    await h.store.durable();
+
+    freshClone(h, o.origin);
+    await h.restart();
+    await h.orch.tick();
+
+    const next = h.store.listLaunches({ taskId: 'T1' }).filter((l) => l.launchId !== first.launchId)[0]!;
+    const brief = readFileSync(path.join(next.worktree, '.orchestrator', 'brief.md'), 'utf8');
+    expect(brief).not.toContain(sealedSha);
+    expect(brief).not.toContain(first.branch);
+  }, 60_000);
+
   it('a remote red check not yet applied still names the sealed work after a fresh clone, from one origin read', async () => {
     const o = withOrigin();
     h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
@@ -219,9 +243,12 @@ describe('startup on a fresh clone', () => {
     h.store.createJob({ jobId: 'j1', taskId: 'T1', launchId: first.launchId, sealedSha, baseSha: first.baseSha, status: 'failed', failureKind: 'checkFailed', output: 'FAIL', applied: false, createdAt: 1, updatedAt: 1 });
     await h.store.durable();
 
+    const reads = vi.spyOn(Object.getPrototypeOf(h.orch.origin!), 'branchTips');
     freshClone(h, o.origin);
     await h.restart();
     await h.orch.tick();
+    expect(reads).toHaveBeenCalledTimes(1);
+    reads.mockRestore();
 
     const launches = h.store.listLaunches({ taskId: 'T1' }).filter((l) => l.launchId !== first.launchId);
     const brief = readFileSync(path.join(launches[0]!.worktree, '.orchestrator', 'brief.md'), 'utf8');

@@ -75,7 +75,7 @@ describe('slice: verifier and publication', () => {
     const l1 = h.store.listLaunches({ taskId: 'T1' })[0]!;
     const job = h.store.listJobs({ taskId: 'T1' })[0]!;
     const withWork = briefJson as { context?: { failedWork?: unknown } };
-    expect(withWork.context?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha: job.sealedSha });
+    expect(withWork.context?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha: job.sealedSha, baseSha: l1.baseSha });
     expect(readFileSync(path.join(l2.worktree, '.orchestrator', 'brief.md'), 'utf8')).toContain(`branch \`${l1.branch}\` holds the submitted work, sealed at \`${job.sealedSha}\``);
     expect(gitIn(h.repo, 'rev-list', '--count', 'main')).toBe('1');
   });
@@ -93,7 +93,7 @@ describe('slice: verifier and publication', () => {
     expect(job.failureKind).toBe('checkTimeout');
     const [l1, l2] = h.store.listLaunches({ taskId: 'T1' });
     const written = (file: string) => readFileSync(path.join(l2!.worktree, '.orchestrator', file), 'utf8');
-    expect((JSON.parse(written('brief.json')) as { context?: { failedWork?: unknown } }).context?.failedWork).toEqual({ priorLaunchId: l1!.launchId, priorBranch: l1!.branch, sealedSha: job.sealedSha });
+    expect((JSON.parse(written('brief.json')) as { context?: { failedWork?: unknown } }).context?.failedWork).toEqual({ priorLaunchId: l1!.launchId, priorBranch: l1!.branch, sealedSha: job.sealedSha, baseSha: l1!.baseSha });
     expect(written('brief.md')).toContain(`branch \`${l1!.branch}\` holds the submitted work, sealed at \`${job.sealedSha}\``);
   });
 

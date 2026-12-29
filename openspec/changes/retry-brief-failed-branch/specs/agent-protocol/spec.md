@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Failed work in the brief
-When a task is retried after its launch failed by a red check (`checkFailed`), a check timeout (`checkTimeout`) or a refusal for `missingAcceptanceEvidence`, the retry's brief SHALL carry a `failedWork` context with `priorLaunchId`, `priorBranch` and `sealedSha`, and SHALL name that branch and sealed commit as the starting point under both commit policies. A context whose branch or commit was lost with the previous clone SHALL be dropped.
+When a task is retried after its launch failed by a red check (`checkFailed`), a check timeout (`checkTimeout`) or a refusal for `missingAcceptanceEvidence`, the retry's brief SHALL carry a `failedWork` context with `priorLaunchId`, `priorBranch`, `sealedSha` and `baseSha`, and SHALL name that branch and sealed commit as the starting point under both commit policies. A context whose branch or commit was lost with the previous clone SHALL be dropped.
 
 #### Scenario: Red check names the failed branch
 - **WHEN** T1's launch `L1` on branch `task/T1/l1` sealed commit S and its check failed, and T1 is retried
@@ -25,4 +25,4 @@ When a task is retried after its launch failed by a red check (`checkFailed`), a
 
 #### Scenario: Reuse stops at the sealed commit
 - **WHEN** a retry brief names `failedWork`
-- **THEN** every way of reusing the work ends at `sealedSha`, never the branch tip, and says to start over if that commit is unavailable
+- **THEN** every way of reusing the work ends at `sealedSha`, never the branch tip, and shows its net change as `git diff baseSha sealedSha` without relying on a local integration ref, and says to start over if that commit is unavailable

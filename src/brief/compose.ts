@@ -350,14 +350,14 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
     }
     if (c['failedWork']) {
       const k = c['failedWork'] as import('../state/status.js').FailedWorkContext;
-      const range = `git log -p ${input.integrationBranch}..${k.sealedSha}`;
+      const net = `git diff ${k.baseSha} ${k.sealedSha}`;
       lines.push(
         `- Your previous launch \`${k.priorLaunchId}\` failed verification. Its branch \`${k.priorBranch}\` holds the submitted work, sealed at \`${k.sealedSha}\`. Use only that commit and the commits below it, never later commits on the branch tip. ${
           remote
-            ? `Fetch it with \`git fetch origin ${k.priorBranch}\`, then continue by merging \`${k.sealedSha}\` or replaying the commits of \`${range}\` onto your branch.`
+            ? `Fetch it with \`git fetch origin ${k.priorBranch}\`, then continue by merging \`${k.sealedSha}\` or applying its net change, \`${net}\`, onto your branch.`
             : daemonCommits
-              ? `Start from that work: inspect it with \`${range}\` and reapply its changes as file edits.`
-              : `Start from that work: merge \`${k.sealedSha}\` or replay the commits of \`${range}\` onto your base.`
+              ? `Start from that work: inspect its net change with \`${net}\` and reapply its changes as file edits.`
+              : `Start from that work: merge \`${k.sealedSha}\` or apply its net change, \`${net}\`, onto your base.`
         } If that exact commit is unavailable, start over from your base commit.`,
       );
     }

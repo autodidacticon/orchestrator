@@ -20,14 +20,14 @@ describe('a dirty daemon-policy submission refused for missing evidence', () => 
     const res = await h.submit('A', { acceptance: [{ criterion: 'works', evidence: 't' }] });
     expect(res.body).toMatchObject({ accepted: false, reason: 'missingAcceptanceEvidence' });
     const sealedSha = h.workspace.autoCommits.find((c) => c.launchId === l1.launchId)!.sha;
-    expect(h.orch.entry('A').carry?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha });
+    expect(h.orch.entry('A').carry?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha, baseSha: l1.baseSha });
     await h.orch.tick();
     const l2 = h.store.listLaunches({ taskId: 'A' }).find((l) => l.launchId !== l1.launchId)!;
     const delivered = h.workspace.briefs.get(l2.launchId)!;
-    expect((delivered.carry as { failedWork?: unknown }).failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha });
+    expect((delivered.carry as { failedWork?: unknown }).failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha, baseSha: l1.baseSha });
     const { markdown } = composeBrief(delivered, { fallbackPath: '/x' });
     expect(markdown).toContain(`sealed at \`${sealedSha}\``);
-    expect(markdown).toContain('inspect it with');
+    expect(markdown).toContain(`inspect its net change with \`git diff ${l1.baseSha} ${sealedSha}\``);
   });
 
   it('an exhausted task keeps the failure and failed work for the unblocked retry', async () => {

@@ -97,7 +97,7 @@ describe('interrupted context', () => {
 // See specs/agent-protocol "Failed work in the brief" (issue #168).
 describe('failed work context', () => {
   const launch = { launchId: 'L2', taskId: 'T2', attempt: 2, launchNo: 2, status: 'live', token: 't', branch: 'task/T2/l2', worktree: '/w', baseSha: 'base2', graphRev: 'r', createdAt: 1 } as const;
-  const failedWork = { priorLaunchId: 'L1', priorBranch: 'task/T2/l1', sealedSha: 'S1' };
+  const failedWork = { priorLaunchId: 'L1', priorBranch: 'task/T2/l1', sealedSha: 'S1', baseSha: 'B1' };
   const brief = (runner: Record<string, unknown> | undefined, access?: 'remote') =>
     composeBrief(
       {
@@ -117,7 +117,7 @@ describe('failed work context', () => {
   it('names the failed branch and sealed commit under the agent commit policy', () => {
     const { markdown, json } = brief({ kind: 'claude-code', commitPolicy: 'agent' });
     expect(markdown).toContain('Its branch `task/T2/l1` holds the submitted work, sealed at `S1`');
-    expect(markdown).toContain('merge `S1` or replay the commits of `git log -p main..S1`');
+    expect(markdown).toContain('merge `S1` or apply its net change, `git diff B1 S1`');
     expect(markdown).toContain('never later commits on the branch tip');
     expect(markdown).toContain('start over from your base commit');
     expect(markdown).not.toContain('failure above');
@@ -128,14 +128,14 @@ describe('failed work context', () => {
     const { markdown } = brief({ kind: 'claude-code', commitPolicy: 'daemon' });
     expect(markdown).toContain('Its branch `task/T2/l1` holds the submitted work, sealed at `S1`');
     expect(markdown).toContain('reapply its changes as file edits');
-    expect(markdown).toContain('inspect it with `git log -p main..S1`');
+    expect(markdown).toContain('inspect its net change with `git diff B1 S1`');
     expect(markdown).not.toContain('merge `S1`');
   });
 
   it('tells a remote worker to fetch the branch from origin', () => {
     const { markdown } = brief({ kind: 'claude-code', commitPolicy: 'agent' }, 'remote');
     expect(markdown).toContain('git fetch origin task/T2/l1');
-    expect(markdown).toContain('merging `S1` or replaying the commits of `git log -p main..S1`');
+    expect(markdown).toContain('merging `S1` or applying its net change, `git diff B1 S1`');
   });
 });
 
