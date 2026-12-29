@@ -391,7 +391,7 @@ describe('shim readiness per existing runner kind', () => {
       const workMod = (await import(pathToFileURL(workMjs).href)) as {
         runWork: (opts: Record<string, unknown>, mods: unknown) => Promise<{ outcomes: Array<{ result: string }> }>;
       };
-      // The modules the work loop runs from a checkout under tsx; vitest is not tsx, so packageModules would pick dist, which a fresh clone lacks. See specs/host-integration "Work loop by runner kind: kind adapters".
+      // The modules the work loop runs from a checkout under tsx. Vitest is not tsx, so packageModules gives dist when built and otherwise a reexec marker, which only the CLI handles. See specs/host-integration "Work loop by runner kind: kind adapters".
       const sourceModules = { runner: path.join(root, 'src/runner/opencode.ts'), cli: path.join(root, 'src/operator/cli.ts'), registry: path.join(root, 'src/runner/registry.ts') };
       const timer = setInterval(() => void h?.orch.tick(), 80);
       try {
