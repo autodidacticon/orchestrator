@@ -15,9 +15,9 @@ export type LostPart =
 /**
  * The carry without any lost ref: an `interrupted` context whose branch or commits are lost becomes `lostWork`; a lost
  * conflicting branch or revision branch is dropped, and so is a revision's lost published commit. Pure; `lost` is
- * undefined when nothing changed.
+ * undefined when nothing changed. With `baseOf`, a `failedWork` gets its launch's base commit for the brief; the stored context never holds it.
  */
-export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: string) => boolean): { carry: AttemptContext | undefined; lost?: LostPart[] } {
+export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: string) => boolean, baseOf?: (launchId: string) => string | undefined): { carry: AttemptContext | undefined; lost?: LostPart[] } {
   if (!carry) return { carry };
   const lost: LostPart[] = [];
   let next: AttemptContext = carry;
@@ -49,5 +49,7 @@ export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: stri
       lost.push({ field: 'revision', priorLaunchId: r.priorLaunchId, ...(branchLost ? { priorBranch } : {}), ...(shaLost ? { priorPublishedSha } : {}) });
     }
   }
-  return lost.length ? { carry: next, lost } : { carry };
+  const baseSha = next.failedWork && baseOf?.(next.failedWork.priorLaunchId);
+  if (next.failedWork && baseSha) next = { ...next, failedWork: { ...next.failedWork, baseSha } };
+  return lost.length ? { carry: next, lost } : { carry: next };
 }

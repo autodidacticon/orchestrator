@@ -515,6 +515,7 @@ export class Orchestrator implements OrchestratorCore {
    * See specs/crash-recovery "Context naming lost work".
    */
   readonly lostRefs = new Set<string>();
+  recovering: Promise<void> | undefined;
   private deferredTriedAt = Number.NEGATIVE_INFINITY;
   /** The integration branch's remote when `git.pushIntegration` is on; shared by the workspace and the verifier. */
   readonly origin: Origin | undefined;
@@ -1293,7 +1294,7 @@ export class Orchestrator implements OrchestratorCore {
       node: { id: node.id, kind: node.kind, payload: this.payloadOf(node), deps: node.deps },
       depReports,
       // Recovery already scrubbed stored carries; this catches a context composed since. See specs/crash-recovery "Context naming lost work".
-      carry: scrubCarry(entry.carry, (ref) => this.lostRefs.has(ref)).carry as Record<string, unknown> | undefined,
+      carry: scrubCarry(entry.carry, (ref) => this.lostRefs.has(ref), (id) => this.store.getLaunch(id)?.baseSha).carry as Record<string, unknown> | undefined,
       apiBaseUrl: this.apiBaseUrl,
       retryWindowMs: this.config.retryWindowMs,
       // Every brief states the limits in force when it is composed. See specs/agent-protocol "Brief states the limits in force".
@@ -1384,9 +1385,7 @@ export class Orchestrator implements OrchestratorCore {
     return this.store.transaction(() => {
       const failed = this.transition(id, { kind: 'failed', reason }, actor, trigger);
       const carry: AttemptContext = { ...(failed.carry ?? {}), priorFailure: reason, verifierOutput: reason.output, ...(failedWork ? { failedWork } : {}) };
-      if (failed.attempts < this.config.maxAttempts) {
-        return this.transition(id, { kind: 'unstarted' }, 'orchestrator', 'retry', { carry });
-      }
+      if (failed.attempts < this.config.maxAttempts) return this.transition(id, { kind: 'unstarted' }, 'orchestrator', 'retry', { carry });
       const blocked: BlockedReason = {
         kind: 'impossible',
         message: `attempts exhausted after ${failed.attempts}: ${reason.kind}${reason.message ? `: ${reason.message}` : ''}`,
@@ -2464,6 +2463,7 @@ export class Orchestrator implements OrchestratorCore {
    * "Claim", "Worker identity", and "Access modes".
    */
   async claim(opts: ClaimRequest): Promise<ApiResponse> {
+    if ([...this.overlay()].some(([, e]) => e.carry?.failedWork)) await this.recovering?.catch(() => undefined);
     const result = await this.grantClaim(opts);
     if (result.status === 200) {
       const current = this.store.getLaunch(String(result.body.launchId));

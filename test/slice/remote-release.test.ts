@@ -7,7 +7,7 @@ import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import type { Launch } from '../../src/state/store.js';
@@ -306,6 +306,35 @@ describe('the tick never waits for origin on a remote expiry', () => {
     expect(await settleExpiry(h, launch)).toBe('kept');
     expect(h.orch.entry('T1').carry?.interrupted).toMatchObject({ headSha: tip, reason: 'leaseExpired' });
   }, 30_000);
+});
+
+describe('a remote claim during startup recovery', () => {
+  it('waits while a retry brief names work recovery is still judging, then is served the corrected brief', async () => {
+    const f = fixture();
+    const h = await start(f);
+    const { launch } = await claim(h);
+    expect((await release(h, launch, {})).status).toBe(200);
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: launch.launchId, priorBranch: launch.branch, sealedSha: 'a'.repeat(40) } } });
+    await h.orch.tick();
+    const parked = h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!;
+    expect(parked.briefMarkdown).toContain(launch.branch);
+    await h.store.durable();
+    let open!: (tips: Map<string, string>) => void;
+    const hold = new Promise<Map<string, string>>((r) => (open = r));
+    const reads = vi.spyOn(Object.getPrototypeOf(h.orch.origin!), 'branchTips').mockReturnValueOnce(hold);
+
+    const restarting = h.restart();
+    await vi.waitFor(() => expect(reads).toHaveBeenCalled());
+    const claimed = http(h, '/v1/claims', { workerId: 'w2', access: 'remote' });
+    expect(await Promise.race([claimed.then(() => 'served'), new Promise((r) => setTimeout(() => r('waiting'), 500))])).toBe('waiting');
+    open(new Map());
+    await restarting;
+    const c = await claimed;
+
+    expect(c.status).toBe(200);
+    expect(JSON.stringify(c.body)).not.toContain(launch.branch);
+    reads.mockRestore();
+  }, 60_000);
 });
 
 type QueuedOrigin = { serial: (fn: () => Promise<void>) => Promise<void>; tipReads: Map<string, unknown> };

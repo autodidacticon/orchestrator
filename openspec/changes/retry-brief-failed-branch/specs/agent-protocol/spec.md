@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Failed work in the brief
-When a task is retried after its launch failed by a red check (`checkFailed`), a check timeout (`checkTimeout`) or a refusal for `missingAcceptanceEvidence`, the retry's brief SHALL carry a `failedWork` context with `priorLaunchId`, `priorBranch`, `sealedSha` and `baseSha`, and SHALL name that branch and sealed commit as the starting point under both commit policies. A context whose branch or commit was lost with the previous clone SHALL be dropped.
+When a task is retried after its launch failed by a red check (`checkFailed`), a check timeout (`checkTimeout`) or a refusal for `missingAcceptanceEvidence`, the retry's brief SHALL carry a `failedWork` context with `priorLaunchId`, `priorBranch` and `sealedSha`, and SHALL name that branch and sealed commit as the starting point under both commit policies. A context whose branch or commit was lost with the previous clone SHALL be dropped.
 
 #### Scenario: Red check names the failed branch
 - **WHEN** T1's launch `L1` on branch `task/T1/l1` sealed commit S and its check failed, and T1 is retried
@@ -13,7 +13,7 @@ When a task is retried after its launch failed by a red check (`checkFailed`), a
 
 #### Scenario: Remote launch
 - **WHEN** the retry is a remote launch
-- **THEN** the brief tells the worker to fetch the branch from origin and merge S or replay the branch's commits
+- **THEN** the brief tells the worker to fetch the branch from origin and merge S or apply its net change, `git diff` from the failed launch's base to S
 
 #### Scenario: Exhausted attempts keep the failed work
 - **WHEN** a failure spends the last attempt and the task becomes blocked, and a person then unblocks it
@@ -25,4 +25,4 @@ When a task is retried after its launch failed by a red check (`checkFailed`), a
 
 #### Scenario: Reuse stops at the sealed commit
 - **WHEN** a retry brief names `failedWork`
-- **THEN** every way of reusing the work ends at `sealedSha`, never the branch tip, and shows its net change as `git diff baseSha sealedSha` without relying on a local integration ref, and says to start over if that commit is unavailable
+- **THEN** every way of reusing the work ends at `sealedSha`, never the branch tip, and shows its net change as `git diff` from the failed launch's base (read from its row) to `sealedSha` without relying on a local integration ref, and says to start over if that commit is unavailable

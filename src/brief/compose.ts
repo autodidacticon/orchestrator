@@ -350,7 +350,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
     }
     if (c['failedWork']) {
       const k = c['failedWork'] as import('../state/status.js').FailedWorkContext;
-      const net = `git diff ${k.baseSha} ${k.sealedSha}`;
+      const net = k.baseSha ? `git diff ${k.baseSha} ${k.sealedSha}` : `git diff ${input.integrationBranch}...${k.sealedSha}`;
       lines.push(
         `- Your previous launch \`${k.priorLaunchId}\` failed verification. Its branch \`${k.priorBranch}\` holds the submitted work, sealed at \`${k.sealedSha}\`. Use only that commit and the commits below it, never later commits on the branch tip. ${
           remote

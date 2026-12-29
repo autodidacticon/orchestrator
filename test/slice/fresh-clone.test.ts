@@ -166,18 +166,34 @@ describe('startup on a fresh clone', () => {
     if (onOrigin) gitIn(first.worktree, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
     expect((await h.orch.release(first.launchId, 'done with it')).status).toBe(200);
     h.store.updateLaunch(first.launchId, { access: 'remote' });
-    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha, baseSha: first.baseSha } } });
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha } } });
     await h.store.durable();
 
     freshClone(h, o.origin);
     await h.restart();
 
     const failedWork = h.orch.entry('T1').carry?.failedWork;
-    if (kept) expect(failedWork).toEqual({ priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha, baseSha: first.baseSha });
+    if (kept) expect(failedWork).toEqual({ priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha });
     else {
       expect(failedWork).toBeUndefined();
       expect(h.store.listEvents({ kind: 'recovery.workLost', taskId: 'T1' })).toMatchObject([{ payload: { field: 'failedWork', priorBranch: first.branch, sealedSha } }]);
     }
+  }, 60_000);
+
+  it('a parked launch whose brief names no lost ref keeps its brief as written, and a surviving worktree without one is prepared again', async () => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n  - { id: T2, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const [t1, t2] = ['T1', 'T2'].map((id) => h!.store.listLaunches({ taskId: id, status: 'claimable' })[0]!);
+    const kept = path.join(t1!.worktree, '.orchestrator', 'brief.md');
+    writeFileSync(kept, `${readFileSync(kept, 'utf8')}\nwritten before a settings change\n`);
+    rmSync(path.join(t2!.worktree, '.orchestrator'), { recursive: true, force: true });
+    await h.store.durable();
+
+    await h.restart();
+
+    expect(readFileSync(kept, 'utf8')).toContain('written before a settings change');
+    expect(existsSync(path.join(t2!.worktree, '.orchestrator', 'brief.md'))).toBe(true);
   }, 60_000);
 
   it('a parked launch whose worktree survives is briefed again when its context named a branch that is gone', async () => {

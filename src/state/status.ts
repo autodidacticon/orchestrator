@@ -226,14 +226,14 @@ export interface FailedWorkContext {
   priorLaunchId: string;
   priorBranch: string;
   sealedSha: string;
-  /** The launch's base commit: `git diff baseSha sealedSha` is the sealed work's net change. */
-  baseSha: string;
+  /** Read from the prior launch's row when a brief is composed, never stored: `git diff baseSha sealedSha` is the sealed work's net change. */
+  baseSha?: string;
 }
 
 /** The work a failed launch left for its retry, for the failures that sealed real work: a red or timed-out check, missing acceptance evidence. */
-export function failedWorkOf(kind: string, launch: { launchId: string; branch: string; baseSha: string } | undefined, sealedSha: string): FailedWorkContext | undefined {
+export function failedWorkOf(kind: string, launch: { launchId: string; branch: string } | undefined, sealedSha: string): FailedWorkContext | undefined {
   if (!launch || (kind !== 'checkFailed' && kind !== 'checkTimeout' && kind !== 'missingAcceptanceEvidence')) return undefined;
-  return { priorLaunchId: launch.launchId, priorBranch: launch.branch, sealedSha, baseSha: launch.baseSha };
+  return { priorLaunchId: launch.launchId, priorBranch: launch.branch, sealedSha };
 }
 
 /** What remains of an `interrupted` context whose branch or commits were lost with the previous clone. */

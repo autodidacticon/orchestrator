@@ -2,6 +2,8 @@
  * Startup recovery, run before the first tick. Idempotent. See specs/crash-recovery.
  */
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { Orchestrator } from '../loop/orchestrator.js';
 import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
@@ -101,7 +103,16 @@ export async function commitMissing(repo: string, sha: string): Promise<boolean>
   return r.code === 1 && !r.stderr.trim();
 }
 
-export async function recover(o: Orchestrator): Promise<void> {
+/**
+ * Claims open once the graph loads, before recovery has corrected a retry brief that names work the clone lost. `recover`
+ * records itself on `o.recovering`, and a claim waits for it only while a task carries failed work, so no claim is served
+ * a brief naming a lost ref and every other claim goes through at once. See specs/crash-recovery "No brief names a lost ref".
+ */
+export function recover(o: Orchestrator): Promise<void> {
+  return (o.recovering = recoverNow(o));
+}
+
+async function recoverNow(o: Orchestrator): Promise<void> {
   if (!o.hasGraph()) return;
   const { store, runner, workspace } = o;
 
@@ -485,10 +496,20 @@ async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Pr
   return remote;
 }
 
-/** Every start composes each parked launch's brief again from the scrubbed context, so a stop after the scrub never leaves a lost ref in a brief a claim serves. */
+/**
+ * A parked launch whose brief names a lost ref is briefed again from the scrubbed context; every other brief stays as it
+ * was written, since a launch parked before a settings change keeps its text. Judged from the brief itself, so a stop
+ * between the scrub and this refresh is repaired at the next start. A local brief that cannot be read is left to the
+ * artifact check that follows.
+ */
 async function refreshParkedBrief(o: Orchestrator, launch: Launch): Promise<void> {
+  const names = (text: string | undefined): boolean => text !== undefined && [...o.lostRefs].some((ref) => text.includes(ref));
   if (accessOf(launch) === 'remote') {
+    if (!names(launch.briefMarkdown) && !names(JSON.stringify(launch.briefJson ?? {}))) return;
     const r = remoteBrief(o, launch, {});
     o.store.updateLaunch(launch.launchId, { briefJson: r.briefJson, briefMarkdown: r.briefMarkdown });
-  } else if (existsSync(launch.worktree)) await o.restoreSourceBrief(launch.launchId);
+    return;
+  }
+  const written = await readFile(path.join(launch.worktree, '.orchestrator', 'brief.md'), 'utf8').catch(() => undefined);
+  if (names(written)) await o.restoreSourceBrief(launch.launchId);
 }

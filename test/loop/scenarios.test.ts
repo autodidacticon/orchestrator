@@ -20,7 +20,7 @@ describe('a dirty daemon-policy submission refused for missing evidence', () => 
     const res = await h.submit('A', { acceptance: [{ criterion: 'works', evidence: 't' }] });
     expect(res.body).toMatchObject({ accepted: false, reason: 'missingAcceptanceEvidence' });
     const sealedSha = h.workspace.autoCommits.find((c) => c.launchId === l1.launchId)!.sha;
-    expect(h.orch.entry('A').carry?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha, baseSha: l1.baseSha });
+    expect(h.orch.entry('A').carry?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha });
     await h.orch.tick();
     const l2 = h.store.listLaunches({ taskId: 'A' }).find((l) => l.launchId !== l1.launchId)!;
     const delivered = h.workspace.briefs.get(l2.launchId)!;
