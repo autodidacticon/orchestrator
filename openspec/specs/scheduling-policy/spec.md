@@ -135,8 +135,22 @@ When `scheduling.scopes` is disabled, nothing SHALL be deferred.
 - **THEN** A, B and E are all launched and the deferred list is empty
 
 ### Requirement: Provider limit pools
-Launches that share a provider account or API limit SHALL draw from a named pool. A launch SHALL belong to the first pool of `limits.pools` whose `runners` and `models` lists it matches (an omitted list matches all), else to a pool named by its runner kind. A death diagnosed `providerLimit` SHALL mark its pool exhausted until the reset time the log named, else until `limits.defaultResetMs` (default 15 minutes) after the death; a later reset SHALL replace an earlier one and an earlier one SHALL NOT shorten a hold. The mark SHALL be durable and appended as a `pool.exhausted` event. Until the reset time admission SHALL NOT launch a task on the pool and a parked launch on it SHALL NOT be spawned. A held task SHALL take no capacity, defer no other task and spend no attempt, tasks on other pools SHALL be admitted as usual, and the daemon SHALL NOT count itself quiescent while a pool holds a task.
+Launches that share a provider account or API limit SHALL draw from a named pool. A launch SHALL belong to the first pool of `limits.pools` whose `runners` and `models` lists it matches (an omitted list matches all), else to a pool named by its runner kind.
+
+#### Scenario: Pool of a launch
+- **WHEN** `limits.pools` names `shared` for runners `claude-code` and `codex`
+- **THEN** launches of either kind draw from `shared`, and an `opencode` launch draws from the pool `opencode`
+
+### Requirement: Exhausted pool holds new launches
+A death diagnosed `providerLimit` SHALL mark its pool exhausted until the reset time the log named, else until `limits.defaultResetMs` (default 15 minutes) after the death. The mark SHALL be durable, appended as a `pool.exhausted` event, and a later reset SHALL replace an earlier one but never shorten a hold. Until the reset time admission SHALL NOT launch a task on the pool and a parked launch on it SHALL NOT be spawned.
 
 #### Scenario: One pool is exhausted
 - **WHEN** a `claude-code` launch dies on a limit that resets in 90 seconds and a `codex` task is ready
-- **THEN** the `codex` task launches, no further `claude-code` task launches until 90 seconds have passed, and the held tasks launch at the next tick after that
+- **THEN** the `codex` task launches, no further `claude-code` task launches until the reset, and held tasks launch at the next tick after it
+
+### Requirement: A held pool costs nothing else
+A task held by an exhausted pool SHALL take no capacity, defer no other task and spend no attempt; tasks on other pools SHALL be admitted as usual. The daemon SHALL NOT count itself quiescent while a pool holds a task.
+
+#### Scenario: A held task defers nothing
+- **WHEN** capacity is 1 and the only ready task is held by an exhausted pool
+- **THEN** no launch is created, no attempt is spent and the status report counts the task as held

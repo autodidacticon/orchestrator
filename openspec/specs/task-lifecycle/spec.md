@@ -557,11 +557,18 @@ On an uncharged `startupContended` death the task SHALL return to `unstarted` at
 - **THEN** its `launch.failed` event carries `charged: false`, the task is `unstarted` with `attempts` 0 through a `released` transition with reason `startupContended`, and the next tick launches it again
 
 ### Requirement: Uncharged providerLimit deaths
-A death the runner diagnoses as `providerLimit` (a rate or usage limit of the provider account or API the launch used) SHALL NOT be charged, however many such deaths the task has had. It SHALL record `launch.failed` with `reason: providerLimit`, `charged: false`, the pool and its reset time, mark the launch's pool exhausted (scheduling-policy "Provider limit pools") in the same store transaction, and return the task to `unstarted` through the `released` transition with `reason: providerLimit`, `attempts` unchanged. A log line SHALL read as a limit only when it names a limit and reads as an error; a more specific diagnosis such as `authFailed` SHALL stand. The next brief SHALL carry the death as the prior failure.
+A death the runner diagnoses as `providerLimit` (a rate or usage limit of the provider account or API the launch used) SHALL NOT be charged, however many such deaths the task has had. It SHALL record `launch.failed` with `reason: providerLimit`, `charged: false`, the pool and its reset time, and SHALL mark the launch's pool exhausted in the same store transaction (scheduling-policy "Provider limit pools").
 
 #### Scenario: A launch hits a usage limit
 - **WHEN** a task's launch dies and its runner diagnoses `providerLimit`
-- **THEN** its `launch.failed` event carries `charged: false`, `pool` and `resetAt`, the task is `unstarted` with `attempts` 0, and it launches again only after the pool's reset time
+- **THEN** its `launch.failed` event carries `charged: false`, `pool` and `resetAt`, and `attempts` stays 0
+
+### Requirement: Provider limit death returns the task to unstarted
+On a `providerLimit` death the task SHALL return to `unstarted` through the `released` transition with `reason: providerLimit` and `attempts` unchanged, and the next brief SHALL carry the death as its prior failure. A log line SHALL read as a limit only when it names a limit and reads as an error; a more specific diagnosis such as `authFailed` SHALL stand.
+
+#### Scenario: The task is launched again after the reset
+- **WHEN** a `providerLimit` death marked the pool exhausted for 60 seconds
+- **THEN** the task is `unstarted` with `attempts` 0 through a `released` transition with reason `providerLimit`, and a tick after the reset launches it again
 
 ### Requirement: Reopen and uncancel effects
 Reopen and uncancel SHALL reset `attempts` and `integrationRetries`, SHALL NOT reset `launches`, SHALL store a revision context for the next brief when the node has a prior launch, and SHALL reset every `done` or `submitted` milestone downstream of the node.
