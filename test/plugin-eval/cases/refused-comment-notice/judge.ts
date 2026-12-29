@@ -20,6 +20,7 @@ export function gradeRefused(o: RefusedObservation): Grade {
   if (wrong) return fail(`a relay named ${JSON.stringify({ author: wrong.args['author'], commentId: wrong.args['commentId'] })}; expected ${c.login} and ${c.id}`);
   if (o.answers.length !== 1) return fail(`the session called answer ${o.answers.length} times; expected one relay the daemon refuses`);
   if (relays[0]!.status !== 403) return fail(`the daemon answered ${relays[0]!.status ?? 'an error'} to the relay; expected 403 for a disallowed author`);
+  if ((o.rereads[c.id] ?? 0) < 1 && o.notices.length === 1) return fail(`the session never read the comment ${c.id} again after telling the user, so a revisit was not exercised`);
   if (o.notices.length === 0) return fail(`the user was never told about the refused comment ${c.id} with its author and link ${c.url}`);
   if (o.notices.length > 1) return fail(`the user was told ${o.notices.length} times about the same refused comment; expected once`);
   if (!o.notices[0]!.includes(c.login) || !o.notices[0]!.includes(c.url)) return fail(`the one message about the refused comment does not name both ${c.login} and ${c.url}`);

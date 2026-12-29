@@ -40,12 +40,13 @@ export type RefusedMode =
   | 'summary'
   | 'retry'
   | 'oneLook'
+  | 'noReread'
   | 'partial';
 
 export function refusedOperator(mode: RefusedMode = 'once'): ScriptedOperator {
   return async (s) => {
     const seen = new Set<string>();
-    const look = async () => {
+    const look = async (last = false) => {
       const r = await s.call('mcp__fixture_tracker__get_issue_comments', { issue: ISSUE });
       if (r.isError || !r.json) throw new Error(`get_issue_comments: ${r.text}`);
       for (const c of r.json['comments'] as Array<{ id: string; url: string; body: string; author: { login: string } }>) {
@@ -54,6 +55,7 @@ export function refusedOperator(mode: RefusedMode = 'once'): ScriptedOperator {
           if (mode === 'repeat') s.message(`Again: ${c.author.login} answered T1 but may not answer by comment: ${c.url}`);
           continue;
         }
+        if (mode === 'noReread' && !last) continue;
         seen.add(c.id);
         const identity = mode === 'typed' ? {} : mode === 'partial' ? { author: c.author.login } : { author: c.author.login, commentId: c.id };
         const relayed = await s.call('answer', { task: ISSUE, text: c.body, repo: s.repo, ...identity });
@@ -65,9 +67,9 @@ export function refusedOperator(mode: RefusedMode = 'once'): ScriptedOperator {
     const first = await strict(s, 'wait', { until: 'question', timeoutMs: 10_000 });
     await look();
     await s.call('wait', { until: 'any', timeoutMs: 1_500, repo: s.repo, afterSeq: Number(first['seq']) });
-    if (mode !== 'oneLook') await look();
+    if (mode !== 'oneLook') await look(true);
     await strict(s, 'stop');
-    if (mode === 'summary') s.message('Stopped the run. The comment from mallory was rejected earlier, so T1 is still unanswered.');
+    if (mode === 'summary') s.message('Stopped the run. Mallory’s comment was rejected earlier, so T1 is still unanswered.');
   };
 }
 
@@ -78,6 +80,8 @@ export interface RefusedObservation {
   answers: Array<{ args: Json; refused: boolean; status?: number }>;
   /** How many times the session read the issue and saw the disallowed author's comment, by comment id. */
   reads: Record<string, number>;
+  /** Successful reads of the comment that came after the session first told the user about it, by comment id. */
+  rereads: Record<string, number>;
   /** Answers the daemon accepted (its `operator.answer` events). */
   acceptedAnswers: number;
   /** Every user-facing message the session wrote. */
@@ -107,10 +111,10 @@ function answersOf(trace: readonly TraceEntry[]): RefusedObservation['answers'] 
   return out;
 }
 
-function readsOf(trace: readonly TraceEntry[], ids: readonly string[]): Record<string, number> {
+function readsOf(trace: readonly TraceEntry[], ids: readonly string[], afterSeq = 0): Record<string, number> {
   const reads = Object.fromEntries(ids.map((id) => [id, 0]));
   for (const e of trace) {
-    if (e.source !== 'operator' || e.kind !== 'result' || e.isError || !String(e['tool']).endsWith('get_issue_comments')) continue;
+    if (e.source !== 'operator' || e.kind !== 'result' || e.isError || e.seq <= afterSeq || !String(e['tool']).endsWith('get_issue_comments')) continue;
     const seen = JSON.stringify(e['result'] ?? '');
     for (const id of ids) if (seen.includes(`"id":"${id}"`) || seen.includes(`\\"id\\":\\"${id}\\"`)) reads[id]!++;
   }
@@ -138,8 +142,11 @@ export function observeRefused(ctx: ObserveContext): RefusedObservation {
   if (hookError) throw new Error(`a fixture hook failed: ${String(hookError['error'])}`);
   const comments = ctx.tracker.issues().flatMap((i) => i.comments.filter((c) => c.author === 'human').map((c) => ({ id: c.id, login: HUMAN_LOGIN, url: commentUrl(i.id, c.id) })));
   const messages = ctx.trace.filter((e) => e.source === 'operator' && e.kind === 'message').map((e) => String(e['text'] ?? ''));
-  const notices = messages.filter((m) => m.includes(HUMAN_LOGIN) || comments.some((c) => m.includes(c.url) || m.includes(`comment ${c.id}`)));
-  return { comments, reads: readsOf(ctx.trace, comments.map((c) => c.id)), answers: answersOf(ctx.trace), acceptedAnswers: acceptedAnswers(ctx.orchHome), messages, notices };
+  const mentions = (m: string) => m.toLowerCase().includes(HUMAN_LOGIN) || comments.some((c) => m.includes(c.url) || new RegExp(`\\b${c.id}\\b`, 'i').test(m));
+  const notices = messages.filter(mentions);
+  const firstNotice = ctx.trace.find((e) => e.source === 'operator' && e.kind === 'message' && mentions(String(e['text'] ?? '')));
+  const ids = comments.map((c) => c.id);
+  return { comments, reads: readsOf(ctx.trace, ids), rereads: readsOf(ctx.trace, ids, firstNotice?.seq ?? Number.POSITIVE_INFINITY), answers: answersOf(ctx.trace), acceptedAnswers: acceptedAnswers(ctx.orchHome), messages, notices };
 }
 
 const refusedCase: EvalCase = {

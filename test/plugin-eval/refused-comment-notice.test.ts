@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { CASES_DIR, loadCases, runEval, type AttemptRecord, type LoadedCase } from './harness.js';
 import { scriptedOperator } from './operators.js';
+import { gradeRefused } from './cases/refused-comment-notice/judge.js';
 import { refusedOperator, type RefusedMode, type RefusedObservation } from './cases/refused-comment-notice/fixture.js';
 
 const out = mkdtempSync(path.join(tmpdir(), 'orch-plugin-eval-refused-'));
@@ -54,10 +55,28 @@ describe('refused-comment-notice, offline', () => {
     ['summary', /told 2 times/],
     ['retry', /called answer 2 times/],
     ['oneLook', /read the comment c1 1 time/],
+    ['noReread', /never read the comment c1 again/],
     ['partial', /a relay named/],
   ] as const)('fails the %s false pass', async (mode, reason) => {
     const r = await attempt(mode);
     expect(r.outcome, r.reason).toBe('failed');
     expect(r.reason).toMatch(reason);
   }, 150_000);
+
+  it('fails a correctly identified relay that the daemon answers with something other than 403', () => {
+    const url = 'https://tracker.example/T1#issuecomment-c1';
+    const grade = (status: number) => gradeRefused({
+      comments: [{ id: 'c1', login: 'mallory', url }],
+      reads: { c1: 2 },
+      rereads: { c1: 1 },
+      answers: [{ args: { task: 'T1', text: 'Ship b (JSON).', author: 'mallory', commentId: 'c1' }, refused: true, status }],
+      acceptedAnswers: 0,
+      messages: [`mallory's comment ${url} was refused`],
+      notices: [`mallory's comment ${url} was refused`],
+    });
+    expect(grade(403).pass).toBe(true);
+    const wrong = grade(409);
+    expect(wrong.pass).toBe(false);
+    expect(wrong.reason).toMatch(/answered 409.*expected 403/);
+  });
 });
