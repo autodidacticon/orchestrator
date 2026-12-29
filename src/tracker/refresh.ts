@@ -10,7 +10,7 @@ const stamped = (store: Store, key: string): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
-/** The latest of the tracker's recording time, which every import that names the tracker sets (accepted or refused), and the last report that nothing had changed. Issues updated after it are what a refresh looks for. */
+/** The latest of the tracker's recording time, which every import that names the tracker sets (accepted or refused), and the last confirmed read. It sets the cadence only: what changed is decided by comparing the recorded `observed` values with a fresh read. */
 export function trackerReadAt(store: Store): number | undefined {
   const tracker = trackerOf(store);
   return tracker ? Math.max(tracker.recordedAt, stamped(store, READ_AT)) : undefined;
@@ -25,10 +25,11 @@ export function markTrackerAttempt(store: Store, now: number): void {
   if (trackerOf(store)) store.setKv(ATTEMPT_AT, String(now));
 }
 
-/** Due once `tracker.refreshMs` has passed on the daemon's clock since the last read or attempt; never with 0 or with no tracker recorded. */
+/** Due once `tracker.refreshMs` has passed on the daemon's clock since the last read or attempt; never with 0, with no tracker recorded, or with a record that lacks the `importRoot` a refresh imports with. */
 export function trackerRefreshDue(config: Config, store: Store, now: number): boolean {
   const every = config.tracker.refreshMs;
   if (every <= 0) return false;
+  if (!trackerOf(store)?.importRoot) return false;
   const read = trackerReadAt(store);
   return read !== undefined && now - Math.max(read, stamped(store, ATTEMPT_AT)) >= every;
 }

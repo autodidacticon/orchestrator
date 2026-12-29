@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Tracker refresh on an interval
-`tracker.refreshMs` SHALL default to 0, and while it is 0 the wait digest SHALL never report a refresh as due. With it above 0 and a tracker recorded, the digest SHALL carry `trackerRefreshDue: true` and `trackerReadAt` (milliseconds) once that long has passed on the daemon's clock since the last tracker read, and an actionable wait SHALL wake then. The daemon SHALL NOT contact a tracker.
+`tracker.refreshMs` SHALL default to 0, and while it is 0 the wait digest SHALL never report a refresh as due. With it above 0 and a tracker recorded with an `importRoot`, the digest SHALL carry `trackerRefreshDue: true` and `trackerReadAt` (milliseconds) once that long has passed on the daemon's clock since the last tracker read, and an actionable wait SHALL wake then. The daemon SHALL NOT contact a tracker.
 
 #### Scenario: Off by default
 - **WHEN** `tracker.refreshMs` is 0 and the tracker was read long ago
@@ -16,7 +16,7 @@
 - **THEN** it returns with no events and the digest reports the refresh as due
 
 ### Requirement: The last tracker read
-The last tracker read SHALL be the latest of the tracker's recording time, which every `PUT /v1/graph` that names the tracker sets (accepted or refused), and the latest `POST /v1/tracker/refreshed`. That route SHALL answer 409 when no tracker is recorded.
+The read time sets only the cadence; what changed is decided from the recorded `observed` values. It SHALL be the latest of the tracker's recording time, which every `PUT /v1/graph` that names the tracker sets (accepted or refused), and the latest `POST /v1/tracker/refreshed`. That route SHALL answer 409 when no tracker is recorded.
 
 #### Scenario: Nothing changed
 - **WHEN** a session calls `POST /v1/tracker/refreshed` while a refresh is due
@@ -38,11 +38,19 @@ The last tracker read SHALL be the latest of the tracker's recording time, which
 - **THEN** the digest stops reporting it, `trackerReadAt` is unchanged, and it is due again one interval later
 
 ### Requirement: The refresh imports with the original recipe
-The recorded tracker SHALL carry the `importRoot`, `importOptions` and `observed`, each issue's last-updated value at the last complete read. `POST /v1/tracker/refreshed` SHALL store an `observed` it is given. The digest SHALL report `trackerRefreshMs` while the interval is on, and `trackerImport`, the recorded tracker, while a refresh is due.
+The recorded tracker SHALL carry `importRoot`, `importOptions` and `observed`, each issue's signature at the last complete read. A `PUT /v1/graph` SHALL keep an `observed` it is given only after the graph write completes. `POST /v1/tracker/refreshed` SHALL store one. The digest SHALL report `trackerRefreshMs` while the interval is on, and `trackerImport`, the recorded tracker, while a refresh is due.
 
 #### Scenario: The refresh imports with the original recipe
 - **WHEN** the run was imported with root `ENG-1` and options, and a refresh is due
 - **THEN** the digest's `trackerImport` carries that `importRoot` and those `importOptions`
+
+#### Scenario: A failed graph write keeps the old checkpoint
+- **WHEN** an import with new `observed` values fails to write the graph
+- **THEN** the digest's `trackerImport.observed` is still the previous values
+
+#### Scenario: No root to import again
+- **WHEN** the recorded tracker has no `importRoot`
+- **THEN** the digest has neither `trackerRefreshMs` nor `trackerRefreshDue`
 
 #### Scenario: Observed values are kept
 - **WHEN** a session calls `POST /v1/tracker/refreshed` with `observed`

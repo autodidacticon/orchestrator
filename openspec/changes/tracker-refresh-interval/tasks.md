@@ -13,3 +13,5 @@
 ## 3. Tests
 
 - [x] 3.1 Slice tests: default off, due after the interval, wake, done without import, closed blocker releases dependents, refused reload names `depsChangedStarted` and restarts the interval.
+- [x] 3.2 Journey tests through a scripted reference host against an in-memory tracker: off, unchanged, closed blocker, one `payloadChanged`, one refusal report per set, failed reads.
+- [ ] 3.3 Not done: installed-host scenarios against a fixture tracker with a real model, and the #257 idle replay's coordinator calls and tokens.

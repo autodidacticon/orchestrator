@@ -9,7 +9,7 @@ afterEach(async () => {
 });
 
 const MINUTE = 60_000;
-const tracker = { kind: 'linear', workspace: 'acme' } as const;
+const tracker = { kind: 'linear', workspace: 'acme', importRoot: 'ENG-1' } as const;
 
 async function api(method: 'GET' | 'POST' | 'PUT', route: string, body?: Record<string, unknown>) {
   const res = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
@@ -71,7 +71,7 @@ describe('tracker refresh', () => {
   it('reports trackerRefreshMs while the interval is on, and the recorded tracker with its import root and options once a refresh is due', async () => {
     let now = 1_000_000;
     h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
-    const recipe = { ...tracker, importRoot: 'ENG-1', importOptions: { scopeHeading: 'Files' } };
+    const recipe = { ...tracker, importOptions: { scopeHeading: 'Files' } };
     expect((await api('PUT', '/v1/graph', { ...blocked(false), tracker: recipe })).body).toMatchObject({ accepted: true });
     expect(await digest()).toMatchObject({ trackerRefreshMs: MINUTE });
     expect(await digest()).not.toHaveProperty('trackerImport');
@@ -138,5 +138,31 @@ describe('tracker refresh', () => {
     now += MINUTE;
     expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: '2026-01-01T00:00:00Z' } } });
     expect(JSON.stringify((await api('GET', '/v1/outbox')).body)).not.toContain('observed');
+  });
+
+  it('reports no interval and never a due refresh for a tracker recorded without the root to import again', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    setTracker(h.store, { kind: 'linear', workspace: 'acme', recordedAt: now });
+    now += 10 * MINUTE;
+    const d = await digest();
+    expect(d).not.toHaveProperty('trackerRefreshDue');
+    expect(d).not.toHaveProperty('trackerRefreshMs');
+  });
+
+  it('keeps the previous observed values when the graph write fails, and takes the new ones when it completes', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const put = (observed: Record<string, string>) => api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit' }], tracker: { ...tracker, observed } });
+    expect((await put({ T1: 'a' })).body).toMatchObject({ accepted: true });
+    const good = h.orch.config.graphPath;
+    h.orch.config.graphPath = '/dev/null/graph.yaml';
+    expect((await put({ T1: 'b' })).status).toBeGreaterThanOrEqual(500);
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true, trackerImport: { observed: { T1: 'a' } } });
+    h.orch.config.graphPath = good;
+    expect((await put({ T1: 'c' })).body).toMatchObject({ accepted: true });
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: 'c' } } });
   });
 });

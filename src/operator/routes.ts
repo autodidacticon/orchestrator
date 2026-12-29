@@ -12,17 +12,17 @@ import path from 'node:path';
 import { parse as parseYaml, stringify as toYaml } from 'yaml';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
 import * as q from '../graph/query.js';
-import { trackerSchema } from '../import/mapping.js';
 import { RUNNER_KINDS, zeroByKind } from '../runner/selection.js';
 import { emptyWorkByKind } from '../loop/verdict.js';
 import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
-import { type OutboxEffect, setTracker, trackerOf } from '../state/store.js';
+import { type OutboxEffect, trackerOf } from '../state/store.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
 import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
-import { refreshFacts, refreshIsDue, refusal, registerTrackerRefreshRoute } from './tracker-refresh.js';
+import { trackerSchema } from '../import/mapping.js';
+import { checkpointObserved, recordTracker, refreshFacts, refreshIsDue, refusal, registerTrackerRefreshRoute } from './tracker-refresh.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
 import { selectionSchema, destinationFacts, selectDestination, readDestination, modeForDestination } from '../runs/destination.js';
 import { nativeSessionSchema } from '../runs/session.js';
@@ -581,18 +581,18 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     else return { status: 400, body: { error: 'content (string) or nodes (array) required' } };
     const invalid = validateGraphContent(content);
     if (invalid) return invalid;
+    let observed: Record<string, string> | undefined;
     if (body['tracker'] !== undefined) {
       const parsed = trackerSchema.safeParse(body['tracker']);
       if (!parsed.success) return { status: 400, body: { error: 'invalid tracker', issues: parsed.error.issues } };
-      const rec = { ...parsed.data, recordedAt: orch.now() };
-      orch.store.transaction(() => {
-        setTracker(orch.store, rec);
-        orch.store.appendEvent({ kind: 'tracker.recorded', payload: { ...rec } }, orch.now());
-      });
+      observed = recordTracker(orch, parsed.data);
     }
+
     graphWritePending = true;
     try {
-      return await writeGraphAndReload(orch, content);
+      const answer = await writeGraphAndReload(orch, content);
+      checkpointObserved(orch, observed);
+      return answer;
     } finally {
       graphWritePending = false;
     }

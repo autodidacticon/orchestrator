@@ -15,12 +15,12 @@ const SKILLS = {
 
 describe('run skills refresh the tracker only when it changed', () => {
   for (const [host, file] of Object.entries(SKILLS)) {
-    it(`${host}: reads issue times, imports nothing when none is newer, reports a refused reload once`, () => {
+    it(`${host}: reads signatures, imports nothing when none changed, reports a refused reload once`, () => {
       const text = readFileSync(path.join(root, file), 'utf8').replace(/\s+/g, ' ');
       const start = text.indexOf('2d. Refresh the tracker');
       expect(start, 'section 2d exists').toBeGreaterThan(-1);
-      const section = text.slice(start, start + 4500);
-      for (const needle of ['`trackerRefreshDue: true`', '`observed`', '`signatures`', '`trackerImport`', '`importRoot`', '`importOptions`', '`status.external`', 'by its own issue id', 'never use one capped list', 'with `failed: true`', 'tell the user once, until a refresh succeeds', 'with `observed` set to `signatures` and stop', 'do not call `import_issues`', '`options` set to `trackerImport.importOptions`', 'then read a fresh digest', '`accepted: false`', '`depsChangedStarted`', 'every set you already reported in this run', 'Never apply the change yourself', 'make no tracker read']) {
+      const section = text.slice(start, start + 7000);
+      for (const needle of ['`trackerRefreshDue: true`', '`observed`', '`signatures`', '`trackerImport`', '`importRoot`', '`importOptions`', 'one compact list query', 'the signature `absent`', 'revision or entity tag', '`import_issues` returns an error instead of an `accepted` answer', 'never use one capped list', 'with `failed: true`', 'tell the user once, until a refresh succeeds', 'with `observed` set to `signatures` and stop', 'do not call `import_issues`', '`options` set to `trackerImport.importOptions`', 'then read a fresh digest', '`accepted: false`', '`depsChangedStarted`', 'every set you already reported in this run', 'Never apply the change yourself', 'make no tracker read']) {
         expect(section, needle).toContain(needle);
       }
     });
@@ -31,6 +31,13 @@ describe('run skills refresh the tracker only when it changed', () => {
     }
     for (const file of ['hosts/codex/skills/run/SKILL.md', 'hosts/opencode/skills/run/SKILL.md', 'hosts/agy/skills/orchestrator-run/SKILL.md']) {
       expect(readFileSync(path.join(root, file), 'utf8').replace(/\s+/g, ' ')).toContain('When `trackerRefreshDue` is true, refresh the tracker (section 2d)');
+    }
+  });
+  it('every import skill seeds tracker.observed from the reads the import already made', () => {
+    for (const file of ['hosts/claude-code/skills/import/SKILL.md', 'hosts/codex/skills/import/SKILL.md', 'hosts/opencode/skills/import/SKILL.md', 'hosts/agy/skills/orchestrator-import/SKILL.md']) {
+      const text = readFileSync(path.join(root, file), 'utf8').replace(/\s+/g, ' ');
+      expect(text, file).toContain('pass `tracker.observed`');
+      expect(text, file).toContain('not from a new read');
     }
   });
 });

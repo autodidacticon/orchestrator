@@ -197,6 +197,13 @@ progress is simply not mirrored. The daemon records the tracker and from then on
 run back through the `orchestrator-run` skill: issues move to in progress, done, or
 cancelled, and comments appear where a human is needed.
 
+Also pass `tracker.observed`, so the first refresh finds nothing changed: a signature for every
+issue you read, the root, its children and every external blocker, keyed by the tracker's own
+identity for it (for a project or milestone root, that project or milestone, not a synthetic
+key), exactly as the `run` skill's refresh section defines a signature: the issue's last-updated
+value, its state, its sorted blocker identities, and the tracker's revision when it returns one,
+joined with `|`. Take them from the reads you already made for this import, not from a new read.
+
 ## 5. Report
 
 Show the user the assignment account and `assignedAsExternal` (issues left to their existing

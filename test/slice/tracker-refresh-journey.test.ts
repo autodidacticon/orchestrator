@@ -21,20 +21,32 @@ interface Issue {
 
 /** A tracker held in memory that counts the calls a session makes to it. */
 class FakeTracker {
-  lookups = 0;
+  listCalls = 0;
   rootReads = 0;
   failing = false;
+  failingRoot = false;
   constructor(readonly issues: Record<string, Issue>) {}
   edit(id: string, patch: Partial<Issue>, updated: string): void {
     Object.assign(this.issues[id]!, patch, { updated });
   }
-  lookup(id: string): string {
-    this.lookups++;
+  remove(id: string): void {
+    delete this.issues[id];
+  }
+  /** One compact list call for the given identities plus the root's children; a removed issue reads as `absent`. */
+  list(ids: string[]): Record<string, string> {
+    this.listCalls++;
     if (this.failing) throw new Error('tracker unavailable');
-    return this.issues[id]!.updated;
+    const out: Record<string, string> = {};
+    for (const id of new Set([...ids, ...Object.keys(this.issues)])) out[id] = this.signature(id);
+    return out;
+  }
+  signature(id: string): string {
+    const i = this.issues[id];
+    return i ? [i.updated, i.done ? 'done' : 'open', [...(i.deps ?? [])].sort().join(',')].join('|') : 'absent';
   }
   readRoot(): Record<string, unknown>[] {
     this.rootReads++;
+    if (this.failingRoot) throw new Error('tracker unavailable');
     return Object.entries(this.issues).map(([id, i]) =>
       i.external ? { id, kind: 'external', done: i.done === true } : { id, deps: i.deps ?? [], behavior: i.behavior ?? 'commitAndSubmit', ...(i.title ? { title: i.title } : {}) },
     );
@@ -56,7 +68,9 @@ class ReferenceHost {
   constructor(private readonly tracker: FakeTracker) {}
 
   async importRoot(): Promise<void> {
-    const first = await api('PUT', '/v1/graph', { nodes: this.tracker.readRoot(), tracker: recipe });
+    const observed = this.tracker.list([]);
+    this.tracker.listCalls = 0;
+    const first = await api('PUT', '/v1/graph', { nodes: this.tracker.readRoot(), tracker: { ...recipe, observed } });
     expect(first.body).toMatchObject({ accepted: true });
   }
 
@@ -64,9 +78,9 @@ class ReferenceHost {
     const d = await digest();
     if (d['trackerRefreshDue'] !== true) return;
     const recorded = d['trackerImport'] as Record<string, unknown> & { observed?: Record<string, string> };
-    const signatures: Record<string, string> = {};
+    let signatures: Record<string, string>;
     try {
-      for (const id of Object.keys(this.tracker.issues)) signatures[id] = this.tracker.lookup(id);
+      signatures = this.tracker.list(Object.keys(recorded.observed ?? {}));
     } catch {
       await api('POST', '/v1/tracker/refreshed', { failed: true });
       this.told.push('tracker read failed');
@@ -80,7 +94,15 @@ class ReferenceHost {
     }
     this.imports++;
     const { recordedAt: _recordedAt, ...base } = recorded;
-    const answer = await api('PUT', '/v1/graph', { nodes: this.tracker.readRoot(), tracker: { ...base, observed: signatures } });
+    let nodes: Record<string, unknown>[];
+    try {
+      nodes = this.tracker.readRoot();
+    } catch {
+      await api('POST', '/v1/tracker/refreshed', { failed: true });
+      this.told.push('tracker read failed');
+      return;
+    }
+    const answer = await api('PUT', '/v1/graph', { nodes, tracker: { ...base, observed: signatures } });
     if (answer.body['accepted'] === false) {
       const key = JSON.stringify([...(answer.body['reasons'] as string[])].sort());
       if (!this.reported.has(key)) {
@@ -101,24 +123,45 @@ describe('tracker refresh, end to end through a reference host', () => {
     await host.importRoot();
     now += 1000 * MINUTE;
     await host.refresh();
-    expect({ lookups: tracker.lookups, imports: host.imports, confirmations: host.confirmations }).toEqual({ lookups: 0, imports: 0, confirmations: 0 });
+    expect({ listCalls: tracker.listCalls, imports: host.imports, confirmations: host.confirmations }).toEqual({ listCalls: 0, imports: 0, confirmations: 0 });
   });
 
-  it('looks every issue up, imports nothing while the tracker is unchanged, and keeps the recorded values after the first confirmation', async () => {
+  it('makes one list call per refresh, imports nothing while the tracker is unchanged from the import, then imports once for an edit that keeps its timestamp', async () => {
     let now = 1_000_000;
     h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
     const tracker = new FakeTracker({ T1: { updated: 'a' }, T2: { updated: 'b' } });
     const host = new ReferenceHost(tracker);
     await host.importRoot();
-    now += MINUTE;
-    await host.refresh();
-    expect(host.imports).toBe(1);
-    expect(await digest()).not.toHaveProperty('trackerRefreshDue');
     for (let i = 0; i < 3; i++) {
       now += MINUTE;
       await host.refresh();
+      expect(await digest()).not.toHaveProperty('trackerRefreshDue');
     }
-    expect({ imports: host.imports, confirmations: host.confirmations, lookups: tracker.lookups, rootReads: tracker.rootReads }).toEqual({ imports: 1, confirmations: 3, lookups: 8, rootReads: 2 });
+    expect({ imports: host.imports, confirmations: host.confirmations, listCalls: tracker.listCalls, rootReads: tracker.rootReads }).toEqual({ imports: 0, confirmations: 3, listCalls: 3, rootReads: 1 });
+    expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
+    tracker.edit('T2', { done: true }, 'b');
+    now += MINUTE;
+    await host.refresh();
+    now += MINUTE;
+    await host.refresh();
+    expect({ imports: host.imports, confirmations: host.confirmations }).toEqual({ imports: 1, confirmations: 4 });
+  });
+
+  it('treats a removed issue as a change and a failed list or root read as no answer, then recovers', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const tracker = new FakeTracker({ T1: { updated: 'a' }, T2: { updated: 'b' } });
+    const host = new ReferenceHost(tracker);
+    await host.importRoot();
+    tracker.remove('T2');
+    tracker.failingRoot = true;
+    now += MINUTE;
+    await host.refresh();
+    expect({ told: host.told, imports: host.imports }).toEqual({ told: ['tracker read failed'], imports: 1 });
+    expect(await digest()).not.toHaveProperty('trackerRefreshDue');
+    tracker.failingRoot = false;
+    now += MINUTE;
+    await host.refresh();
     expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(2);
   });
 

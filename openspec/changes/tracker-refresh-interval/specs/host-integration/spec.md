@@ -1,18 +1,29 @@
 ## ADDED Requirements
 
 ### Requirement: Run skill looks up every issue of the run
-When the digest has `trackerRefreshDue`, the run skill of every host SHALL look up each issue of the run by its own id, reading only its last-updated value, verbatim: the root, every task and milestone, and every external blocker, including those in other repositories. It SHALL NOT use one capped list. With no `trackerRefreshDue` it SHALL make no tracker read for this purpose.
+When the digest has `trackerRefreshDue`, the run skill of every host SHALL read a signature (last-updated value, state, blocker identities and revision when present) of every recorded identity and of the root's children, in one compact list query by the tracker's own identities, including external blockers in other repositories. It SHALL NOT use one capped list. With no `trackerRefreshDue` it SHALL make no tracker read for this purpose.
 
 #### Scenario: Nothing newer
-- **WHEN** a refresh is due and every issue's value equals `trackerImport.observed`
-- **THEN** the skill makes the lookups and one `tracker_refreshed` call carrying the values read, and no `import_issues` call
+- **WHEN** a refresh is due and every signature equals `trackerImport.observed`
+- **THEN** the skill makes the list call and one `tracker_refreshed` call carrying the signatures, and no `import_issues` call
+
+#### Scenario: First refresh after import
+- **WHEN** the import skill passed `tracker.observed` from its reads and nothing changed
+- **THEN** the first refresh imports nothing
 
 ### Requirement: Run skill imports with the original recipe
-When a value differs or is missing, the run skill SHALL read the root after the lookups and call `import_issues` with the digest's `trackerImport` root, options and tracker, `observed` replaced by the values read, then read a fresh digest before acting. A lookup that fails SHALL end in `tracker_refreshed` with `failed: true` and one report to the user until a refresh succeeds. A stalled run whose digest has `trackerRefreshMs` SHALL keep being monitored.
+When a signature differs, is new or is `absent`, the run skill SHALL read the root after the list call and call `import_issues` with the digest's `trackerImport` root and options, and `observed` replaced by the signatures, then read a fresh digest. A stalled run whose digest has `trackerRefreshMs` SHALL keep being monitored.
 
 #### Scenario: Stalled run released by a closed blocker
 - **WHEN** a run is stalled on an external blocker, refresh is on, and the blocker closes
 - **THEN** the skill keeps waiting while it offers the stall choices, imports at the next due refresh, and reads a fresh digest that no longer shows the stall
+
+### Requirement: Run skill treats a failed read as no answer
+A failed or incomplete list call, root read or `import_issues` call SHALL end in `tracker_refreshed` with `failed: true` and one report to the user until a refresh succeeds. An identity the tracker confirms is gone SHALL count as a change and not as a failure.
+
+#### Scenario: Root read fails
+- **WHEN** a signature differs and the root read fails
+- **THEN** the skill calls `tracker_refreshed` with `failed: true` and the next refresh is one interval later
 
 ### Requirement: Run skill reports a refused reload once
 When a refresh import answers `accepted: false`, the run skill SHALL tell the user once for each distinct set of `reasons` of the run, however the sets alternate, naming each `reasonCodes` entry and the choices the stall rule offers, and SHALL NOT apply the change.
@@ -22,5 +33,5 @@ When a refresh import answers `accepted: false`, the run skill SHALL tell the us
 - **THEN** the skill tells the user once, naming `depsChangedStarted`, and does not tell them again for the same reasons at the next interval
 
 #### Scenario: A run's own write
-- **WHEN** a value differs only because this run wrote to the issue
-- **THEN** the skill imports once, which changes nothing, and records the new value
+- **WHEN** a signature differs only because this run wrote to the issue
+- **THEN** the skill imports once, which changes nothing, and records the new signature
