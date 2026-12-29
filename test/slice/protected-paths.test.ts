@@ -234,6 +234,23 @@ describe('verifier.protectedPaths', () => {
     await h!.waitFor(() => heldRefs() === '', 30_000);
   }, 90_000);
 
+  it('discards a hold that returns for an earlier launch after the task was reopened and submitted again', async () => {
+    const { gate } = await slice(EDIT, { protectedPaths: PROTECTED, gate: true, secondLaunch: EDIT });
+    await h!.waitFor(() => h!.orch.entry('T0').status.kind === 'done', 60_000);
+    writeFileSync(gate, '');
+    await h!.waitFor(() => h!.store.listJobs({ taskId: 'T1', status: 'checking' }).length === 1, 60_000);
+    const stale = h!.store.listJobs({ taskId: 'T1' })[0]!;
+    expect((await post('/v1/tasks/T1/cancel', { reason: 'redo' })).status).toBe(200);
+    expect((await post('/v1/tasks/T1/reopen')).status).toBe(200);
+    await h!.waitFor(() => h!.store.listLaunches({ taskId: 'T1' }).some((l) => l.launchNo === 2) && h!.orch.entry('T1').status.kind === 'submitted', 60_000);
+    rmSync(gate);
+    await h!.waitFor(() => isHeld(), 60_000);
+    const held = h!.store.listJobs({ taskId: 'T1', status: 'held' });
+    const newest = h!.store.listLaunches({ taskId: 'T1' }).find((l) => l.launchNo === 2)!;
+    expect(held).toMatchObject([{ launchId: newest.launchId }]);
+    expect(h!.store.listJobs({ taskId: 'T1' }).find((j) => j.jobId === stale.jobId)).toMatchObject({ status: 'dropped' });
+  }, 120_000);
+
   it('deletes the held ref once a rejected job has ended', async () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
     await waitHeld();
