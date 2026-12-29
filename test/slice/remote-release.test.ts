@@ -376,6 +376,19 @@ describe('claims while startup recovery is held', () => {
     expect((await affected).status).toBe(200);
   }, 60_000);
 
+  it('two overlapping claims by one worker for different tasks leave one launch live and the other parked', async () => {
+    const f = fixture();
+    const h = await makeSlice({ graph: TWO, dir: f.dir, repo: f.repo, config: remoteRun(f.bare) });
+    harnesses.push(h);
+    await h.orch.tick();
+
+    const [a, b] = await Promise.all([h.orch.claim({ workerId: 'w1', taskId: 'T1', access: 'remote' }), h.orch.claim({ workerId: 'w1', taskId: 'T2', access: 'remote' })]);
+
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(h.store.listLaunches({ status: 'live' })).toHaveLength(1);
+    expect(h.store.listLaunches({ status: 'claimable' })).toHaveLength(1);
+  }, 60_000);
+
   it('an affected retry is refused when recovery failed, and an unaffected claim is still served', async () => {
     const { h, settle } = await run();
     const affected = claimTask(h, 'w1', 'T1');

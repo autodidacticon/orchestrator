@@ -2578,7 +2578,7 @@ export class Orchestrator implements OrchestratorCore {
       launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
       if (!launch) return { status: 404, body: { error: kinds ? `nothing is claimable for runner ${kinds.join(', ')}` : 'nothing is claimable', paused: false } };
     }
-    const early = await claimGated(this, launch, () => this.grantClaim(opts)); if (early) return early;
+    const wait = claimGated(this, launch, () => this.grantClaim(opts)); const early = wait && await wait; if (early) return early;
     const entry = this.entry(launch.taskId);
     if (entry.status.kind !== 'running' || entry.lease?.launchId !== launch.launchId) {
       return { status: 409, body: { ok: false, reason: `launch ${launch.launchId} is superseded`, state: launch.status } };
@@ -2739,7 +2739,7 @@ export class Orchestrator implements OrchestratorCore {
     // its task and unreserved, its eligibility with the same target, and this worker holding no launch or other
     // reservation. Exactly one of two racing claims passes it; the other writes nothing.
     const { launch, binding } = chosen;
-    const early = await claimGated(this, launch, () => this.negotiatedClaim(opts, req, kinds, access, credentialHash)); if (early) return early;
+    const wait = claimGated(this, launch, () => this.grantClaim(opts as unknown as ClaimRequest)); const early = wait && await wait; if (early) return early;
     const reserved = this.store.transaction((): { launch: Launch } | { refused: ApiResponse } => {
       const stale = this.reservationRecheck(launch.launchId, binding, req, kinds, workerId, facts);
       if (stale) return { refused: stale };

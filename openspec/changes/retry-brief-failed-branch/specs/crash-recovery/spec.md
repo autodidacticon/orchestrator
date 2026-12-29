@@ -48,3 +48,7 @@ From before the graph loads, a claim of a launch whose written brief carries fai
 #### Scenario: Recovery failed
 - **WHEN** startup recovery fails and a worker claims a retry whose brief carries failed work
 - **THEN** the claim is refused
+
+#### Scenario: Waiting claim starts again
+- **WHEN** a claim waited for recovery and recovery succeeded
+- **THEN** the claim is checked again from its start, including its offer, attachment and worker, before any launch is granted or reserved

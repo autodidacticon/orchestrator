@@ -210,11 +210,15 @@ export function holdClaims(o: object): (ok: boolean) => void {
 
 /**
  * What a claim of the chosen launch must wait for while startup recovery runs: undefined when it need not wait, else
- * the claim made again once recovery succeeded, or a refusal when it failed. Only a launch whose written brief carries failed work waits, since recovery may still
+ * the claim made again from its start once recovery succeeded, or a refusal when it failed. Without a gate it returns at once, so
+ * the choice and the grant stay in one synchronous run. Only a launch whose written brief carries failed work waits, since recovery may still
  * rewrite that brief; the claim is refused when recovery failed. See specs/crash-recovery "Claims wait only for a brief recovery may rewrite".
  */
-export async function claimGated<R>(o: object, launch: Launch, again: () => Promise<R>): Promise<R | { status: 409; body: Record<string, unknown> } | undefined> {
+export function claimGated<R>(o: object, launch: Launch, again: () => Promise<R>): Promise<R | { status: 409; body: Record<string, unknown> } | undefined> | undefined {
   const gate = claimGates.get(o);
-  if (!gate || !(await cachedContext(launch))?.failedWork) return undefined;
-  return (await gate.done) ? again() : { status: 409, body: { ok: false, code: 'notClaimable', error: 'Startup recovery did not finish; claim again after the restart.' } };
+  if (!gate) return undefined;
+  return cachedContext(launch).then(async (ctx) => {
+    if (!ctx?.failedWork) return undefined;
+    return (await gate.done) ? again() : { status: 409, body: { ok: false, code: 'notClaimable', error: 'Startup recovery did not finish; claim again after the restart.' } };
+  });
 }
