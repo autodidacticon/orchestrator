@@ -24,7 +24,7 @@ async function attempt(id: string, operator?: ReturnType<typeof refreshOperator>
   const [c] = await loadCases([CASES_DIR], [id]);
   if (!c) throw new Error(`case ${id} missing`);
   if (operator) c.def = { ...c.def, scripted: operator };
-  const result = await runEval({ cases: [c], seed: 1, repeat: 1, operator: scriptedOperator(), deadlineMs: 110_000, outDir: out, runId: `${id}-${operator ? 'control' : 'ref'}-${Date.now()}` });
+  const result = await runEval({ cases: [c], seed: 1, repeat: 1, operator: scriptedOperator(), deadlineMs: 200_000, outDir: out, runId: `${id}-${operator ? 'control' : 'ref'}-${Date.now()}` });
   return result.records[0]!;
 }
 
@@ -73,7 +73,7 @@ describe('tracker refresh through the installed plugin', () => {
   const arms = new Map<string, Awaited<ReturnType<typeof attempt>>>();
   beforeAll(async () => {
     for (const id of [replayCase.id, replayOffCase.id, refusalCase.id]) arms.set(id, await attempt(id));
-  }, 300_000);
+  }, 600_000);
   const arm = (id: string) => arms.get(id) as ArmRecord & { outcome: string; reason: string };
 
   it.each([[replayCase.id], [replayOffCase.id]])('the live replay case %s passes for an operator that imports nothing over the unchanged tracker', (id) => {
@@ -109,10 +109,13 @@ describe('tracker refresh through the installed plugin', () => {
 
   const delayedStop = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).map((e) => (e.kind === 'operator.shutdown' ? { ...e, ts: (e.ts ?? 0) + extraMs } : e)) } });
 
-  it('rejects a coordinator that stops long after the worker submitted, though the worker log is unchanged, and records the parents the skill prescribes', async () => {
+  it('records the coordinator windows of a pair and has the arm grader reject a coordinator that stops long after the worker submitted, and records the parents the skill prescribes', async () => {
     const on = arm(replayCase.id);
     const off = arm(replayOffCase.id);
-    expect(comparePair(withUsage(delayedStop(on, 40_000), 1500), withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('coordinator windows differ') });
+    const delayed = comparePair(withUsage(delayedStop(on, 40_000), 1500), withUsage(off, 1000));
+    expect(delayed).toMatchObject({ ok: true });
+    const base = comparePair(withUsage(on, 1500), withUsage(off, 1000));
+    if (delayed.ok && base.ok) expect(delayed.coordinatorWindowMs.on - base.coordinatorWindowMs.on).toBe(40_000);
     expect((await replayGrader(true).grade({ caseId: replayCase.id, data: delayedStop(on, 40_000).observation ?? {}, trace: on.trace, tools: [] })).pass).toBe(false);
     const reports = on.trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'tracker_refreshed');
     expect(reports.length).toBeGreaterThan(0);

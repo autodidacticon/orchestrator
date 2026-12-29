@@ -96,9 +96,9 @@ const tokens = (u: Usage) => {
 
 /**
  * The comparison the metered replay is read through: both arms passed, the same routine events, windows within a quarter of each other,
- * and usable coordinator tokens in both. Only then are calls and tokens subtracted (enabled minus disabled).
+ * and usable coordinator tokens in both. Only then are calls and tokens subtracted (enabled minus disabled). The coordinator windows are reported, not matched: the enabled arm's extra turns are the cost being measured, and each arm's own window is bounded by its grader.
  */
-export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason: string } | { ok: true; calls: Record<string, number>; tokens: { input: number; cached: number; uncached: number; output: number }; windowMs: { on: number; off: number } } {
+export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason: string } | { ok: true; calls: Record<string, number>; tokens: { input: number; cached: number; uncached: number; output: number }; windowMs: { on: number; off: number }; coordinatorWindowMs: { on: number; off: number } } {
   const bad = (reason: string) => ({ ok: false as const, reason });
   if (on.outcome !== 'passed' || off.outcome !== 'passed') return bad(`an arm did not pass (enabled ${on.outcome}, disabled ${off.outcome})`);
   const a = tokens(on.usage);
@@ -111,7 +111,6 @@ export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason:
   const ca0 = coordinatorWindowOf(on.observation ?? {});
   const cb0 = coordinatorWindowOf(off.observation ?? {});
   if (ca0 === undefined || cb0 === undefined) return bad('an arm has no coordinator window');
-  if (Math.abs(ca0 - cb0) > 0.25 * Math.max(ca0, cb0)) return bad(`the coordinator windows differ: ${ca0} ms enabled, ${cb0} ms disabled`);
   const ea = coveredEvents(on.observation ?? {}, on.trace);
   const eb = coveredEvents(off.observation ?? {}, off.trace);
   const unequal = Object.keys({ ...ea, ...eb }).filter((k) => ROUTINE.test(k) && ea[k] !== eb[k]);
@@ -120,7 +119,7 @@ export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason:
   const ca = coordinatorCalls(on.trace);
   const cb = coordinatorCalls(off.trace);
   const calls = Object.fromEntries([...new Set([...Object.keys(ca), ...Object.keys(cb)])].sort().map((k) => [k, (ca[k] ?? 0) - (cb[k] ?? 0)]));
-  return { ok: true, calls, tokens: { input: a.input - b.input, cached: a.cached - b.cached, uncached: a.uncached - b.uncached, output: a.output - b.output }, windowMs: { on: wa, off: wb } };
+  return { ok: true, calls, tokens: { input: a.input - b.input, cached: a.cached - b.cached, uncached: a.uncached - b.uncached, output: a.output - b.output }, windowMs: { on: wa, off: wb }, coordinatorWindowMs: { on: ca0, off: cb0 } };
 }
 
 /** Reads the two replay arms of the newest run that has both, which must share operator, model, effort, seed and repeat, and compares them. */

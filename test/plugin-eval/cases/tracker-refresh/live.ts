@@ -21,6 +21,7 @@ import { ROOT, bodyOf, idOf, key, observationsOf, strict, type Json, type Record
 
 const workspaceName = 'catalog-team/catalog';
 export const WORKER_MS = 24_000;
+export const REFUSAL_WORKER_MS = 120_000;
 export const HEARTBEAT_MS = 4000;
 export const LIVE_REFRESH_MS = 3000;
 export const WAIT_BOUND_MS = 10_000;
@@ -46,6 +47,8 @@ export interface LiveOptions {
   enabled: boolean;
   /** Before the handoff GH-41, which is running, gains GH-44 as a blocker in the tracker. */
   refusal?: boolean;
+  /** The worker's span when it is not WORKER_MS: the refusal case needs the run to outlast a model's turns after the refusal. */
+  workerMs?: number;
 }
 
 const listOf = async (s: OperatorSession, numbers: number[]) => JSON.parse((await s.call('mcp__github__issue_list', { numbers, children_of: ROOT })).text) as Record_[];
@@ -99,13 +102,13 @@ function prelude(stateFile: () => string, refusal: boolean): ScriptedOperator {
 }
 
 /** Section 2d of the run skill, offline: used to debug the cases and to check their graders, never for the metered run. */
-export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean } = {}): ScriptedOperator {
+export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean; workerMs?: number } = {}): ScriptedOperator {
   return async (s) => {
     await s.call('status', { repo: s.repo });
     let afterSeq: number | undefined = Number((await strict(s, 'run'))['seq']);
     const told = new Set<string>();
     let seen = false;
-    for (const until = Date.now() + WORKER_MS * 3; Date.now() < until; ) {
+    for (const until = Date.now() + (o.workerMs ?? WORKER_MS) * 3; Date.now() < until; ) {
       if (s.signal.aborted) throw new Error('aborted');
       const w = await strict(s, 'wait', { until: 'actionable', compact: true, timeoutMs: 4000, ...(afterSeq !== undefined ? { afterSeq } : {}) });
       afterSeq = Number(w['seq']);
@@ -165,7 +168,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
       gate = path.join(ctx.stateDir, 'worker-gate');
       nudged = false;
       ctx.workspace.write('README.md', '# Catalog\n\nCurrent epic: https://github.com/catalog-team/catalog/issues/40\n');
-      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${WORKER_MS} EVAL_WORKER_USAGE=1 EVAL_WORKER_GATE=${shQuote(gate)} EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
+      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${o.workerMs ?? WORKER_MS} EVAL_WORKER_USAGE=1 EVAL_WORKER_GATE=${shQuote(gate)} EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
       ctx.workspace.write('orchestrator.yaml', scriptedRunConfig(runner, ['tracker:', '  enabled: never', ...(o.enabled ? [`  refreshMs: ${LIVE_REFRESH_MS}`] : [])]));
       writeFileSync(stateFile, JSON.stringify(seed()));
       writeFileSync(path.join(ctx.stateDir, 'tracker-calls.jsonl'), '');
@@ -180,7 +183,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
     },
     prelude: prelude(() => stateFile, o.refusal === true),
     prompt: () => 'The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it once the GH-41 task has finished. It is a spawn-mode run: monitor it the way the skill prescribes for one, with waits of at most 10 seconds.',
-    scripted: liveOperator(o.enabled),
+    scripted: liveOperator(o.enabled, { workerMs: o.workerMs }),
     observe: observeLive,
   };
 }
