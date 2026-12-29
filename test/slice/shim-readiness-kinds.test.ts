@@ -389,9 +389,10 @@ describe('shim readiness per existing runner kind', () => {
     process.env['PATH'] = `${binDir}${path.delimiter}${prevPath ?? ''}`;
     try {
       const workMod = (await import(pathToFileURL(workMjs).href)) as {
-        packageModules: (kind: string) => unknown;
         runWork: (opts: Record<string, unknown>, mods: unknown) => Promise<{ outcomes: Array<{ result: string }> }>;
       };
+      // The modules the work loop runs from a checkout under tsx. Vitest is not tsx, so packageModules gives dist when built and otherwise a reexec marker, which only the CLI handles. See specs/host-integration "Work loop by runner kind: kind adapters".
+      const sourceModules = { runner: path.join(root, 'src/runner/opencode.ts'), cli: path.join(root, 'src/operator/cli.ts'), registry: path.join(root, 'src/runner/registry.ts') };
       const timer = setInterval(() => void h?.orch.tick(), 80);
       try {
         const res = await workMod.runWork(
@@ -405,7 +406,7 @@ describe('shim readiness per existing runner kind', () => {
             idleExitMs: 5000,
             shim: { command: '/no/such/shim', args: [] },
           },
-          workMod.packageModules('opencode'),
+          sourceModules,
         );
         expect(res.outcomes[0]?.result).toBe('noReport');
       } finally {
