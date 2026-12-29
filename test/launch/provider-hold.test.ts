@@ -5,6 +5,7 @@ import { prepareLaunch, spawnLaunch } from '../../src/launch/launch.js';
 import { recover } from '../../src/launch/recovery.js';
 import { markExhausted } from '../../src/limits/index.js';
 import { Orchestrator } from '../../src/loop/orchestrator.js';
+import { StartRefused } from '../../src/runner/runner.js';
 import { MultiRunner } from '../../src/runner/multi.js';
 import { harnessStore } from '../slice/harness.js';
 import { makeHarness, type Harness } from '../loop/harness.js';
@@ -40,6 +41,20 @@ describe('the final start boundary', () => {
     await h.orch.tick();
     expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'running' } });
     expect(h.store.listLaunches({ status: 'live' })).toHaveLength(1);
+  });
+
+  it('a refusal at the process boundary stays uncharged even when the hold expired while the runner was refusing', async () => {
+    const h = harness(graphOf(task('A')));
+    await h.orch.loadGraph();
+    const launch = await prepareLaunch(h.orch, 'A');
+    h.runner.spawn = async () => {
+      markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 1000, reason: 'usage limit reached' }, h.now.value);
+      h.advance(2000);
+      throw new StartRefused('held');
+    };
+    const after = await spawnLaunch(h.orch, launch);
+    expect(after).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
+    expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
   });
 
   it('a pool that runs out while the launch row is being made durable still ends the launch before any process starts', async () => {

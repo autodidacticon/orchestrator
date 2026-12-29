@@ -450,7 +450,13 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
   // INVARIANT: a launch that has not started and draws from a held pool returns to unstarted before admission counts slots and scopes, so a held pool costs nothing else and its work re-enters normal admission at the reset.
   for (const l of o.store.listLaunches({ status: ['claimable', 'preparing', 'launching'] })) {
     if (!o.releaseHeldLaunch(l)) continue;
-    await o.workspace.remove(l).catch(() => undefined);
+    const job = o.prepareJobs.get(l.launchId);
+    if (job) {
+      job.abort.abort();
+      await job.done.catch(() => undefined);
+      o.prepareJobs.delete(l.launchId);
+    }
+    await removeOrRetryLater(o, l);
   }
   const g = o.graph();
   const overlay = o.overlay();

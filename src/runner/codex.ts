@@ -155,9 +155,9 @@ export class CodexRunner extends SubprocessRunner {
     });
   }
 
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
+  async spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult> {
     await writeCodexShimEnv(launch, env, this.cxOpts.retryWindowMs);
-    const res = await super.spawn(launch, env);
+    const res = await super.spawn(launch, env, admit);
     return { ...res, shimAnnounces: isAnnouncingShim(this.cxOpts.shim) };
   }
 

@@ -112,10 +112,6 @@ export async function commitMissing(repo: string, sha: string): Promise<boolean>
  * in its written brief waits, and every other claim is served at once, so no claim is served a brief naming a lost ref.
  * See specs/crash-recovery "No brief names a lost ref".
  */
-function revokeRecovered(o: Orchestrator, launch: Launch): void {
-  retireRecovered(o, launch);
-}
-
 export async function recover(o: Orchestrator): Promise<void> {
   const settle = holdClaims(o);
   try {
@@ -179,7 +175,7 @@ async function recoverNow(o: Orchestrator): Promise<void> {
       relaunch.push(launch);
       continue;
     }
-    revokeRecovered(o, launch);
+    retireRecovered(o, launch);
   }
 
   // Negotiated bindings (provider-profile-equivalence 3.4) settle from their durable records before parked launches are
@@ -285,12 +281,12 @@ async function recoverNow(o: Orchestrator): Promise<void> {
     if (owns && o.launchHold(launch)) {
       store.transaction(() => {
         o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
-        revokeRecovered(o, launch);
+        retireRecovered(o, launch);
       });
       continue;
     }
     if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true, retire: launch });
-    else revokeRecovered(o, launch);
+    else retireRecovered(o, launch);
   }
 
   // Verifier jobs: in-flight states restart from queued; publishing is resolved by the backend's recovery hook.

@@ -93,6 +93,11 @@ describe('only the terminal diagnostic is a provider limit', () => {
     ].join('\n');
     expect(classifyOpenCodeFailure(log)).toMatchObject({ reason: 'turnFailed', detail: 'disk full' });
   });
+  it('Claude: a plain trailing line naming a 429 after a successful result is no limit, and neither is a bare plain diagnostic', () => {
+    const ok = '{"type":"result","is_error":false,"result":"done"}';
+    expect(classifyClaudeFailure([ok, 'curl: (22) HTTP 429 from the metrics host'].join('\n'))).toBeUndefined();
+    expect(classifyClaudeFailure('Claude AI usage limit reached|1767225600')).toBeUndefined();
+  });
   it('Claude: a limit line earlier in the output, ended by a different error result, is no limit', () => {
     const log = ['rate limit exceeded, retrying', '{"type":"result","is_error":true,"result":"Error: tool crashed"}'].join('\n');
     expect(classifyClaudeFailure(log)).not.toMatchObject({ reason: 'providerLimit' });

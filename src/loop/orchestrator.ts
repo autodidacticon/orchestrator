@@ -1528,6 +1528,10 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown, verifiedChild = false): ApiResponse {
+    const ended = this.store.getLaunch(launchId);
+    if (operation === 'begin' && ended?.status === 'ended' && ended.endReason === 'poolExhausted' && secretEquals(token, ended.token)) {
+      return { status: 200, body: { launchId, action: 'hold' } };
+    }
     const launch = this.authenticate(launchId, token);
     if (!launch || !this.ownsLaunch(launch) || !launch.worker || launch.status !== 'live') return { status: 401, body: { error: 'unauthorized' } };
     if (operation !== 'begin' && operation !== 'confirm') return { status: 400, body: { error: 'Expected begin or confirm.' } };
@@ -1544,7 +1548,7 @@ export class Orchestrator implements OrchestratorCore {
       }
       if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: 'reconcile' } };
       // INVARIANT: a begin with no receipt issues a new spawn instruction; a pool exhausted since the claim settles the launch uncharged and withholds it, and the receipts above keep serving starts already authorized.
-      if (operation === 'begin' && this.releaseHeldLaunch(launch)) return { status: 200, body: { launchId, action: 'hold' } };
+      if (operation === 'begin' && this.releaseHeldLaunch(launch, true)) { this.pendingRemovals.add(launchId); return { status: 200, body: { launchId, action: 'hold' } }; }
       if (operation === 'confirm' && !receipt) return { status: 409, body: { error: 'Begin the spawn before confirming it.' } };
       if (operation === 'confirm' && launch.worker!.native) {
         const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string, verifiedChild);
@@ -1860,14 +1864,26 @@ export class Orchestrator implements OrchestratorCore {
     return this.launchHold(launch) !== undefined;
   }
 
-  releaseHeldLaunch(launch: Launch): boolean {
-    if (!this.launchHold(launch)) return false;
-    this.store.transaction(() => {
-      const e = this.entry(launch.taskId);
-      if (e.status.kind === 'running' && e.lease?.launchId === launch.launchId) this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
-      this.endLaunch(launch, 'poolExhausted');
+  releaseHeldLaunch(launch: Launch, atFirstStart = false): boolean {
+    const cur = this.store.getLaunch(launch.launchId);
+    return cur !== undefined && this.launchHold(cur) !== undefined && this.withholdLaunch(cur, atFirstStart);
+  }
+
+  /**
+   * End a launch that has not started and return its task to `unstarted` with no attempt spent, on the row as it stands
+   * now: a row already claimed, ended or superseded is left alone. Settles from a decision the caller already made.
+   */
+  withholdLaunch(launch: Launch, atFirstStart = false): boolean {
+    return this.store.transaction(() => {
+      const cur = this.store.getLaunch(launch.launchId);
+      // INVARIANT: a claimed row is withheld only at its worker's own first-start receipt, never by a sweep that raced its claim.
+      const unstartedClaim = atFirstStart && cur?.status === 'live' && cur.worker !== undefined && cur.spawnedAt === undefined;
+      if (!cur || !(['claimable', 'preparing', 'launching'].includes(cur.status) || unstartedClaim)) return false;
+      const e = this.entry(cur.taskId);
+      if (e.status.kind === 'running' && e.lease?.launchId === cur.launchId) this.transition(cur.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+      this.endLaunch(cur, 'poolExhausted');
+      return true;
     });
-    return true;
   }
 
   /**
@@ -1879,16 +1895,20 @@ export class Orchestrator implements OrchestratorCore {
     const pools = exhaustedPools(this.store, now);
     if (!pools.length || !this.hasGraph()) return pools.map((p) => ({ ...p, held: 0 }));
     const held = new Map<string, number>();
-    const count = (runner: RunnerKind, model: string | undefined): void => {
-      const name = poolOf(this.config, runner, model);
+    const countIn = (name: string): void => {
       held.set(name, (held.get(name) ?? 0) + 1);
     };
+    const count = (runner: RunnerKind, model: string | undefined): void => countIn(poolOf(this.config, runner, model));
     for (const node of this.graph().nodes.values()) {
       if (node.kind !== 'task' || this.entry(node.id).status.kind !== 'unstarted') continue;
       const sel = this.selectionFor(node.id);
       count(sel.runner, sel.model);
     }
-    for (const l of this.store.listLaunches({ status: 'claimable' })) count(runnerOf(l), l.model);
+    for (const l of this.store.listLaunches({ status: 'claimable' })) {
+      const target = negotiatedRecord(l)?.target;
+      if (target) count(target.runner as RunnerKind, target.model);
+      else count(runnerOf(l), l.model);
+    }
     return pools.map((p) => ({ ...p, held: held.get(p.name) ?? 0 }));
   }
 
@@ -2949,7 +2969,7 @@ export class Orchestrator implements OrchestratorCore {
     if (this.parksPortable()) {
       const result = this.resolveForWorker(taskId, taskId, profile, { policy: eq.value, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' });
       const bound = bindingOf(result, profile, kind => this.commitPolicyFor(kind));
-      if (bound) return !executionConstraintRefusal({ launchAccess: this.config.runner.access, target: bound.target, ...this.opencodeCommandFact() });
+      if (bound) return !this.limitHold(bound.target.runner as RunnerKind, bound.target.model) && !executionConstraintRefusal({ launchAccess: this.config.runner.access, target: bound.target, ...this.opencodeCommandFact() });
       if (result.outcome !== 'exact') return false;
     }
     return (!kinds || kinds.includes(selected.runner)) && exactInventoryMatch(profile, selected);
@@ -3121,7 +3141,7 @@ export class Orchestrator implements OrchestratorCore {
     // Working: live launches of its kinds, and its held launch whatever its kind. Its own reservation and a held launch
     // count as claimable, since the claim it is told to send answers with them: a held launch is handed back only by an
     // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
-    const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.heldTasks, ...facts.prepareRetry.map((r) => r.taskId)];
+    const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.heldTasks, ...facts.heldParked, ...facts.prepareRetry.map((r) => r.taskId)];
     const preparingCount = recoveryOnly
       ? 0
       : negotiation.available
@@ -3887,8 +3907,10 @@ export class Orchestrator implements OrchestratorCore {
       : undefined;
     const limit = limitFailureOf(opts.limit);
     let outcome: 'unstarted' | 'failed' | 'blocked';
+    const recorded: Array<{ pool: string; resetAt: number }> = [];
     this.store.transaction(() => {
       const limited = limit ? this.recordLimitRelease(launch, limit) : undefined;
+      if (limited) recorded.push({ pool: limited.name, resetAt: limited.resetAt });
       this.store.appendEvent({ kind: 'launch.released', taskId: launch.taskId, launchId, payload: { reason, progressed, keep: Boolean(opts.keep), kept, workerId: launch.worker?.id } }, this.now());
       const keptPatch: Partial<Entry> = interrupted ? { carry: { ...(entry.carry ?? {}), interrupted }, interruptions: interrupted.interruptions } : {};
       if (entry.status.kind === 'waiting') {
@@ -3911,7 +3933,7 @@ export class Orchestrator implements OrchestratorCore {
     this.wake();
     return {
       status: 200,
-      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}) },
+      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}), ...(recorded.length ? { limit: recorded[0] } : {}) },
     };
   }
 
@@ -3961,8 +3983,10 @@ export class Orchestrator implements OrchestratorCore {
       : undefined;
     const limit = limitFailureOf(opts.limit);
     let outcome: 'unstarted' | 'failed' | 'blocked';
+    const recorded: Array<{ pool: string; resetAt: number }> = [];
     this.store.transaction(() => {
       const limited = limit ? this.recordLimitRelease(launch, limit) : undefined;
+      if (limited) recorded.push({ pool: limited.name, resetAt: limited.resetAt });
       this.store.appendEvent({ kind: 'launch.released', taskId: launch.taskId, launchId, payload: { reason, progressed, keep: Boolean(opts.keep), kept, workerId: launch.worker?.id, access: 'remote', ...(headSha ? { headSha } : {}) } }, this.now());
       const keptPatch: Partial<Entry> = interrupted ? { carry: { ...(entry.carry ?? {}), interrupted }, interruptions: interrupted.interruptions } : {};
       if (entry.status.kind === 'waiting') {
@@ -3985,7 +4009,7 @@ export class Orchestrator implements OrchestratorCore {
     this.wake();
     return {
       status: 200,
-      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}) },
+      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}), ...(recorded.length ? { limit: recorded[0] } : {}) },
     };
   }
 
@@ -4094,6 +4118,7 @@ export class Orchestrator implements OrchestratorCore {
     ownership: Id[];
     /** Ready tasks whose pool is exhausted: pending work for a worker of their kind, not idle. */
     heldTasks: Id[];
+    heldParked: Id[];
     preparingByKind: Record<RunnerKind, number>;
     claimableByKind: Record<RunnerKind, number>;
     working: Launch[];
@@ -4128,7 +4153,10 @@ export class Orchestrator implements OrchestratorCore {
         })
       : [];
     for (const id of heldTasks) preparingByKind[this.selectionFor(id).runner] += 1;
-    const claimableByKind = countByKind(claimable);
+    const heldParked = claimable.filter((l) => holds.size > 0 && this.launchHold(l, holds));
+    for (const l of heldParked) preparingByKind[runnerOf(l)] += 1;
+    const heldParkedTasks = heldParked.map((l) => l.taskId);
+    const claimableByKind = countByKind(claimable.filter((l) => !heldParked.includes(l)));
     // Working: live launches whose task runs or waits on them, the predicate of claim(). See specs/operator-control "Work verdict: working launches".
     const working = this.store.listLaunches({ status: 'live' }).filter((l) => {
       const e = this.entry(l.taskId);
@@ -4147,7 +4175,7 @@ export class Orchestrator implements OrchestratorCore {
       openQuestions: q.openQuestions(g, o).length,
       milestonesAwaitingReview: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone').length,
     };
-    return { claimable, preparing, prepareRetry, ownership, heldTasks, preparingByKind, claimableByKind, working, counts, run };
+    return { claimable, preparing, prepareRetry, ownership, heldTasks, heldParked: heldParkedTasks, preparingByKind, claimableByKind, working, counts, run };
   }
 
   status(): StatusReport {

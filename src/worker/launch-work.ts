@@ -299,6 +299,13 @@ async function workClaimed(
         return ending();
       }
     }
+    // INVARIANT: the pool is rechecked after the clone and every other setup step, directly before the agent starts; an older daemon that does not answer leaves the claim as the authorization.
+    const gate = await call('POST', `/v1/launches/${claim.launchId}/dispatch-receipt`, { operation: 'begin' }, claim.token).catch(() => undefined);
+    if (gate?.status === 200 && gate.body['action'] === 'hold') {
+      log('held', claim, 'its pool ran out after the claim; the launch went back uncharged');
+      await stopHeartbeat();
+      return ending();
+    }
     log('agent-start', claim);
     if (s.agent === 'scripted') {
       const res = await runScriptedAgent({

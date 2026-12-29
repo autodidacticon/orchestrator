@@ -201,6 +201,13 @@ export async function runWork(opts, mods) {
       await release(c, `${kind} was not started: ${why}`, false);
       return 'refused';
     }
+    // INVARIANT: the pool is rechecked here, after all setup and directly before the process exists; an older daemon that does not answer the receipt leaves the claim as the authorization.
+    const gate = await http('POST', `/v1/launches/${c.launchId}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${c.token}` }).catch(() => undefined);
+    if (gate?.status === 200 && gate.body?.action === 'hold') {
+      log(`${workerId}: ${c.taskId} held: its pool ran out after the claim; the launch went back uncharged`);
+      await adapter.cleanup?.(launch);
+      return 'limited';
+    }
     const logFile = path.join(orchDir, `${kind}-work.log`);
     const out = createWriteStream(logFile, { flags: 'a' });
     let text = '';
@@ -322,7 +329,8 @@ export async function runWork(opts, mods) {
     const settle = async (reason, keep, heldResult, goneResult) => {
       const limit = failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined;
       const r = await release(c, reason, keep, limit);
-      if (own === 'held' || r.status === 200) return limit ? 'limited' : heldResult;
+      if (r.status === 200) return limit && r.body?.limit ? 'limited' : heldResult;
+      if (own === 'held') return heldResult;
       if (r.status === 409 && RELEASE_GONE_REASON.test(String(r.body?.reason ?? ''))) return goneResult;
       log(`${workerId}: ${c.taskId} launch ${c.launchId.slice(0, 8)} is unconfirmed: neither status nor the release could confirm who holds it; counted as a failure`);
       return 'unconfirmed';

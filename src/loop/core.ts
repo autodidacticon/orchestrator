@@ -55,7 +55,9 @@ export interface OrchestratorCore {
    * The final start boundary of a pool hold: when the launch's pool is exhausted, end the launch and return its task to
    * `unstarted` in one transaction, spending no attempt, and answer true. See specs/scheduling-policy "Exhausted pool holds new launches".
    */
-  releaseHeldLaunch(launch: Launch): boolean;
+  releaseHeldLaunch(launch: Launch, atFirstStart?: boolean): boolean;
   /** Whether the launch's pool is exhausted now; the start rule `releaseHeldLaunch` and a runner's `admit` share. */
   launchHeld(launch: Launch): boolean;
+  /** `releaseHeldLaunch` without re-deciding the hold: for a start the runner already refused, whose hold may have expired since. */
+  withholdLaunch(launch: Launch, atFirstStart?: boolean): boolean;
 }

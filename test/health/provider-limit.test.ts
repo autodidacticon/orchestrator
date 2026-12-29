@@ -179,16 +179,49 @@ describe('a pull worker that releases on a provider limit', () => {
     expect((await h.orch.claim({ workerId: 'w2', taskId: 'A' })).status).toBe(200);
   });
 
-  it('a native begin receipt on a pool that ran out is settled uncharged and answers hold', async () => {
+  it('a row claimed after the hold sweep took its snapshot is not ended or withheld', async () => {
     const h = harness(graphOf(task('A')), { capacity: 1, ...pull });
     await h.orch.tick();
+    const snapshot = h.store.listLaunches({ status: 'claimable' })[0]!;
     const c = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
-    const launchId = String(c.body['launchId']);
-    const token = String(c.body['token']);
     markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 600_000, reason: 'usage limit reached' }, h.now.value);
-    expect(h.orch.dispatchReceipt(launchId, token, 'begin', undefined).body).toMatchObject({ action: 'hold' });
+    expect(h.orch.releaseHeldLaunch(snapshot)).toBe(false);
+    expect(h.store.getLaunch(String(c.body['launchId']))).toMatchObject({ status: 'live' });
+    expect(h.orch.entry('A').status.kind).toBe('running');
+  });
+
+  it('a release that records a limit says so in its answer, and one that does not says nothing', async () => {
+    const h = harness(graphOf(task('A'), task('B')), { capacity: 2, ...pull });
+    await h.orch.tick();
+    const a = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
+    const plain = await h.orch.release(String(a.body['launchId']), 'busy');
+    expect(plain.body).not.toHaveProperty('limit');
+    const b = await h.orch.claim({ workerId: 'w1', taskId: 'B' });
+    const limited = await h.orch.release(String(b.body['launchId']), 'limit', { limit: { detail: 'usage limit reached', resetAfterMs: 60_000 } });
+    expect(limited.body).toMatchObject({ limit: { pool: 'claude-code', resetAt: h.now.value + 60_000 } });
+  });
+
+  it('a parked launch of a held pool is pending, not claimable, in the preview and status even before the sweep runs', async () => {
+    const h = harness(graphOf(task('A')), { capacity: 1, ...pull });
+    await h.orch.tick();
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 30_000, reason: 'usage limit reached' }, h.now.value);
+    const preview = await h.orch.previewClaims({ workerId: 'w1' });
+    expect(preview.body).toMatchObject({ verdict: 'standby', counts: { claimable: 0, preparing: 1 } });
+    expect(h.orch.status().workByKind['claude-code']).toMatchObject({ verdict: 'standby' });
+  });
+
+  it('a pull worker that asks to begin after its claim is told to hold when the pool ran out meanwhile, and to spawn otherwise', async () => {
+    const h = harness(graphOf(task('A'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 2, ...pull });
+    await h.orch.tick();
+    const a = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
+    const b = await h.orch.claim({ workerId: 'w2', taskId: 'B' });
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 600_000, reason: 'usage limit reached' }, h.now.value);
+    expect(h.orch.dispatchReceipt(String(b.body['launchId']), String(b.body['token']), 'begin', undefined).body).toMatchObject({ action: 'spawn' });
+    const launchId = String(a.body['launchId']);
+    expect(h.orch.dispatchReceipt(launchId, String(a.body['token']), 'begin', undefined).body).toMatchObject({ action: 'hold' });
     expect(h.store.getLaunch(launchId)).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
     expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(h.orch.dispatchReceipt(launchId, String(a.body['token']), 'begin', undefined).body).toMatchObject({ action: 'hold' });
   });
 
   it('two held tasks with overlapping scopes reenter admission one at a time after the reset', async () => {

@@ -115,7 +115,11 @@ async function dispatch($, job, offer) {
   try {
     if (job !== run) return await release('Stopped before native spawn')
     const receipt = await operator($, job.repo, 'dispatch_receipt', { launchId: claim.launchId, token: claim.token, operation: 'begin' })
-    if (receipt.action === 'hold') return
+    if (receipt.action === 'hold') {
+      pending.delete(offer.offerId)
+      await savePending($, job)
+      return
+    }
     if (receipt.action !== 'spawn') {
       // A lost spawn response is never permission to create another child. The host task
       // roster exposes the worker type and the spawning plugin even during its first turn.

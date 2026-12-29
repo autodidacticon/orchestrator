@@ -149,11 +149,15 @@ A death diagnosed `providerLimit` SHALL mark its pool exhausted until the reset 
 - **THEN** the `codex` task launches, no further `claude-code` task launches until the reset, and held tasks launch at the next tick after it
 
 ### Requirement: A held pool is enforced at every start boundary
-Every path that starts or hands out a launch SHALL decide the hold on the pool it would execute on, a negotiated target's when bound: claims, previews, offers, prepared spawn, recovery relaunch. The final spawn SHALL check again directly before the process exists, and a native first-start receipt SHALL settle alike; on a held pool, end the launch and return its task to `unstarted` with no attempt spent.
+Every path that starts or hands out a launch SHALL decide the hold on the pool it would execute on, a negotiated target's when bound: claims, previews, offers, prepared spawn, recovery relaunch. The final spawn SHALL check again directly before the process exists, and a native or pull worker's first-start receipt, asked after its setup, SHALL settle alike; on a held pool, end the launch and return its task to `unstarted` with no attempt spent.
 
 #### Scenario: Pool exhausted between admission and spawn
 - **WHEN** a prepared launch's pool becomes exhausted before the runner spawns it
 - **THEN** the launch ends as `poolExhausted`, its task is `unstarted` with `attempts` unchanged, and it is admitted again after the reset
+
+#### Scenario: A pull worker begins after its pool ran out
+- **WHEN** a claimed pull worker asks to begin after its setup and its pool is exhausted
+- **THEN** the daemon ends the launch as `poolExhausted` uncharged and answers `hold`, and the worker starts nothing
 
 #### Scenario: A preview names the hold
 - **WHEN** a worker previews claims while the pool of a parked launch's target is exhausted

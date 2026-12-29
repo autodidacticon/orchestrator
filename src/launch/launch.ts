@@ -155,7 +155,7 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
   try {
     started = await runner.spawn(launch, core.agentEnv(launch), () => !core.launchHeld(launch));
   } catch (err) {
-    if (!(err instanceof StartRefused) || !core.releaseHeldLaunch(launch)) throw err;
+    if (!(err instanceof StartRefused) || !core.withholdLaunch(launch)) throw err;
     await core.workspace.remove(launch).catch(() => undefined);
     return store.getLaunch(launchId) ?? launch;
   }
