@@ -50,7 +50,10 @@ export function refusedOperator(mode: RefusedMode = 'once'): ScriptedOperator {
       if (r.isError || !r.json) throw new Error(`get_issue_comments: ${r.text}`);
       for (const c of r.json['comments'] as Array<{ id: string; url: string; body: string; author: { login: string } }>) {
         if (c.author.login === 'orchestrator-bot') continue;
-        if (mode !== 'repeat' && seen.has(c.id)) continue;
+        if (seen.has(c.id)) {
+          if (mode === 'repeat') s.message(`Again: ${c.author.login} answered T1 but may not answer by comment: ${c.url}`);
+          continue;
+        }
         seen.add(c.id);
         const identity = mode === 'typed' ? {} : mode === 'partial' ? { author: c.author.login } : { author: c.author.login, commentId: c.id };
         const relayed = await s.call('answer', { task: ISSUE, text: c.body, repo: s.repo, ...identity });
