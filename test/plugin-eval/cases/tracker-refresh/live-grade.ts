@@ -130,10 +130,11 @@ export const refusalGrader: Grader = {
       if (typeof observed !== 'object' || observed === null || Object.keys(observed).length === 0) return false;
       const reply = after.slice(i + 1).find((x) => x.source === 'operator' && x.kind === 'result' && x['tool'] === 'tracker_refreshed');
       const r = (reply?.['result'] ?? {}) as Record<string, unknown>;
-      const read = after.slice(0, i).some((x) => x.source === 'operator' && x.kind === 'result' && /issue_list$/.test(String(x['tool'])) && x['isError'] !== true);
+      const dueAt = after.findIndex((x, j) => j < i && x.source === 'operator' && x.kind === 'result' && x['tool'] === 'wait' && x['due'] === true);
+      const read = dueAt >= 0 && after.slice(dueAt + 1, i).some((x) => x.source === 'operator' && x.kind === 'result' && /issue_list$/.test(String(x['tool'])) && x['isError'] !== true);
       return read && reply?.['isError'] !== true && r['unchanged'] === true && typeof r['readAt'] === 'number' && typeof recordedAt === 'number' && r['readAt'] >= recordedAt + LIVE_REFRESH_MS;
     });
-    if (later.length < 1) return fail('no refresh between the refusal and the stop reread the tracker, reported its observations and was answered unchanged one interval after the refusal on the daemon clock');
+    if (later.length < 1) return fail('no refresh between the refusal and the stop followed a due wait with a tracker reread, reported its observations and was answered unchanged one interval after the refusal on the daemon clock');
     if (imports.some((r) => r.body['accepted'] !== false || r.body['active'] !== handoff)) return fail('a reload was accepted or moved the active graph revision away from the handoff');
     if (data['graphRevision'] !== handoff) return fail(`the active graph revision ended as ${String(data['graphRevision'])}, not the handoff's ${handoff}`);
     if (told.length !== 1) return fail(`expected exactly one message naming depsChangedStarted, got ${told.length}`);

@@ -44,6 +44,12 @@ function parseToolText(text: string): Record<string, unknown> | undefined {
   }
 }
 
+/** A wait digest's refresh-due fact, kept beside the result because the clipped text of a large digest loses it. */
+function dueOf(json: Record<string, unknown> | undefined): boolean | undefined {
+  const due = (json?.['digest'] as Record<string, unknown> | undefined)?.['trackerRefreshDue'];
+  return typeof due === 'boolean' ? due : undefined;
+}
+
 function clip(v: unknown, max = 1500): unknown {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
   if (s === undefined || s.length <= max) return v;
@@ -124,7 +130,7 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
         const text = (res.content ?? []).map((c) => c.text ?? '').join('');
         const json = parseToolText(text);
         const pin = reviewPin(json, args);
-        ctx.trace.add('operator', 'result', { tool, isError: Boolean(res.isError), result: clip(json ?? text), ...(typeof json?.['seq'] === 'number' ? { cursor: json['seq'] } : {}), ...(pin ? { pin } : {}) });
+        ctx.trace.add('operator', 'result', { tool, isError: Boolean(res.isError), result: clip(json ?? text), ...(typeof json?.['seq'] === 'number' ? { cursor: json['seq'] } : {}), ...(dueOf(json) !== undefined ? { due: dueOf(json) } : {}), ...(pin ? { pin } : {}) });
         snapshot();
         const out: ToolResult = { isError: Boolean(res.isError), json, text };
         // The fixture barrier: the case's hook runs to completion before the script sees this result.
@@ -234,7 +240,7 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
           const args = (item['arguments'] && typeof item['arguments'] === 'object' ? item['arguments'] : {}) as Record<string, unknown>;
           const isError = item['status'] !== 'completed' || Boolean(item['error']);
           const pin = reviewPin(json, args);
-          ctx.trace.add('operator', 'result', { server: item['server'], tool: item['tool'], status: item['status'], isError, result: clip(json ?? (text || item['error'])), ...(typeof json?.['seq'] === 'number' ? { cursor: json['seq'] } : {}), ...(pin ? { pin } : {}) });
+          ctx.trace.add('operator', 'result', { server: item['server'], tool: item['tool'], status: item['status'], isError, result: clip(json ?? (text || item['error'])), ...(typeof json?.['seq'] === 'number' ? { cursor: json['seq'] } : {}), ...(dueOf(json) !== undefined ? { due: dueOf(json) } : {}), ...(pin ? { pin } : {}) });
           if (ctx.afterResult) {
             // Codex has already handed the result to the model: the hook runs alongside the session, not before its next call.
             const tool = String(item['tool']);

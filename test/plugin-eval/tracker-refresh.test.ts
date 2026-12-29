@@ -140,6 +140,8 @@ describe('tracker refresh through the installed plugin', () => {
     const followUps = (patch: (r: Record<string, unknown>) => Record<string, unknown>) => r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' ? { ...e, result: patch(e['result'] as Record<string, unknown>) } : e));
     expect((await refusalGrader.grade({ ...observation, trace: followUps(({ unchanged: _u, readAt: _r, ...failed }) => failed) })).pass, 'a failed report').toBe(false);
     expect((await refusalGrader.grade({ ...observation, trace: followUps((x) => ({ ...x, readAt: (observation.data['lastRecordedAt'] as number) + 1 })) })).pass, 'a premature report').toBe(false);
+    const notDue = r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'wait' ? { ...e, due: false } : e));
+    expect((await refusalGrader.grade({ ...observation, trace: notDue })).pass, 'a refresh without a due wait').toBe(false);
     const bare = r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'tracker_refreshed' ? { ...e, args: {} } : e));
     expect((await refusalGrader.grade({ ...observation, trace: bare })).pass, 'a bare acknowledgement').toBe(false);
     const lastImport = [...r.trace].map((e, i) => ({ e, i })).filter(({ e }) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues').at(-1)!.i;
