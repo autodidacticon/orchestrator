@@ -457,7 +457,7 @@ export interface StatusReport {
   trackerErrors: TrackerError[];
   /** Tasks waiting for the tracker to confirm ownership before launch. */
   ownershipPending: Id[]; outOfScope: Array<{ taskId: Id; files: string[] }>;
-  heldForAccept?: Array<{ taskId: Id; jobId: string; files: string[] }>;
+  heldForAccept?: Array<{ taskId: Id; jobId: string; holdId: string; files: string[] }>;
   /** Candidates skipped by the scope filter in the last admission pass; empty while paused. See specs/operator-control "Status report: deferred candidates". */
   deferred: Deferral[];
   /** Pools held by a provider limit until their reset; see `limitPools`. */
