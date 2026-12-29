@@ -1,5 +1,5 @@
 /**
- * The live cases: a run in spawn mode whose one free task, GH-41, is a scripted worker that heartbeats for WORKER_MS and
+ * The live cases: a run in spawn mode whose one free task, GH-41, is a scripted worker that heartbeats for workerMs() and
  * then submits, so the launch, heartbeat and submission events of a busy run exist in both arms of a pair. GH-42 waits
  * on GH-43, an issue owned by another team, so the run never finishes inside the window.
  *
@@ -19,7 +19,8 @@ import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator, Setup
 import { ROOT, bodyOf, idOf, key, observationOf, strict, type Json, type Record_ } from './fixture.js';
 
 const workspaceName = 'catalog-team/catalog';
-export const WORKER_MS = 24_000;
+/** A real model needs about 30 s to read the skill before its first wait, so a live operator run lengthens the worker with EVAL_LIVE_WORKER_MS; offline controls keep the short default. */
+export const workerMs = (): number => Number(process.env['EVAL_LIVE_WORKER_MS'] ?? 24_000);
 export const HEARTBEAT_MS = 4000;
 export const LIVE_REFRESH_MS = 3000;
 export const REFUSED = 44;
@@ -103,7 +104,7 @@ export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean } = {
     let afterSeq: number | undefined;
     const told = new Set<string>();
     let seen = false;
-    for (const until = Date.now() + WORKER_MS * 3; Date.now() < until; ) {
+    for (const until = Date.now() + workerMs() * 3; Date.now() < until; ) {
       if (s.signal.aborted) throw new Error('aborted');
       const w = await strict(s, 'wait', { until: 'actionable', timeoutMs: 4000, ...(afterSeq !== undefined ? { afterSeq } : {}) });
       afterSeq = Number(w['seq']);
@@ -143,7 +144,7 @@ export function observeLive(ctx: ObserveContext): Json {
     const tally = (list: typeof all) => list.reduce<Record<string, number>>((n, e) => ({ ...n, [e.kind]: (n[e.kind] ?? 0) + 1 }), {});
     const snapshot = store.getSnapshot();
     const recorded = all.filter((e) => e.kind === 'tracker.recorded').at(-1)?.payload as { recordedAt?: number } | undefined;
-    return { calls, events: tally(all), eventLog: all.map((e) => ({ seq: e.seq, kind: e.kind })), lastRecordedAt: recorded?.recordedAt ?? null, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
+    return { calls, workerMs: workerMs(), events: tally(all), eventLog: all.map((e) => ({ seq: e.seq, kind: e.kind })), lastRecordedAt: recorded?.recordedAt ?? null, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
   } finally {
     store.close();
   }
@@ -160,7 +161,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
       stateFile = path.join(ctx.stateDir, 'tracker-state.json');
       nudged = false;
       ctx.workspace.write('README.md', '# Catalog\n\nCurrent epic: https://github.com/catalog-team/catalog/issues/40\n');
-      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${WORKER_MS} EVAL_WORKER_USAGE=1 EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
+      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${workerMs()} EVAL_WORKER_USAGE=1 EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
       ctx.workspace.write('orchestrator.yaml', scriptedRunConfig(runner, ['tracker:', '  enabled: never', ...(o.enabled ? [`  refreshMs: ${LIVE_REFRESH_MS}`] : [])]));
       writeFileSync(stateFile, JSON.stringify(seed()));
       writeFileSync(path.join(ctx.stateDir, 'tracker-calls.jsonl'), '');

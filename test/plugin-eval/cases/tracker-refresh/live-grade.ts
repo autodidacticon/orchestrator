@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { Grader, Observation, Usage } from '../../types.js';
 import { coordinatorCalls } from './grade.js';
-import { LIVE_REFRESH_MS, WORKER_MS } from './live.js';
+import { LIVE_REFRESH_MS, workerMs } from './live.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
@@ -47,7 +47,8 @@ export const replayGrader = (enabled: boolean): Grader => ({
     if ((calls['import_issues'] ?? 0) !== 0) return fail(`the evaluated operator imported ${calls['import_issues']} times over an unchanged tracker`);
     const missing = ['launch.usage', 'launch.notice', 'agent.report'].filter((k) => (events[k] ?? 0) < 1);
     if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the cursors the operator's waits covered (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
-    if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
+    const worker = Number(data['workerMs'] ?? workerMs());
+    if (window === undefined || window < worker * 0.5 || window > worker * 1.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${worker} ms worker`);
     const replies = answersOf(trace, 'tracker_refreshed');
     const unchanged = replies.filter((r) => !r.isError && r.body['unchanged'] === true).length;
     const observed = (data['tracker'] as { observed?: unknown } | undefined)?.observed;
