@@ -350,8 +350,8 @@ describe('verifier.protectedPaths', () => {
     expect((await post('/v1/tasks/T1/accept-held', body)).status).toBe(200);
   }, 90_000);
 
-  it('keeps requiring the operator token for a persisted hold after the protected-path list is emptied', async () => {
-    await slice(EDIT, { protectedPaths: PROTECTED });
+  it('keeps requiring the operator token for a persisted hold after the protected-path list is emptied, with no operator token configured', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED, tokens: 'none' });
     await waitHeld();
     const hold = holdOf();
     (h!.orch.config.verifier.protectedPaths as string[]).length = 0;
