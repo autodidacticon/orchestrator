@@ -18,7 +18,7 @@ import { SqliteStore } from '../../src/state/sqlite.js';
 import type { Launch, VerifierJob } from '../../src/state/store.js';
 import { VERIFIER_ERROR } from '../../src/verifier/loop.js';
 import { RemoteVerifierBackend } from '../../src/verify/remote.js';
-import { gitIn, makeRepo, makeSlice, single, type SliceHarness, scriptedAgent, tsxLoader } from './harness.js';
+import { gitIn, makeRepo, makeSlice, single, type SliceHarness, scriptedCommand } from './harness.js';
 
 /** A verify job route takes its job token in `X-Orch-Job-Token` (GH-34); any other route takes a token as its bearer. */
 function tokenHeader(route: string, token: string | undefined): Record<string, string> {
@@ -1066,7 +1066,7 @@ function runDaemon(config: string[]): Daemon {
   const root = fresh();
   const repo = realpathSync(makeRepo(root));
   const bare = path.join(root, 'origin.git');
-  const lines = [`runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`, 'tickIntervalMs: 100', 'leaseTtlMs: 8000', 'retryWindowMs: 10000', 'capacity: 1', ...config.map((l) => l.replace('{bare}', bare))];
+  const lines = [`runnerCommand: ${JSON.stringify(scriptedCommand)}`, 'tickIntervalMs: 100', 'leaseTtlMs: 8000', 'retryWindowMs: 10000', 'capacity: 1', ...config.map((l) => l.replace('{bare}', bare))];
   writeFileSync(path.join(repo, 'orchestrator.yaml'), `${lines.join('\n')}\n`);
   gitIn(repo, 'add', 'orchestrator.yaml');
   gitIn(repo, 'commit', '-q', '-m', 'config');

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { composeOpenCodeCommand, OpenCodeRunner, openCodePermission, type OpenCodeSettings } from '../../src/runner/opencode.js';
 import { DEFAULT_OPENCODE_COMMAND } from '../../src/runner/command.js';
 import type { Launch } from '../../src/state/store.js';
-import { agentFailuresFile, loopDiagnostics, makeSlice, type SliceHarness, tsxLoader } from '../slice/harness.js';
+import { agentFailuresFile, loopDiagnostics, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from '../slice/harness.js';
 // @ts-expect-error a plain .mjs host script without type declarations
 import { codexThreadId, DEFAULT_GAP_AFTER_MS, DEFAULT_MAX_SILENCE_MS, launchState, makeAdapter, noteEveryMs, packageModules, parseWorkArgs, renewEveryMs, silenceClock, silenceLimitMs, startRenewal, stopVerdict, watchVerdict, workerPreamble } from '../../hosts/codex/bin/work.mjs';
 
@@ -82,7 +82,7 @@ function binDir(h: SliceHarness): string {
   const dir = path.join(h.dir, 'bin');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'fake-opencode.mjs'), FAKE);
-  writeFileSync(path.join(dir, 'opencode'), `#!/bin/sh\nexec node --import ${tsxLoader} ${path.join(dir, 'fake-opencode.mjs')} "$@"\n`, { mode: 0o755 });
+  writeFileSync(path.join(dir, 'opencode'), `#!/bin/sh\nexec ${tsxCommand(path.join(dir, 'fake-opencode.mjs'))} "$@"\n`, { mode: 0o755 });
   return dir;
 }
 

@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { defaultConfig } from '../../src/config.js';
 import { childEnv, clearWithheldStoreUrls, isolationEnv, LIBPQ_VARS, postgresInputsWithoutKind, resetEnvPolicy, setEnvPolicy, setStoreWithholding, storeWithholding, storeWithholdingFor, withholdStoreUrl, withoutStore } from '../../src/runs/childEnv.js';
 import { type Resolved, storeReportOf } from '../../src/runs/resolve.js';
-import { makeSlice, scriptedAgent, single, tsxLoader, type SliceHarness } from '../slice/harness.js';
+import { makeSlice, scriptedCommand, single, type SliceHarness } from '../slice/harness.js';
 
 const URL = 'postgresql://orch:pw-Zq9-s3cret@db.example:5432/orch';
 
@@ -120,7 +120,7 @@ describe('child environments carry no store connection', () => {
       realVerifier: true,
       config: {
         checkCommand: `env > ${checkOut}`,
-        runnerCommand: `env > ${agentOut} && node --import ${tsxLoader} ${scriptedAgent} {briefJson}`,
+        runnerCommand: `env > ${agentOut} && ${scriptedCommand}`,
       },
     });
     await h.orch.tick();

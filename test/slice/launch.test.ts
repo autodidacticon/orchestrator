@@ -4,10 +4,11 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OPENSPEC_CHANGE_RULE } from '../../src/brief/compose.js';
 import { recover } from '../../src/launch/recovery.js';
+import { shQuote } from '../../src/runner/agy.js';
 import { DEFAULT_OPENCODE_COMMAND, OpenCodeRunner } from '../../src/runner/opencode.js';
 import { pidAlive } from '../../src/runner/subprocess.js';
 import { commitTrailers } from '../../src/workspace/git.js';
-import { gitIn, makeRepo, makeSlice, scriptedAgent, single, tsxLoader, type SliceHarness } from './harness.js';
+import { gitIn, makeRepo, makeSlice, scriptedAgent, scriptedCommand, single, tsxLoader, type SliceHarness } from './harness.js';
 
 let h: SliceHarness | undefined;
 afterEach(async () => {
@@ -65,7 +66,7 @@ describe('slice: launch, API, recovery', () => {
     const bin = path.join(h.dir, 'bin');
     const argvLog = path.join(h.dir, 'opencode-argv.txt');
     mkdirSync(bin);
-    writeFileSync(path.join(bin, 'opencode'), `#!/bin/sh\necho "$@" > ${argvLog}\n[ -n "$OPENCODE_CONFIG_CONTENT" ] || exit 3\nexec ${process.execPath} --import ${tsxLoader} ${scriptedAgent}\n`, { mode: 0o755 });
+    writeFileSync(path.join(bin, 'opencode'), `#!/bin/sh\necho "$@" > ${argvLog}\n[ -n "$OPENCODE_CONFIG_CONTENT" ] || exit 3\nexec ${shQuote(process.execPath)} --import ${shQuote(tsxLoader)} ${shQuote(scriptedAgent)}\n`, { mode: 0o755 });
     const orch = h.orch;
     const runner = new OpenCodeRunner({
       command: () => orch.effective().config.runner.opencode.command ?? DEFAULT_OPENCODE_COMMAND,
@@ -246,7 +247,7 @@ describe('slice: launch, API, recovery', () => {
   // See specs/toolchain-discovery "Runner command composition".
   it('fills the {allowedTools} slot at spawn from the effective list; a rule added through setConfig reaches the next launch only', async () => {
     const graph = 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit, description: d, acceptanceCriteria: [a], effort: low }\n  - { id: T2, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }';
-    h = await makeSlice({ graph, config: { capacity: 1, leaseTtlMs: 60_000, runnerCommand: `echo {allowedTools} > {worktree}/.orchestrator/tools.txt && echo {model} {effort} > {worktree}/.orchestrator/selection.txt && echo "$ORCH_HOME" "\${ORCH_URL:-unset}" "\${ORCH_REPO:-unset}" > {worktree}/.orchestrator/env.txt && node --import ${tsxLoader} ${scriptedAgent} {briefJson}` } });
+    h = await makeSlice({ graph, config: { capacity: 1, leaseTtlMs: 60_000, runnerCommand: `echo {allowedTools} > {worktree}/.orchestrator/tools.txt && echo {model} {effort} > {worktree}/.orchestrator/selection.txt && echo "$ORCH_HOME" "\${ORCH_URL:-unset}" "\${ORCH_REPO:-unset}" > {worktree}/.orchestrator/env.txt && ${scriptedCommand}` } });
     expect(h.orch.configReport().config.allowedTools.applied).toBe(true);
     await h.orch.tick();
     const l1 = h.launchOf('T1');

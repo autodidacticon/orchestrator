@@ -14,7 +14,7 @@ import { pidAlive } from '../../src/runner/subprocess.js';
 import { daemonCommand, health } from '../../src/runs/lifecycle.js';
 import { readDaemonJson, runPaths } from '../../src/runs/runDir.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
-import { gitIn, makeRepo, scriptedAgent, tsxLoader } from './harness.js';
+import { gitIn, makeRepo, scriptedCommand } from './harness.js';
 
 let dirs: string[] = [];
 let children: ChildProcess[] = [];
@@ -47,7 +47,7 @@ interface Daemon {
 function runDaemon(config: string[]): Daemon {
   const home = fresh();
   const repo = realpathSync(makeRepo(fresh()));
-  const lines = [`runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`, 'tickIntervalMs: 100', 'leaseTtlMs: 8000', 'retryWindowMs: 10000', 'capacity: 1', ...config];
+  const lines = [`runnerCommand: ${JSON.stringify(scriptedCommand)}`, 'tickIntervalMs: 100', 'leaseTtlMs: 8000', 'retryWindowMs: 10000', 'capacity: 1', ...config];
   writeFileSync(path.join(repo, 'orchestrator.yaml'), `${lines.join('\n')}\n`);
   gitIn(repo, 'add', 'orchestrator.yaml');
   gitIn(repo, 'commit', '-q', '-m', 'config');

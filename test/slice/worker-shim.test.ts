@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { cloneDirFor } from '../../src/worker/clone.js';
-import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
+import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
@@ -79,7 +79,7 @@ describe('slice: the worker loop with an agent that reports through the shim', (
     const w = startLoop(h, {
       POD_NAME: 'w-1',
       ORCH_WORKER_AGENT: 'command',
-      ORCH_WORKER_COMMAND: `node --import ${tsxLoader} ${mcpReportAgent} {mcpConfig} {briefJson} {taskId}`,
+      ORCH_WORKER_COMMAND: `${tsxCommand(mcpReportAgent)} {mcpConfig} {briefJson} {taskId}`,
       ORCH_WORKER_CACHE: cache,
       ORCH_WORKER_MAX_LAUNCHES: '1',
       AGENT_LOG: agentLog,

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { CodexRunner, composeCodexCommand, type CodexSettings } from '../../src/runner/codex.js';
 import { DEFAULT_CODEX_COMMAND } from '../../src/runner/command.js';
 import type { Launch } from '../../src/state/store.js';
-import { agentFailuresFile, fakeCodex, loopDiagnostics, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
+import { agentFailuresFile, fakeCodex, loopDiagnostics, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from './harness.js';
 // @ts-expect-error a plain .mjs host script without type declarations
 import { parseWorkArgs, stopVerdict, workerPreamble } from '../../hosts/codex/bin/work.mjs';
 
@@ -38,7 +38,7 @@ const graph = `nodes:
 function binDir(h: SliceHarness, missing = false): string {
   const dir = path.join(h.dir, 'bin');
   mkdirSync(dir, { recursive: true });
-  const body = missing ? '#!/bin/sh\necho "codex: command not found" >&2\nexit 127\n' : `#!/bin/sh\nexec node --import ${tsxLoader} ${fakeCodex} "$@"\n`;
+  const body = missing ? '#!/bin/sh\necho "codex: command not found" >&2\nexit 127\n' : `#!/bin/sh\nexec ${tsxCommand(fakeCodex)} "$@"\n`;
   writeFileSync(path.join(dir, 'codex'), body, { mode: 0o755 });
   return dir;
 }

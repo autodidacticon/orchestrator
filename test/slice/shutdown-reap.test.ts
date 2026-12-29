@@ -16,7 +16,7 @@ import { daemonCommand, health } from '../../src/runs/lifecycle.js';
 import { readDaemonJson, runPaths } from '../../src/runs/runDir.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import type { Launch } from '../../src/state/store.js';
-import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
+import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand } from './harness.js';
 
 const termAgent = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../agents/term-agent.ts');
 
@@ -100,7 +100,7 @@ describe('reaping shutdown with agents that ignore SIGTERM', () => {
     agentDirs.push(agents);
     const h = await makeSlice({
       graph: graphOf(['T1', 'T2', 'T3']),
-      config: { capacity: 3, leaseTtlMs: 60_000, runnerCommand: `node --import ${tsxLoader} ${termAgent} ${agents} {launchId}` },
+      config: { capacity: 3, leaseTtlMs: 60_000, runnerCommand: `${tsxCommand(termAgent)} ${agents} {launchId}` },
     });
     slices.push(h);
     const reader = new ClaudeCodeRunner({ command: 'true', logDir: path.join(h.config.dataDir, 'logs'), retryWindowMs: 1000 });
@@ -126,7 +126,7 @@ describe('reaping shutdown with agents that ignore SIGTERM', () => {
     const agents = fresh();
     agentDirs.push(agents);
     const repo = realpathSync(makeRepo(fresh()));
-    const lines = [`runnerCommand: "node --import ${tsxLoader} ${termAgent} ${agents} {launchId}"`, 'tickIntervalMs: 100', 'leaseTtlMs: 60000', 'retryWindowMs: 10000', 'capacity: 5'];
+    const lines = [`runnerCommand: ${JSON.stringify(`${tsxCommand(termAgent)} ${agents} {launchId}`)}`, 'tickIntervalMs: 100', 'leaseTtlMs: 60000', 'retryWindowMs: 10000', 'capacity: 5'];
     writeFileSync(path.join(repo, 'orchestrator.yaml'), `${lines.join('\n')}\n`);
     gitIn(repo, 'add', 'orchestrator.yaml');
     gitIn(repo, 'commit', '-q', '-m', 'config');

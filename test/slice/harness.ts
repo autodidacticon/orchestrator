@@ -10,6 +10,7 @@ import { checkCommandForTask, type Config, type ConfigInput, defaultConfig } fro
 import { FileGraphSource, StaticGraphSource } from '../../src/graph/source.js';
 import { Orchestrator } from '../../src/loop/orchestrator.js';
 import { registerOperatorRoutes } from '../../src/operator/routes.js';
+import { shQuote } from '../../src/runner/agy.js';
 import { CodexRunner } from '../../src/runner/codex.js';
 import { DEFAULT_CODEX_COMMAND } from '../../src/runner/command.js';
 import { pidAlive, SubprocessRunner } from '../../src/runner/subprocess.js';
@@ -26,8 +27,19 @@ export const scriptedAgent = path.resolve(here, '../agents/scripted.ts');
 /** Absolute loader path: the agent runs with the worktree as cwd, where `tsx` cannot be resolved. */
 export const tsxLoader = path.resolve(here, '../../node_modules/tsx/dist/loader.mjs');
 export const fakeCodex = path.resolve(here, '../agents/fake-codex.ts');
+
+/**
+ * The shell words that run a TypeScript file under the tsx loader. Runner commands and agent scripts go through
+ * `/bin/sh`, so each absolute path is one quoted word: a checkout whose path holds a space or a quote still runs.
+ */
+export function tsxCommand(file: string): string {
+  return `node --import ${shQuote(tsxLoader)} ${shQuote(file)}`;
+}
+
+/** The scripted agent as a runner command. */
+export const scriptedCommand = `${tsxCommand(scriptedAgent)} {briefJson}`;
 /** The real Codex template with the fake standing in for the `codex` executable, so no codex is needed on PATH. */
-export const fakeCodexCommand = DEFAULT_CODEX_COMMAND.replace(/^codex /, `node --import ${tsxLoader} ${fakeCodex} `);
+export const fakeCodexCommand = DEFAULT_CODEX_COMMAND.replace(/^codex /, `${tsxCommand(fakeCodex)} `);
 
 /** Publishes the sealed sha without touching git; the real verifier is group 4. */
 export class PassthroughVerifier implements VerifierBackend {
@@ -109,7 +121,7 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
     maxWaitMs: 60_000,
     retryWindowMs: 3000,
     checkCommand: 'true',
-    runnerCommand: `node --import ${tsxLoader} ${scriptedAgent} {briefJson}`,
+    runnerCommand: scriptedCommand,
     graphPath: path.join(dataDir, 'graph.yaml'),
     ...opts.config,
     // A codex slice: launches run the Codex runner with the fake as `runner.codex.command`.

@@ -13,7 +13,7 @@ import { pidAlive } from '../../src/runner/subprocess.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import type { Entry } from '../../src/state/status.js';
 import { commitTrailers } from '../../src/workspace/git.js';
-import { freePort, gitIn, makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { freePort, gitIn, makeRepo, scriptedCommand, tsxLoader } from '../slice/harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const mainTs = path.resolve(here, '../../src/main.ts');
@@ -108,7 +108,7 @@ export async function setupCrashRun(opts: CrashRunOptions = {}): Promise<CrashRu
       'leaseTtlMs: 8000',
       'retryWindowMs: 2500',
       'checkCommand: "true"',
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'tracker:',
       '  enabled: always',
       // The scripted agent logs its pid to ORCH_PIDLOG, which reaches it only through the runner allowlist (GH-36).

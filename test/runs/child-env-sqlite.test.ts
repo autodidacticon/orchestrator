@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { LIBPQ_VARS } from '../../src/runs/childEnv.js';
 import { daemonCommand, health } from '../../src/runs/lifecycle.js';
 import { readDaemonJson, runPaths } from '../../src/runs/runDir.js';
-import { gitIn, makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { gitIn, makeRepo, scriptedCommand } from '../slice/harness.js';
 
 /** Values that occur nowhere else, so a match can only come from the variable. */
 const PASSWORD = 'pw-Orc115-Vq8zT';
@@ -78,7 +78,7 @@ function start(opts: { store?: string[]; env: Record<string, string> }): Run {
     'leaseTtlMs: 600000',
     'capacity: 1',
     `checkCommand: "env > ${checkOut}"`,
-    `runnerCommand: "env > ${agentOut} && node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+    `runnerCommand: ${JSON.stringify(`env > ${agentOut} && ${scriptedCommand}`)}`,
     ...(opts.store ?? []),
     '',
   ];

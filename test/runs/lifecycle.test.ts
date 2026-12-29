@@ -6,7 +6,7 @@ import { pidAlive } from '../../src/runner/subprocess.js';
 import { daemonState, health, listRuns, reviveDaemon, startDaemon, stopDaemon } from '../../src/runs/lifecycle.js';
 import { cleanExit, describeExit, ensureRunDir, exitStoreFields, readDaemonJson, resolveRepoPath, resolveRunConfig, runDirFor, runPaths, writeDaemonJson } from '../../src/runs/runDir.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
-import { makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { makeRepo, scriptedCommand } from '../slice/harness.js';
 
 let dirs: string[] = [];
 let env: NodeJS.ProcessEnv;
@@ -20,7 +20,7 @@ function fresh(): string {
 
 function configFor(repo: string, extra: Record<string, string | number> = {}): void {
   const lines = [
-    `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+    `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
     'checkCommand: "true"',
     'tickIntervalMs: 150',
     'leaseTtlMs: 8000',

@@ -19,7 +19,7 @@ import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { agentFailures, agentFailuresFile, fakeCodex, loopDiagnostics, makeSlice, type SliceHarness, tsxLoader } from '../../slice/harness.js';
+import { agentFailures, agentFailuresFile, fakeCodex, loopDiagnostics, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from '../../slice/harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const workMjs = path.resolve(here, '../../../hosts/codex/bin/work.mjs');
@@ -51,7 +51,7 @@ const names = ${JSON.stringify(WATCHED)};
 writeFileSync(${JSON.stringify(captures)} + '/' + process.ppid + '.json', JSON.stringify(Object.fromEntries(names.map((k) => [k, process.env[k] ?? null]))));
 `;
   writeFileSync(path.join(bin, 'dump-env.mjs'), dump);
-  writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\nnode ${path.join(bin, 'dump-env.mjs')} || exit 1\nexec node --import ${tsxLoader} ${fakeCodex} "$@"\n`, { mode: 0o755 });
+  writeFileSync(path.join(bin, 'codex'), `#!/bin/sh\nnode ${path.join(bin, 'dump-env.mjs')} || exit 1\nexec ${tsxCommand(fakeCodex)} "$@"\n`, { mode: 0o755 });
   return { bin, captures };
 }
 

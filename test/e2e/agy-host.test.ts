@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { formatAgyBriefEnvelope } from '../../src/index.js';
 import { stopDaemon } from '../../src/runs/lifecycle.js';
-import { gitIn, makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { gitIn, makeRepo, scriptedCommand } from '../slice/harness.js';
 
 const enabled = process.env['ORCH_E2E_AGY_HOST'] === '1';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -55,7 +55,7 @@ describe.skipIf(!enabled || !preflight.ok)('e2e: Antigravity (agy) operator host
       [
         'checkCommand: "true"',
         'capacity: 2',
-        `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+        `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
         'runner:',
         '  mode: spawn',
         '  confirmProfile: false',

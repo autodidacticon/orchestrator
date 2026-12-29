@@ -13,7 +13,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { daemonCommand, health } from '../../src/runs/lifecycle.js';
 import { readDaemonJson, runIdFor, runIdForOrigin, runPaths } from '../../src/runs/runDir.js';
 import { adminClient, dropRun, pgAvailable, pgSkipReason, stopTestPostgres, TEST_SCHEMA, testDatabase } from '../state/pg-db.js';
-import { freePort, gitIn, makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { freePort, gitIn, makeRepo, scriptedCommand } from '../slice/harness.js';
 
 const PASSWORD = 'pw-Orc87-s3cret';
 
@@ -293,7 +293,7 @@ describe.skipIf(!pgAvailable)('deployment identity on store.kind postgres', () =
         'tickIntervalMs: 100',
         'leaseTtlMs: 600000',
         `checkCommand: "env > ${checkOut}"`,
-        `runnerCommand: "env > ${agentOut} && node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+        `runnerCommand: ${JSON.stringify(`env > ${agentOut} && ${scriptedCommand}`)}`,
         'store:',
         '  kind: postgres',
         '  runId: orc87-childenv-' + (opts.urlInFile ? 'file' : 'env'),

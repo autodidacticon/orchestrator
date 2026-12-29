@@ -15,7 +15,7 @@ import { recordDestination } from '../fixtures/destinations/evidence.js';
 import { repoRunId } from '../../src/runs/runDir.js';
 import { setRunId } from '../../src/state/store.js';
 import { cloneDirFor, gitOut } from '../../src/worker/clone.js';
-import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
+import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
@@ -305,7 +305,7 @@ describe('slice: the remote worker loop', () => {
     const w = startLoop(h, {
       POD_NAME: 'w-1',
       ORCH_WORKER_AGENT: 'command',
-      ORCH_WORKER_COMMAND: `node --import ${tsxLoader} ${fallbackAgent} {briefJson} {taskId} {launchId}`,
+      ORCH_WORKER_COMMAND: `${tsxCommand(fallbackAgent)} {briefJson} {taskId} {launchId}`,
       ORCH_WORKER_CACHE: cache,
       ORCH_WORKER_MAX_LAUNCHES: '1',
       AGENT_LOG: path.join(f.dir, 'agent.log'),
@@ -352,7 +352,7 @@ describe('slice: the remote worker loop', () => {
     const w = startLoop(h, {
       POD_NAME: 'w-1',
       ORCH_WORKER_AGENT: 'command',
-      ORCH_WORKER_COMMAND: `node --import ${tsxLoader} ${fallbackAgent} {briefJson} {taskId} {launchId}`,
+      ORCH_WORKER_COMMAND: `${tsxCommand(fallbackAgent)} {briefJson} {taskId} {launchId}`,
       ORCH_WORKER_CACHE: cache,
       // Both tasks stay submitted, which holds the idle limit off: the loop ends after its two launches.
       ORCH_WORKER_MAX_LAUNCHES: '2',

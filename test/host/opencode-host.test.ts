@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { WAIT_CAP_MS } from '../../src/operator/mcp-server.js';
 import { listRuns, stopDaemon } from '../../src/runs/lifecycle.js';
-import { gitIn, makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { gitIn, makeRepo, scriptedCommand } from '../slice/harness.js';
 
 const execFileP = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -477,7 +477,7 @@ describe('opencode host', () => {
       const home = mkdtempSync(path.join(tmpdir(), 'orch-oc-op-home-'));
       const base = mkdtempSync(path.join(tmpdir(), 'orch-oc-op-repo-'));
       const repo = realpathSync(makeRepo(base));
-      writeFileSync(path.join(repo, 'orchestrator.yaml'), [`runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`, 'checkCommand: "true"', 'capacity: 1'].join('\n'));
+      writeFileSync(path.join(repo, 'orchestrator.yaml'), [`runnerCommand: ${JSON.stringify(scriptedCommand)}`, 'checkCommand: "true"', 'capacity: 1'].join('\n'));
       gitIn(repo, 'add', 'orchestrator.yaml');
       gitIn(repo, 'commit', '-m', 'orchestrator config');
       // The MCP child inherits OpenCode's whole environment.
