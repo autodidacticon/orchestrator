@@ -13,7 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SqliteStore } from '../../../../src/state/sqlite.js';
 import { trackerOf } from '../../../../src/state/store.js';
-import { shQuote } from '../../../../src/runner/agy.js';
+import { shQuote } from '../../../../src/runner/command.js';
 import { tsxLoader } from '../../../slice/harness.js';
 import { scriptedRunConfig } from '../../scripted.js';
 import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator, SetupContext } from '../../types.js';
