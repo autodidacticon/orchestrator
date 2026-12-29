@@ -2,7 +2,7 @@
 import type { ApiServer } from '../agent/server.js';
 import type { Orchestrator } from '../loop/orchestrator.js';
 import { setTracker, type TrackerRecord, trackerOf } from '../state/store.js';
-import { markTrackerAttempt, markTrackerRead, trackerReadAt, trackerRefreshDue } from '../tracker/index.js';
+import { changedIdentities, type IssueObservation, markTrackerAttempt, markTrackerRead, signaturesOf, trackerReadAt, trackerRefreshDue } from '../tracker/index.js';
 
 export const refreshIsDue = (orch: Orchestrator): boolean => trackerRefreshDue(orch.config, orch.store, orch.now());
 
@@ -23,30 +23,32 @@ export function registerTrackerRefreshRoute(server: ApiServer, orch: Orchestrato
   server.addRoute('POST', /^\/v1\/tracker\/refreshed$/, async (_req, body) => {
     const recorded = trackerOf(orch.store);
     if (!recorded) return { status: 409, body: { ok: false, reason: 'no tracker recorded' } };
-    const observed = observedOf(body['observed']);
-    if (body['failed'] === true) markTrackerAttempt(orch.store, orch.now());
-    else {
-      if (observed) setTracker(orch.store, { ...recorded, observed });
-      markTrackerRead(orch.store, orch.now());
+    if (body['failed'] === true) {
+      markTrackerAttempt(orch.store, orch.now());
+      return { status: 200, body: { ok: true } };
     }
-    return { status: 200, body: { ok: true, readAt: trackerReadAt(orch.store) } };
+    const observed = observedOf(body['observed']);
+    const changed = observed ? changedIdentities(recorded.observed, signaturesOf(observed)) : [];
+    if (changed.length) return { status: 200, body: { ok: true, unchanged: false, changed } };
+    markTrackerRead(orch.store, orch.now());
+    return { status: 200, body: { ok: true, unchanged: true, readAt: trackerReadAt(orch.store) } };
   });
 }
 
-function observedOf(value: unknown): Record<string, string> | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
-  const entries = Object.entries(value);
-  return entries.every(([, v]) => typeof v === 'string') ? (Object.fromEntries(entries) as Record<string, string>) : undefined;
+function observedOf(value: unknown): Record<string, string | IssueObservation> | undefined {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, string | IssueObservation>) : undefined;
 }
 
-/** What an import that names the tracker changed, so a failed import can put the read time back and keep the previous `observed`. */
+/** What an import that names the tracker replaced, so one that fails can put the whole previous record back. */
 export interface TrackerWrite {
   observed?: Record<string, string>;
-  previousAt?: number;
+  before?: TrackerRecord;
 }
 
-/** Records the tracker an import names, without its `observed` values: those are kept only after the import completes, so an operational failure leaves the previous checkpoint and the next refresh looks again. */
-export function recordTracker(orch: Orchestrator, tracker: Omit<TrackerRecord, 'recordedAt'>): TrackerWrite {
+type TrackerInput = Omit<TrackerRecord, 'recordedAt' | 'observed'> & { observed?: Record<string, string | IssueObservation> };
+
+/** Records the tracker an import names, without its `observed` values: those are kept only after the import completes, so an operational failure leaves the previous recipe and checkpoint and the next refresh looks again. */
+export function recordTracker(orch: Orchestrator, tracker: TrackerInput): TrackerWrite {
   const { observed, ...fields } = tracker;
   const before = trackerOf(orch.store);
   const rec = { ...fields, ...(before?.observed ? { observed: before.observed } : {}), recordedAt: orch.now() };
@@ -54,15 +56,14 @@ export function recordTracker(orch: Orchestrator, tracker: Omit<TrackerRecord, '
     setTracker(orch.store, rec);
     orch.store.appendEvent({ kind: 'tracker.recorded', payload: { ...fields, recordedAt: rec.recordedAt } }, orch.now());
   });
-  return { observed, previousAt: before?.recordedAt };
+  return { observed: observed ? signaturesOf(observed) : undefined, before };
 }
 
-/** Runs the graph write. A completed import, accepted or deliberately refused, keeps the new `observed`; a write that throws, or a graph that could not be read, puts the read time back and restarts the interval only, so the unapplied edit is looked for again. */
+/** Runs the graph write. A completed import, accepted or deliberately refused, keeps the new tracker and `observed`; a write that throws, or a graph that could not be read, puts the previous tracker record back whole (or none, for a first import) and restarts the interval only, so the unapplied edit is looked for again. */
 export async function settleTracker<T extends { body: unknown }>(orch: Orchestrator, written: TrackerWrite | undefined, write: () => Promise<T>): Promise<T> {
   if (!written) return write();
   const abandon = (): void => {
-    const rec = trackerOf(orch.store);
-    if (rec && written.previousAt !== undefined) setTracker(orch.store, { ...rec, recordedAt: written.previousAt });
+    orch.store.setKv('tracker', written.before ? JSON.stringify(written.before) : '');
     markTrackerAttempt(orch.store, orch.now());
   };
   let answer: T;

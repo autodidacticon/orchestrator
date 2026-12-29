@@ -19,6 +19,8 @@ interface Issue {
   external?: boolean;
 }
 
+type Observation = Record<string, unknown>;
+
 /** A tracker held in memory that counts the calls a session makes to it. */
 class FakeTracker {
   listCalls = 0;
@@ -33,16 +35,16 @@ class FakeTracker {
     delete this.issues[id];
   }
   /** One compact list call for the given identities plus the root's children, never an outside blocker nobody named; a removed issue reads as `absent`. */
-  list(ids: string[]): Record<string, string> {
+  list(ids: string[]): Record<string, Observation> {
     this.listCalls++;
     if (this.failing) throw new Error('tracker unavailable');
-    const out: Record<string, string> = {};
+    const out: Record<string, Observation> = {};
     for (const id of new Set([...ids, ...Object.keys(this.issues).filter((k) => !this.issues[k]!.external)])) out[id] = this.signature(id);
     return out;
   }
-  signature(id: string): string {
+  signature(id: string): Observation {
     const i = this.issues[id];
-    return i ? [i.updated, i.done ? 'done' : 'open', [...(i.deps ?? [])].sort().join(',')].join('|') : 'absent';
+    return i ? { updated: i.updated, state: i.done ? 'done' : 'open', title: i.title ?? '', blockers: i.deps ?? [] } : { absent: true };
   }
   readRoot(): Record<string, unknown>[] {
     this.rootReads++;
@@ -77,8 +79,8 @@ class ReferenceHost {
   async refresh(): Promise<void> {
     const d = await digest();
     if (d['trackerRefreshDue'] !== true) return;
-    const recorded = d['trackerImport'] as Record<string, unknown> & { observed?: Record<string, string> };
-    let signatures: Record<string, string>;
+    const recorded = d['trackerImport'] as Record<string, unknown> & { observed?: Record<string, unknown> };
+    let signatures: Record<string, Observation>;
     try {
       signatures = this.tracker.list(Object.keys(recorded.observed ?? {}));
     } catch {
@@ -86,10 +88,9 @@ class ReferenceHost {
       this.told.push('tracker read failed');
       return;
     }
-    const unchanged = Object.keys(signatures).every((id) => recorded.observed?.[id] === signatures[id]) && Object.keys(recorded.observed ?? {}).length === Object.keys(signatures).length;
-    if (unchanged) {
+    const verdict = await api('POST', '/v1/tracker/refreshed', { observed: signatures });
+    if (verdict.body['unchanged'] === true) {
       this.confirmations++;
-      await api('POST', '/v1/tracker/refreshed', { observed: signatures });
       return;
     }
     this.imports++;

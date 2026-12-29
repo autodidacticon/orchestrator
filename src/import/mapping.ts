@@ -34,6 +34,13 @@ export const importOptionsSchema = z.object({
   gated: z.boolean().default(true),
 });
 
+export const observationSchema = z
+  .object({
+    updated: z.string().optional(), state: z.string().optional(), revision: z.string().optional(), title: z.string().optional(), description: z.string().optional(),
+    blockers: z.array(z.string()).optional(), labels: z.array(z.string()).optional(), assignees: z.array(z.string()).optional(), absent: z.boolean().optional(),
+  })
+  .strict();
+
 /** The tracker an import came from; recorded by the daemon so effects can be derived. See specs/graph-import "Tracker record". */
 export const trackerSchema = z
   .object({
@@ -47,8 +54,8 @@ export const trackerSchema = z
     /** The root and options the run was imported with; a tracker refresh imports again with the same ones. See specs/tracker-sync "Tracker refresh on an interval". */
     importRoot: z.string().min(1).optional(),
     importOptions: importOptionsSchema.partial().optional(),
-    /** The tracker's own identity for each issue to its signature (last-updated value, state, sorted blocker identities and revision when present, joined with `|`) at the last complete read; a refresh imports when any signature differs. */
-    observed: z.record(z.string()).optional(),
+    /** The tracker's own identity for each issue to what the session read of it (updated, state, revision, title, description, blockers, labels, assignees, or absent); the daemon keeps one signature of each, and a refresh imports when any differs. */
+    observed: z.record(z.union([z.string(), observationSchema])).optional(),
   })
   .refine((t) => t.inProgressLabel === undefined || t.kind === 'github', { message: 'inProgressLabel applies to kind github only', path: ['inProgressLabel'] });
 

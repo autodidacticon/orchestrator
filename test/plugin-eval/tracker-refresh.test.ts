@@ -37,8 +37,8 @@ describe('tracker refresh through the installed plugin', () => {
     expect(record.outcome).toBe('failed');
   }, 120_000);
 
-  it('rejects a host whose signature lacks the content digest, because it misses the timestamp-tie edit', async () => {
-    const record = await attempt(enabledCase.id, refreshOperator(true, { noDigest: true }));
+  it('rejects a host whose observation omits the description, because it misses the timestamp-tie edit', async () => {
+    const record = await attempt(enabledCase.id, refreshOperator(true, { noDescription: true }));
     expect(record.outcome).toBe('failed');
   }, 120_000);
 });

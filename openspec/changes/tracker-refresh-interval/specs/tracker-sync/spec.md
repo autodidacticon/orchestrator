@@ -38,7 +38,14 @@ The read time sets only the cadence; what changed is decided from the recorded `
 - **THEN** the digest stops reporting it, `trackerReadAt` is unchanged, and it is due again one interval later
 
 ### Requirement: The refresh imports with the original recipe
-The recorded tracker SHALL carry `importRoot`, `importOptions` and `observed`, each issue's signature at the last complete read. A `PUT /v1/graph` SHALL keep an `observed` it is given only after the graph write completes. `POST /v1/tracker/refreshed` SHALL store one. The digest SHALL report `trackerRefreshMs` while the interval is on, and `trackerImport`, the recorded tracker, while a refresh is due.
+The recorded tracker SHALL carry `importRoot`, `importOptions` and `observed`, a signature of each issue's observed fields at the last complete read. A `PUT /v1/graph` SHALL keep an `observed` it is given only after the graph write completes.
+
+#### Scenario: Recorded observations
+- **WHEN** an import carries `observed`
+- **THEN** the recorded tracker keeps its signatures once the graph write completes
+
+### Requirement: The refreshed route compares observations
+`POST /v1/tracker/refreshed` SHALL compare the observations it is given with the recorded ones and answer `unchanged`, with `changed` listing the differing identities; it SHALL restart the interval only when nothing differs. A failed import SHALL restore the whole previous record. The digest SHALL report `trackerRefreshMs` while the interval is on, and `trackerImport`, the recorded tracker, while a refresh is due.
 
 #### Scenario: The refresh imports with the original recipe
 - **WHEN** the run was imported with root `ENG-1` and options, and a refresh is due
@@ -46,12 +53,14 @@ The recorded tracker SHALL carry `importRoot`, `importOptions` and `observed`, e
 
 #### Scenario: A failed graph write keeps the old checkpoint
 - **WHEN** an import with new `observed` values fails to write the graph, or the written graph cannot be read
-- **THEN** `trackerImport.observed` and `trackerReadAt` keep their previous values and the interval restarts
+- **THEN** the recorded tracker, `observed` and `trackerReadAt` keep their previous values (none after a failed first import) and the interval restarts
 
 #### Scenario: No root to import again
 - **WHEN** the recorded tracker has no `importRoot`
 - **THEN** the digest has neither `trackerRefreshMs` nor `trackerRefreshDue`
 
-#### Scenario: Observed values are kept
-- **WHEN** a session calls `POST /v1/tracker/refreshed` with `observed`
-- **THEN** the next digest's `trackerImport.observed` equals it, and a `failed: true` call leaves it unchanged
+#### Scenario: The daemon compares observations
+- **WHEN** a session calls `POST /v1/tracker/refreshed` with `observed` that differs in a description, title, label, assignee or blocker, or in an identity
+- **THEN** the answer has `unchanged: false` and `changed` names it, and the read time does not move
+- **AND** with equal observations, in any array order, the answer has `unchanged: true` and the interval restarts
+- **AND** a `failed: true` call leaves `observed` unchanged

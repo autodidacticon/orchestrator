@@ -371,8 +371,8 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool(
     'tracker_refreshed',
     {
-      description: 'Tell the daemon a due tracker refresh is over, so the wait digest stops reporting trackerRefreshDue until tracker.refreshMs passes again. Call it instead of import_issues when every issue signature equals trackerImport.observed, passing observed: the tracker identity to signature map you read. With failed: true the tracker or the import could not be read completely: the interval restarts, trackerReadAt does not move and observed is kept.',
-      inputSchema: { failed: z.boolean().optional(), observed: z.record(z.string()).optional() },
+      description: 'Report a due tracker refresh. Pass observed: the tracker identity to what you read of each issue (updated, state, revision, title, description, blockers, labels, assignees; absent: true for an issue the tracker confirms is gone). The daemon compares it with the recorded observations: unchanged: true ends the refresh until tracker.refreshMs passes again; unchanged: false names the changed identities, and you then re-read the root and call import_issues. With failed: true the tracker or the import could not be read completely: the interval restarts, trackerReadAt does not move and observed is kept.',
+      inputSchema: { failed: z.boolean().optional(), observed: trackerSchema.innerType().shape.observed },
     },
     async (a, c) => guarded(() => c.call('POST', '/v1/tracker/refreshed', a.failed === true ? { failed: true } : a.observed ? { observed: a.observed } : {})),
   );

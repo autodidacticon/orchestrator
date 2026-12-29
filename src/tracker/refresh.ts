@@ -1,4 +1,5 @@
 /** Tracker re-reads on an interval. See specs/tracker-sync "Tracker refresh on an interval". */
+import { createHash } from 'node:crypto';
 import type { Config } from '../config.js';
 import { type Store, trackerOf } from '../state/store.js';
 
@@ -32,4 +33,39 @@ export function trackerRefreshDue(config: Config, store: Store, now: number): bo
   if (!trackerOf(store)?.importRoot) return false;
   const read = trackerReadAt(store);
   return read !== undefined && now - Math.max(read, stamped(store, ATTEMPT_AT)) >= every;
+}
+
+/** What a session read of one issue: its fields, or a signature already computed. Arrays are sets, so their order never counts. */
+export interface IssueObservation {
+  updated?: string;
+  state?: string;
+  revision?: string;
+  title?: string;
+  description?: string;
+  blockers?: string[];
+  labels?: string[];
+  assignees?: string[];
+  absent?: boolean;
+}
+
+/** The signature the checkpoint keeps: a SHA-256 over one canonical JSON document, so no field can run into another and no two different observations share an input. */
+export function signatureOf(observation: string | IssueObservation): string {
+  if (typeof observation === 'string') return observation;
+  const sorted = (a?: string[]) => (a ? [...a].sort() : []);
+  const canonical = JSON.stringify([
+    observation.absent === true, observation.updated ?? null, observation.state ?? null, observation.revision ?? null, observation.title ?? null,
+    observation.description ?? null, sorted(observation.blockers), sorted(observation.labels), sorted(observation.assignees),
+  ]);
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+export function signaturesOf(observed: Record<string, string | IssueObservation>): Record<string, string> {
+  return Object.fromEntries(Object.entries(observed).map(([id, o]) => [id, signatureOf(o)]));
+}
+
+/** The identities whose signature differs between the recorded and the fresh read, including any present on one side only. Nothing recorded means everything differs. */
+export function changedIdentities(recorded: Record<string, string> | undefined, fresh: Record<string, string>): string[] {
+  if (!recorded) return Object.keys(fresh).length ? Object.keys(fresh) : [''];
+  const ids = new Set([...Object.keys(recorded), ...Object.keys(fresh)]);
+  return [...ids].filter((id) => recorded[id] !== fresh[id]).sort();
 }

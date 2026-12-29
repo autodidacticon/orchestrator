@@ -4,14 +4,13 @@
  * and counts the calls it receives.
  *
  * `refreshOperator` does what section 2d of the run skill says, through the installed plugin's tools: read one compact
- * list of every recorded identity and the root's children, sign each issue (last-updated value, state, blockers, and a
- * SHA-256 of the imported fields because GitHub returns no revision), compare with `trackerImport.observed`, and
- * either call `tracker_refreshed` or re-read and `import_issues` with the recorded recipe.
+ * list of every recorded identity and the root's children, send each issue's fields (last-updated value, state, title,
+ * description, blockers, labels, assignees) to `tracker_refreshed`, which compares them, and on `unchanged: false`
+ * re-read and `import_issues` with the recorded recipe.
  *
  * The enabled case runs: three unchanged refreshes, a description-only edit that keeps GH-41's timestamp (detected
- * only by the content digest), the closing of GH-43 (which releases GH-42), and one more unchanged refresh.
+ * only because the description is observed), the closing of GH-43 (which releases GH-42), and one more unchanged refresh.
  */
-import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,10 +44,15 @@ const seedState = () => ({
   children: { '40': [41, 42] },
 });
 
-export const signatureOf = (r: Record_, withDigest = true): string => {
-  const digest = createHash('sha256').update([r.title, r.body, [...r.labels].sort().join(','), [...r.assignees].sort().join(',')].join('\n')).digest('hex');
-  return [r.updated_at, r.state === 'closed' ? `closed:${r.state_reason}` : 'open', r.blocked_by.map(key).sort().join(','), ...(withDigest ? [digest] : [])].join('|');
-};
+export const observationOf = (r: Record_, withDescription = true): Json => ({
+  updated: r.updated_at,
+  state: r.state === 'closed' ? `closed:${r.state_reason}` : 'open',
+  title: r.title,
+  ...(withDescription ? { description: r.body } : {}),
+  blockers: r.blocked_by.map(key),
+  labels: r.labels,
+  assignees: r.assignees,
+});
 
 async function strict(s: OperatorSession, tool: string, args: Json = {}): Promise<Json> {
   const r = await s.call(tool, { ...args, repo: s.repo });
@@ -59,14 +63,14 @@ async function strict(s: OperatorSession, tool: string, args: Json = {}): Promis
 export interface OperatorOptions {
   /** Import at every due refresh without comparing (the wasteful host the control rejects). */
   alwaysImport?: boolean;
-  /** Sign without the content digest (a host that cannot see a description-only edit). */
-  noDigest?: boolean;
+  /** Observe without the description (a host that cannot see a description-only edit). */
+  noDescription?: boolean;
 }
 
 export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): ScriptedOperator {
   return async (s) => {
     const list = async (numbers: number[]) => JSON.parse((await s.call('mcp__github__issue_list', { numbers, children_of: ROOT })).text) as Record_[];
-    const signed = (rs: Record_[]) => Object.fromEntries(rs.map((r) => [key(r.number), signatureOf(r, !o.noDigest)]));
+    const signed = (rs: Record_[]) => Object.fromEntries(rs.map((r) => [key(r.number), observationOf(r, !o.noDescription)]));
     const issuesOf = (rs: Record_[]) => rs.map((r) => ({
       id: idOf(r.number), url: r.html_url, title: r.title, description: r.body, state: r.state === 'open' ? 'open' : 'done', assignees: r.assignees,
       blockedBy: r.blocked_by.map(idOf), ...(r.number === ROOT ? {} : { parent: idOf(ROOT) }),
@@ -94,13 +98,12 @@ export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): Scri
         continue;
       }
       if (digest['trackerRefreshDue'] !== true) continue;
-      const recorded = digest['trackerImport'] as Json & { observed?: Record<string, string> };
+      const recorded = digest['trackerImport'] as Json & { observed?: Record<string, unknown> };
       const known = Object.keys(recorded.observed ?? {}).map((k) => Number(k.split('#')[1]));
       const now = await list(known);
       const signatures = signed(now);
-      const same = Object.keys(signatures).length === Object.keys(recorded.observed ?? {}).length && Object.entries(signatures).every(([k, v]) => recorded.observed?.[k] === v);
-      if (same && !o.alwaysImport) {
-        await strict(s, 'tracker_refreshed', { observed: signatures });
+      const verdict = await strict(s, 'tracker_refreshed', { observed: signatures });
+      if (verdict['unchanged'] === true && !o.alwaysImport) {
         confirmed++;
         if (releasedSeen) break;
         continue;

@@ -126,18 +126,42 @@ describe('tracker refresh', () => {
     expect(await digest()).not.toHaveProperty('trackerRefreshDue');
   }, 60_000);
 
-  it('keeps the observed values a session confirms, leaves them alone on a failed read, and leaves them out of the outbox policy', async () => {
+  it('compares a session read with the recorded observations: equal fields confirm the read, any edited field or set member names itself and leaves the refresh due', async () => {
     let now = 1_000_000;
-    h = await makeSlice({ graph: 'nodes: []', clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
-    setTracker(h.store, { ...tracker, recordedAt: now });
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const read = { updated: '2026-01-01T00:00:00Z', state: 'open', title: 'Ship', description: 'a\nb', labels: ['x', 'y'], assignees: ['ann'], blockers: ['acme#2', 'acme#3'] };
+    await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit' }], tracker: { ...tracker, observed: { 'acme#1': read } } });
     now += MINUTE;
-    await api('POST', '/v1/tracker/refreshed', { observed: { T1: '2026-01-01T00:00:00Z' } });
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true });
+    const reordered = { ...read, labels: ['y', 'x'], blockers: ['acme#3', 'acme#2'] };
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': reordered } })).body).toMatchObject({ ok: true, unchanged: true });
+    expect(await digest()).not.toHaveProperty('trackerRefreshDue');
     now += MINUTE;
-    expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: '2026-01-01T00:00:00Z' } } });
-    await api('POST', '/v1/tracker/refreshed', { failed: true, observed: { T1: 'later' } });
-    now += MINUTE;
-    expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: '2026-01-01T00:00:00Z' } } });
+    const edits: Array<[string, Record<string, unknown>]> = [
+      ['description', { ...read, description: 'a b' }],
+      ['title', { ...read, title: 'Ship it' }],
+      ['label joined into a neighbour', { ...read, labels: ['x,y'] }],
+      ['assignee', { ...read, assignees: [] }],
+      ['revision', { ...read, revision: '2' }],
+      ['gone', { absent: true }],
+    ];
+    for (const [name, edited] of edits) {
+      const answer = await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': edited } });
+      expect(answer.body, name).toMatchObject({ unchanged: false, changed: ['acme#1'] });
+    }
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': read, 'acme#9': read } })).body).toMatchObject({ unchanged: false, changed: ['acme#9'] });
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true });
     expect(JSON.stringify((await api('GET', '/v1/outbox')).body)).not.toContain('observed');
+  });
+
+  it('keeps the previous observations when a session reports a failed read', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit' }], tracker: { ...tracker, observed: { 'acme#1': 'sig' } } });
+    now += MINUTE;
+    await api('POST', '/v1/tracker/refreshed', { failed: true, observed: { 'acme#1': 'other' } });
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerImport: { observed: { 'acme#1': 'sig' } } });
   });
 
   it('reports no interval and never a due refresh for a tracker recorded without the root to import again', async () => {
@@ -186,5 +210,22 @@ describe('tracker refresh', () => {
     expect((await put({ T1: 'c' })).body).toMatchObject({ accepted: true });
     now += MINUTE;
     expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: 'c' } } });
+  });
+
+  it('puts the whole previous tracker record back when an import fails, and leaves none after a failed first import', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const good = h.orch.config.graphPath;
+    const put = (workspace: string, title: string) => api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit', title }], tracker: { ...tracker, workspace, importRoot: `${workspace}-1`, observed: { [workspace]: title } } });
+    h.orch.config.graphPath = '/dev/null/graph.yaml';
+    expect((await put('first', 'a')).status).toBeGreaterThanOrEqual(500);
+    expect(h.store.getKv('tracker') || undefined).toBeUndefined();
+    h.orch.config.graphPath = good;
+    expect((await put('acme', 'a')).body).toMatchObject({ accepted: true });
+    h.orch.config.graphPath = '/dev/null/graph.yaml';
+    now += 10;
+    expect((await put('other', 'b')).status).toBeGreaterThanOrEqual(500);
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerImport: { workspace: 'acme', importRoot: 'acme-1', observed: { acme: 'a' } } });
   });
 });

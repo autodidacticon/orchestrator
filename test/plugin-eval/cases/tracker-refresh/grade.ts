@@ -23,7 +23,7 @@ export function refreshGrader(enabled: boolean): Grader {
       }
       if (lists.some((l) => l.tool !== 'issue_list' || l.numbers.length !== 4)) return fail('a tracker read was not one compact list of the whole inventory');
       if (imports !== 3) return fail(`expected the first import and exactly two refresh imports (a timestamp-tie edit and a closed blocker), got ${imports}`);
-      if (confirmations !== 4) return fail(`expected four unchanged confirmations, got ${confirmations}`);
+      if (confirmations !== 6) return fail(`expected six refresh reports (four unchanged, two that found a change), got ${confirmations}`);
       if (lists.length !== 9) return fail(`expected nine tracker reads (one at import, one per refresh, one more per importing refresh), got ${lists.length}`);
       const nodes = (data['nodes'] ?? []) as GraphNode[];
       const blocker = nodes.find((n) => n.id === 'GH-43');
@@ -31,7 +31,7 @@ export function refreshGrader(enabled: boolean): Grader {
       if (!((data['ready'] ?? []) as string[]).includes('GH-42')) return fail('the closed blocker did not release GH-42');
       const observed = (data['tracker'] as { observed?: Record<string, string> } | undefined)?.observed;
       if (!observed || Object.keys(observed).length !== 4) return fail('the recorded observations do not cover the four issues');
-      return { pass: true, reason: `${imports} imports, ${confirmations} confirmations, ${lists.length} tracker reads, GH-42 released; coordinator calls ${JSON.stringify(calls)}` };
+      return { pass: true, reason: `${imports} imports, ${confirmations} refresh reports, ${lists.length} tracker reads, GH-42 released; coordinator calls ${JSON.stringify(calls)}` };
     },
   };
 }

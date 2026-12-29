@@ -78,17 +78,17 @@ For **GitHub**: the root is an issue (`#123`, `owner/repo#123`, or its URL) or a
 (by name or URL). Query the GraphQL API through `gh api graphql` (or the GitHub MCP server).
 For an issue root fetch its `subIssues` as the children; for a milestone root fetch the issues
 in the milestone. For every child read `blockedBy` and collect the blockers; fetch each blocker
-outside the child set for its state. One query shape covers every issue:
+outside the child set for its state. One query shape covers every issue (follow every `pageInfo` cursor, on every connection, until `hasNextPage` is false):
 
 ```
 query($owner:String!, $repo:String!, $n:Int!) { repository(owner:$owner, name:$repo) { issue(number:$n) {
   number url title body state stateReason updatedAt
   assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } }
-  labels(first:50) { nodes { name } }
+  labels(first:50) { nodes { name } pageInfo { hasNextPage endCursor } }
   milestone { number url title state }
   parent { number url repository { nameWithOwner } }
-  subIssues(first:100) { nodes { number url title body state stateReason updatedAt assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } } labels(first:50) { nodes { name } } repository { nameWithOwner } } }
-  blockedBy(first:50) { nodes { number url state stateReason updatedAt repository { nameWithOwner } } }
+  subIssues(first:100) { nodes { number url title body state stateReason updatedAt assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } } labels(first:50) { nodes { name } pageInfo { hasNextPage endCursor } } repository { nameWithOwner } } pageInfo { hasNextPage endCursor } }
+  blockedBy(first:50) { nodes { number url title body state stateReason updatedAt assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } } labels(first:50) { nodes { name } pageInfo { hasNextPage endCursor } } repository { nameWithOwner } } pageInfo { hasNextPage endCursor } }
 } } }
 ```
 
@@ -191,14 +191,14 @@ progress is simply not mirrored. The daemon records the tracker and from then on
 run back through the `run` skill: issues move to in progress, done, or cancelled, and comments
 appear where a human is needed.
 
-Also pass `tracker.observed`, so the first refresh finds nothing changed: a signature for every
-issue you read, the root, its children and every external blocker, keyed by the tracker's own
-identity for it (for a project or milestone root, that project or milestone, not a synthetic
-key), exactly as the `run` skill's refresh section defines a signature: the issue's last-updated
-value, its state, its sorted blocker identities, and the tracker's revision when it returns one,
-joined with `|`; when the tracker returns no revision, append the SHA-256 of the issue's title,
-description, sorted labels and sorted assignees, one per line, computed with a shell command
-such as `shasum -a 256`, never by hand. Request the last-updated field with every read (`updatedAt` for Linear and GitHub, `updated` for Jira); the GitHub query above already does, and a GitHub identity is `owner/repo#<number>`. Take them from the reads you already made for this import, not from a new read.
+Also pass `tracker.observed`, so the first refresh finds nothing changed: for every issue you read,
+the root, its children and every external blocker, the tracker's own identity for it (for a project
+or milestone root, that project or milestone, not a synthetic key; for GitHub `owner/repo#<number>`)
+mapped to `{ updated, state, revision, title, description, blockers, labels, assignees }`, exactly as
+the `run` skill's refresh section defines it: the last-updated value, the state, the tracker's
+revision when it returns one, the title and description as held, and the blocker identities, labels
+and assignees as lists. Take them from the reads you already made for this import, not from a new
+read, and send no hash: the daemon makes one signature of each and compares later reads itself.
 
 ## 5. Report
 
