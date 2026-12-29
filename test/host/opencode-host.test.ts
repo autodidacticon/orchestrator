@@ -56,7 +56,7 @@ const EDITION_BLOCKS: Record<string, Record<string, string>> = {
   },
   run: {
     "For `run --destination this-session`": "c3a410ab763e93da",
-    "When `policy.answersFromComments` is true and the digest lists `openQu": 'e1114240f77f1943',
+    "When `policy.answersFromComments` is true and the digest lists `openQu": 'e2ee4d770131555c',
     "Call `outbox`. If `policy.enabled` is false or `effects` is empty, ski": 'c2d85d076c286c8f',
     "Between actions, give the user a one-line progress note: running, wait": 'd246d662080b5539',
     "- **runnerUnavailable** non-empty (`spawn` or `mixed` mode): a task's ": 'ae52843160e3f5fb',
@@ -111,6 +111,7 @@ const CODEX_EDITION_HASHES: Record<string, string[]> = {
     "716ad7ab0a0b74a5",
     "733718254740df13",
     "743bfcfa54430f29",
+    "7c95aa71ad14e303",
     "81977357f1f4b938",
     "82cc9ea2feb1b41b",
     "8d5a30803cb208ce",
@@ -125,7 +126,6 @@ const CODEX_EDITION_HASHES: Record<string, string[]> = {
     "e1e48d7fe05e088b",
     "ebdd988fd8c4227b",
     "ee6355fcca782f14",
-    "f40385ba34b900e8",
     "fbb821336befabe1"
   ]
 };
