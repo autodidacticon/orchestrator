@@ -67,7 +67,7 @@ export const replayGrader = (enabled: boolean): Grader => ({
     const unbounded = waits.filter((e) => !(Number(((e['args'] ?? {}) as Record<string, unknown>)['timeoutMs']) <= WAIT_BOUND_MS)).length;
     if (unbounded > 0) return fail(`${unbounded} waits ran past the shared ${WAIT_BOUND_MS} ms bound, so the arms' coordinator windows are not comparable`);
     const stopWindow = coordinatorWindowOf(data);
-    if (stopWindow === undefined || stopWindow > WORKER_MS + 3 * WAIT_BOUND_MS) return fail(`the coordinator window ${stopWindow} ms exceeds the worker's ${WORKER_MS} ms plus three wait bounds`);
+    if (stopWindow === undefined || stopWindow > WORKER_MS + 2 * WAIT_BOUND_MS) return fail(`the coordinator window ${stopWindow} ms exceeds the worker's ${WORKER_MS} ms plus two wait bounds`);
     const replies = answersOf(trace, 'tracker_refreshed');
     const unchanged = replies.filter((r) => !r.isError && r.body['unchanged'] === true).length;
     const observed = (data['tracker'] as { observed?: unknown } | undefined)?.observed;
@@ -96,7 +96,7 @@ const tokens = (u: Usage) => {
 
 /**
  * The comparison the metered replay is read through: both arms passed, the same routine events, windows within a quarter of each other,
- * and usable coordinator tokens in both. Only then are calls and tokens subtracted (enabled minus disabled). The coordinator windows are reported, not matched: the enabled arm's extra turns are the cost being measured, and each arm's own window is bounded by its grader.
+ * and usable coordinator tokens in both. Only then are calls and tokens subtracted (enabled minus disabled). The shared stop boundary is the worker's submission plus at most two wait bounds in each arm, and the two coordinator windows must then agree within one wait bound, so the measured post-import window is the same.
  */
 export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason: string } | { ok: true; calls: Record<string, number>; tokens: { input: number; cached: number; uncached: number; output: number }; windowMs: { on: number; off: number }; coordinatorWindowMs: { on: number; off: number } } {
   const bad = (reason: string) => ({ ok: false as const, reason });
@@ -111,6 +111,7 @@ export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason:
   const ca0 = coordinatorWindowOf(on.observation ?? {});
   const cb0 = coordinatorWindowOf(off.observation ?? {});
   if (ca0 === undefined || cb0 === undefined) return bad('an arm has no coordinator window');
+  if (Math.abs(ca0 - cb0) > WAIT_BOUND_MS) return bad(`the coordinator windows differ by more than one wait bound: ${ca0} ms enabled, ${cb0} ms disabled`);
   const ea = coveredEvents(on.observation ?? {}, on.trace);
   const eb = coveredEvents(off.observation ?? {}, off.trace);
   const unequal = Object.keys({ ...ea, ...eb }).filter((k) => ROUTINE.test(k) && ea[k] !== eb[k]);

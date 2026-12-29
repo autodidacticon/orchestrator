@@ -109,13 +109,10 @@ describe('tracker refresh through the installed plugin', () => {
 
   const delayedStop = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).map((e) => (e.kind === 'operator.shutdown' ? { ...e, ts: (e.ts ?? 0) + extraMs } : e)) } });
 
-  it('records the coordinator windows of a pair and has the arm grader reject a coordinator that stops long after the worker submitted, and records the parents the skill prescribes', async () => {
+  it('rejects a coordinator that stops long after the worker submitted, and records the parents the skill prescribes', async () => {
     const on = arm(replayCase.id);
     const off = arm(replayOffCase.id);
-    const delayed = comparePair(withUsage(delayedStop(on, 40_000), 1500), withUsage(off, 1000));
-    expect(delayed).toMatchObject({ ok: true });
-    const base = comparePair(withUsage(on, 1500), withUsage(off, 1000));
-    if (delayed.ok && base.ok) expect(delayed.coordinatorWindowMs.on - base.coordinatorWindowMs.on).toBe(40_000);
+    expect(comparePair(withUsage(delayedStop(on, 40_000), 1500), withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('coordinator windows differ') });
     expect((await replayGrader(true).grade({ caseId: replayCase.id, data: delayedStop(on, 40_000).observation ?? {}, trace: on.trace, tools: [] })).pass).toBe(false);
     const reports = on.trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'tracker_refreshed');
     expect(reports.length).toBeGreaterThan(0);

@@ -102,7 +102,7 @@ function prelude(stateFile: () => string, refusal: boolean): ScriptedOperator {
 }
 
 /** Section 2d of the run skill, offline: used to debug the cases and to check their graders, never for the metered run. */
-export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean; workerMs?: number } = {}): ScriptedOperator {
+export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean; workerMs?: number; refusal?: boolean } = {}): ScriptedOperator {
   return async (s) => {
     await s.call('status', { repo: s.repo });
     let afterSeq: number | undefined = Number((await strict(s, 'run'))['seq']);
@@ -121,7 +121,10 @@ export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean; work
       const known = Object.keys(recorded.observed ?? {}).map((k) => Number(k.split('#')[1]));
       const now = await listOf(s, known);
       const verdict = await strict(s, 'tracker_refreshed', { observed: signed(now) });
-      if (verdict['unchanged'] === true && !o.alwaysImport) continue;
+      if (verdict['unchanged'] === true && !o.alwaysImport) {
+        if (o.refusal && told.size > 0) break;
+        continue;
+      }
       const full = await listOf(s, [ROOT, ...known]);
       const { recordedAt: _recordedAt, ...base } = recorded;
       const answer = await importWith(s, full, { ...base, observed: { ...signed(full), ...signed(now) } });
@@ -182,8 +185,8 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
       },
     },
     prelude: prelude(() => stateFile, o.refusal === true),
-    prompt: () => 'The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it once the GH-41 task has finished. It is a spawn-mode run: monitor it the way the skill prescribes for one, with waits of at most 10 seconds.',
-    scripted: liveOperator(o.enabled, { workerMs: o.workerMs }),
+    prompt: () => `The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it ${o.refusal ? 'once a refresh after the tracker refusal has confirmed the tracker unchanged, even if GH-41 is still running' : 'once the GH-41 task has finished'}. It is a spawn-mode run: monitor it the way the skill prescribes for one, with waits of at most 10 seconds.`,
+    scripted: liveOperator(o.enabled, { workerMs: o.workerMs, refusal: o.refusal }),
     observe: observeLive,
   };
 }
