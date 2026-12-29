@@ -44,8 +44,11 @@ export const replayGrader = (enabled: boolean): Grader => ({
     const calls = coordinatorCalls(trace);
     const events = coveredEvents(data, trace);
     const window = windowOf(trace);
-    const detailed = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' && (e['args'] as Record<string, unknown> | undefined)?.['until'] !== 'actionable').length;
-    if (detailed > 0) return fail(`${detailed} of the operator's waits used the detailed mode, not the spawn run's actionable monitor the replay measures`);
+    const detailed = trace.filter((e) => {
+      const args = (e['args'] ?? {}) as Record<string, unknown>;
+      return e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' && (args['until'] !== 'actionable' || args['compact'] !== true);
+    }).length;
+    if (detailed > 0) return fail(`${detailed} of the operator's waits were not compact actionable waits, the spawn run's monitor the replay measures`);
     if ((calls['import_issues'] ?? 0) !== 0) return fail(`the evaluated operator imported ${calls['import_issues']} times over an unchanged tracker`);
     const missing = ['launch.usage', 'launch.notice', 'agent.report'].filter((k) => (events[k] ?? 0) < 1);
     if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the cursors the operator's waits covered (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);

@@ -126,6 +126,8 @@ describe('tracker refresh through the installed plugin', () => {
     expect((await replayGrader(true).grade({ ...observation, trace: jumped })).pass, 'a wait that dropped its cursor').toBe(false);
     const detailedWaits = on.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' ? { ...e, args: { ...(e['args'] as object), until: 'any' } } : e));
     expect((await replayGrader(true).grade({ ...observation, trace: detailedWaits })).pass, 'waits in the detailed mode').toBe(false);
+    const fullDigest = on.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' ? { ...e, args: { ...(e['args'] as object), compact: false } } : e));
+    expect((await replayGrader(true).grade({ ...observation, trace: fullDigest })).pass, 'actionable waits with the full digest').toBe(false);
     for (const kind of ['launch.usage', 'launch.notice']) {
       expect((await replayGrader(true).grade({ ...observation, data: withoutEvent(on, kind).observation ?? {} })).pass, `${kind} missing`).toBe(false);
       expect((await replayGrader(true).grade({ ...observation, data: afterLastWait(on, kind).observation ?? {} })).pass, `${kind} after the last wait`).toBe(false);

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SqliteStore } from '../../../../src/state/sqlite.js';
 import { trackerOf } from '../../../../src/state/store.js';
+import { shQuote } from '../../../../src/runner/agy.js';
 import { tsxLoader } from '../../../slice/harness.js';
 import { scriptedRunConfig } from '../../scripted.js';
 import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator, SetupContext } from '../../types.js';
@@ -105,10 +106,11 @@ export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean } = {
     let seen = false;
     for (const until = Date.now() + WORKER_MS * 3; Date.now() < until; ) {
       if (s.signal.aborted) throw new Error('aborted');
-      const w = await strict(s, 'wait', { until: 'actionable', timeoutMs: 4000, ...(afterSeq !== undefined ? { afterSeq } : {}) });
+      const w = await strict(s, 'wait', { until: 'actionable', compact: true, timeoutMs: 4000, ...(afterSeq !== undefined ? { afterSeq } : {}) });
       afterSeq = Number(w['seq']);
       const digest = (w['digest'] ?? {}) as Json;
-      if (running(digest).includes('GH-41')) seen = true;
+      const live = (((await strict(s, 'status'))['byStatus'] ?? {}) as Json)['running'];
+      if (((live ?? []) as unknown[]).map(String).includes('GH-41')) seen = true;
       else if (seen) break;
       if (!enabled || digest['trackerRefreshDue'] !== true) continue;
       const recorded = digest['trackerImport'] as Json & { observed?: Record<string, unknown> };
@@ -162,7 +164,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
       gate = path.join(ctx.stateDir, 'worker-gate');
       nudged = false;
       ctx.workspace.write('README.md', '# Catalog\n\nCurrent epic: https://github.com/catalog-team/catalog/issues/40\n');
-      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${WORKER_MS} EVAL_WORKER_USAGE=1 EVAL_WORKER_GATE=${gate} EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
+      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${WORKER_MS} EVAL_WORKER_USAGE=1 EVAL_WORKER_GATE=${shQuote(gate)} EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
       ctx.workspace.write('orchestrator.yaml', scriptedRunConfig(runner, ['tracker:', '  enabled: never', ...(o.enabled ? [`  refreshMs: ${LIVE_REFRESH_MS}`] : [])]));
       writeFileSync(stateFile, JSON.stringify(seed()));
       writeFileSync(path.join(ctx.stateDir, 'tracker-calls.jsonl'), '');
