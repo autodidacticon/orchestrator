@@ -3,6 +3,7 @@ import type { ConfigInput } from '../../src/config.js';
 import type { RunnerFailure } from '../../src/runner/runner.js';
 import path from 'node:path';
 import { defaultConfig } from '../../src/config.js';
+import { markExhausted } from '../../src/limits/index.js';
 import { Orchestrator } from '../../src/loop/orchestrator.js';
 import { digestOf } from '../../src/operator/routes.js';
 import { MultiRunner } from '../../src/runner/multi.js';
@@ -151,15 +152,14 @@ describe('a pull worker that releases on a provider limit', () => {
     expect(h.orch.limitPools()).toEqual([]);
   });
 
-  it('holds parked launches off capacity: another pool fills the slot a held launch would take', async () => {
-    const h = harness(graphOf(task('A'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium'), task('C', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 1, ...pull });
+  it('a parked launch of a held pool takes no capacity: another pool starts beside it', async () => {
+    const h = harness(graphOf(task('A'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 1, ...pull });
     await h.orch.tick();
-    const c = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
-    await h.orch.release(String(c.body['launchId']), 'limit', { limit: { resetAfterMs: 600_000 } });
+    expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId)).toEqual(['A']);
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 600_000, reason: 'usage limit reached' }, h.now.value);
     await h.orch.tick();
-    const parked = h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId);
-    expect(parked).toContain('B');
-    expect(parked).not.toContain('A');
+    expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId).sort()).toEqual(['A', 'B']);
+    expect((await h.orch.claim({ workerId: 'w1' })).body).toMatchObject({ taskId: 'B' });
   });
 });
 

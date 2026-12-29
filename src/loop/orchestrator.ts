@@ -1854,6 +1854,16 @@ export class Orchestrator implements OrchestratorCore {
     return this.limitHold(target ? (target.runner as RunnerKind) : runnerOf(l), target ? target.model : l.model, holds);
   }
 
+  releaseHeldLaunch(launch: Launch): boolean {
+    if (!this.launchHold(launch)) return false;
+    this.store.transaction(() => {
+      const e = this.entry(launch.taskId);
+      if (e.status.kind === 'running' && e.lease?.launchId === launch.launchId) this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+      this.endLaunch(launch, 'poolExhausted');
+    });
+    return true;
+  }
+
   /**
    * Pools exhausted by a provider limit and not yet reset, each with the unstarted tasks and parked launches it holds.
    * See specs/operator-control "Status report: limit pools".
@@ -2786,8 +2796,6 @@ export class Orchestrator implements OrchestratorCore {
         ttlMs: this.config.leaseTtlMs,
         commitPolicyFor: (k) => this.commitPolicyFor(k),
       });
-      const cooling = this.launchHold(l) ?? (binding && this.limitHold(binding.target.runner as RunnerKind, binding.target.model));
-      if (cooling) return { reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}` };
       return binding!;
     };
     if (opts.taskId) {
@@ -2915,6 +2923,9 @@ export class Orchestrator implements OrchestratorCore {
     const omissionProblem = bound ? omissionRecordProblems(bound)[0] : undefined;
     if (omissionProblem) return { ok: false, reason: 'invalidOmission', detail: omissionProblem, alternatives: [] };
     if (bound && backedOff) return { ok: false, reason: 'bindingBackoff', detail: `preparing this launch for ${bound.target.runner} ${bound.target.model} failed repeatedly (${backedOff.reason}); it is not bound to that target again before ${new Date(backedOff.until).toISOString()}`, alternatives: [] };
+    // INVARIANT: the pool a negotiated launch draws from is its bound target's, so the hold is decided here for claim, preview and recheck alike.
+    const cooling = bound ? this.limitHold(bound.target.runner as RunnerKind, bound.target.model) : undefined;
+    if (bound && cooling) return { ok: false, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}`, alternatives: [] };
     if (bound) return { ok: true, result: r, bound };
     if (r.outcome === 'unavailable') return { ok: false, reason: r.reason, detail: r.detail, alternatives: r.alternatives };
     return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
@@ -3054,6 +3065,11 @@ export class Orchestrator implements OrchestratorCore {
     const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
     const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
     const addExactCandidate = (l: Launch): void => {
+      const cooling = this.launchHold(l);
+      if (cooling) {
+        incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}` });
+        return;
+      }
       if (pool && profile && !exactInventoryMatch(profile, { runner: runnerOf(l), model: l.model, effort: l.effort })) {
         incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'profile-mismatch', detail: 'The exact task profile is absent from this worker inventory.' });
         return;

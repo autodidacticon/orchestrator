@@ -374,6 +374,10 @@ Recovery SHALL start the same-attempt relaunch of an uncertain `preparing` or `l
 - **WHEN** one launch died on a provider limit while the daemon was down and another was left `launching` on the same pool
 - **THEN** the second task is `unstarted` after recovery and launches after the pool's reset time
 
+#### Scenario: Recovering twice
+- **WHEN** the daemon restarts again before the reset
+- **THEN** recovery changes nothing: no launch is created and `attempts` stays unchanged
+
 ### Requirement: Recovery of a dead launch without a fallback file
 In recovery on start:
 - a launch in `live` whose process is dead with no fallback file, while its task is `running`, SHALL fail as an observed death does (task-lifecycle "Retry and exhaustion"): a `launch.failed` event is recorded and the task ends `failed`, `attempts` increased, unless the runner diagnoses `startupContended` within `health.contendedRetries`, or `providerLimit` (task-lifecycle "Uncharged providerLimit deaths"); then the task returns to `unstarted`, `attempts` unchanged.

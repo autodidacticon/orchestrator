@@ -124,6 +124,11 @@ export function remoteBrief(core: OrchestratorCore, launch: Launch, extra: Pick<
 export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promise<Launch> {
   const { store, runner } = core;
   const { launchId, taskId } = launch;
+  // INVARIANT: the pool may have been exhausted since admission chose this launch; nothing spawns on a cooling pool.
+  if (core.releaseHeldLaunch(launch)) {
+    await core.workspace.remove(launch).catch(() => undefined);
+    return store.getLaunch(launchId) ?? launch;
+  }
   store.updateLaunch(launchId, { status: 'launching' });
   await store.durable();
   crashPoint('launch.afterWorktree');

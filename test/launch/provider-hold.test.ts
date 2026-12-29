@@ -1,0 +1,86 @@
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { ConfigInput } from '../../src/config.js';
+import { prepareLaunch, spawnLaunch } from '../../src/launch/launch.js';
+import { recover } from '../../src/launch/recovery.js';
+import { markExhausted } from '../../src/limits/index.js';
+import { Orchestrator } from '../../src/loop/orchestrator.js';
+import { MultiRunner } from '../../src/runner/multi.js';
+import { harnessStore } from '../slice/harness.js';
+import { makeHarness, type Harness } from '../loop/harness.js';
+
+// See specs/scheduling-policy "Exhausted pool holds new launches" and specs/crash-recovery "Recovery relaunch waits for a held pool".
+
+const open: Harness[] = [];
+afterEach(() => {
+  for (const h of open.splice(0)) h.cleanup();
+});
+
+const task = (id: string) => `  - { id: ${id}, deps: [], description: d, acceptanceCriteria: [a] }`;
+const graphOf = (...lines: string[]) => `nodes:\n${lines.join('\n')}`;
+
+function harness(graph: string, config: ConfigInput = {}): Harness {
+  const h = makeHarness({ graph, config: { tickIntervalMs: 100, capacity: 1, health: { stuckAfterMs: 0, stuckFailAfterMs: 0, reportGraceMs: 0, baseMovedNotice: true }, budgets: { maxLaunchMs: 0, maxRunCostUsd: 0 }, ...config } });
+  open.push(h);
+  return h;
+}
+
+describe('the final start boundary', () => {
+  it('a launch prepared before the pool ran out is ended at spawn and its task returns to unstarted, then readmitted after the reset', async () => {
+    const h = harness(graphOf(task('A')));
+    await h.orch.loadGraph();
+    const launch = await prepareLaunch(h.orch, 'A');
+    const resetAt = h.now.value + 120_000;
+    markExhausted(h.store, { name: 'claude-code', resetAt, reason: 'usage limit reached' }, h.now.value);
+    const after = await spawnLaunch(h.orch, launch);
+    expect(after).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
+    expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(h.store.listLaunches({ status: 'live' })).toEqual([]);
+    h.advance(121_000);
+    await h.orch.tick();
+    expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'running' } });
+    expect(h.store.listLaunches({ status: 'live' })).toHaveLength(1);
+  });
+});
+
+describe('recovery with an exhausted pool', () => {
+  async function crashedMidSpawn(): Promise<{ h: Harness; launchId: string; reopen: () => Promise<Orchestrator> }> {
+    const h = harness(graphOf(task('A')));
+    await h.orch.tick();
+    const l = h.launchOf('A');
+    h.store.updateLaunch(l.launchId, { status: 'launching', pid: undefined });
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 300_000, reason: 'usage limit reached' }, h.now.value);
+    const reopen = async (): Promise<Orchestrator> => {
+      const o = new Orchestrator({ store: harnessStore(path.join(h.dir, 'store.sqlite')), config: h.orch.config, graphSource: h.source, runner: new MultiRunner(h.runners), workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+      await o.loadGraph();
+      await recover(o);
+      return o;
+    };
+    return { h, launchId: l.launchId, reopen };
+  }
+
+  it('does not relaunch a same-attempt launch interrupted mid-spawn while its pool is held, and recovering twice changes nothing more', async () => {
+    const { h, launchId, reopen } = await crashedMidSpawn();
+    const o = await reopen();
+    expect(h.store.getLaunch(launchId)).toMatchObject({ status: 'revoked' });
+    expect(o.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(o.store.listLaunches({ status: ['preparing', 'launching', 'live'] })).toEqual([]);
+    expect(o.store.listLaunches({ taskId: 'A' })).toHaveLength(1);
+    const events = o.store.latestEventSeq();
+    const again = await reopen();
+    expect(again.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(again.store.latestEventSeq()).toBe(events);
+    h.advance(301_000);
+    await again.tick();
+    expect(again.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'running' } });
+  });
+
+  it('relaunches the same attempt when its pool is not held', async () => {
+    const { h, launchId, reopen } = await crashedMidSpawn();
+    h.advance(301_000);
+    const o = await reopen();
+    expect(h.store.getLaunch(launchId)).toMatchObject({ status: 'revoked' });
+    expect(o.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'running' } });
+    expect(o.store.listLaunches({ status: ['preparing', 'launching', 'live'] })).toHaveLength(1);
+  });
+});
