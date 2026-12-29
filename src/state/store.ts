@@ -192,7 +192,7 @@ export interface VerifierJob {
    * the protected files its diff modifies or deletes, the head it was checked on, the verified rebased commit and the
    * fingerprint of the protected changes the operator was shown, which an accept covers and no other change.
    */
-  held?: { files: string[]; head: string; rebasedSha: string; fingerprint: string; accepted?: true };
+  held?: { holdId: string; files: string[]; head: string; rebasedSha: string; fingerprint: string; accepted?: true };
   output?: string;
   /** Conflict details. */
   conflictFiles?: string[];

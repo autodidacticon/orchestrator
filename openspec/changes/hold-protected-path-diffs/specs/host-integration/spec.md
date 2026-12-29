@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Run skill mirrors: held jobs
-For each entry of the digest's `heldForAccept` the run skill of every host SHALL tell the user the task and the files that held its job, wait for the user, and send `accept_held` or `reject_held` with the user's reason.
+For each entry of the digest's `heldForAccept` the run skill of every host SHALL tell the user the task and the files that held its job, wait for the user, and send `accept_held` or `reject_held` with the entry's `holdId` and the user's reason.
 
 #### Scenario: Held job
 - **WHEN** the digest lists a held job

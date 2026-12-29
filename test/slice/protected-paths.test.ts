@@ -24,6 +24,7 @@ afterEach(async () => {
 });
 
 const ACCEPTANCE = [{ criterion: 'works', evidence: 'ran' }];
+const OPERATOR = 'operator-token-for-the-test';
 const PROTECTED = ['test/**', 'package.json'];
 
 interface Work {
@@ -32,7 +33,7 @@ interface Work {
 }
 
 /** A harness in which T0 adds `test/a.test.ts`, then T1 (after T0) does `work`. The check command appends to `checks.log`. */
-async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch?: Work; gate?: boolean; second?: string } = {}): Promise<{ checks: () => number; gate: string }> {
+async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch?: Work; gate?: boolean; second?: string; tokens?: 'none' } = {}): Promise<{ checks: () => number; gate: string }> {
   const dir = mkdtempSync(path.join(tmpdir(), 'orch-protected-'));
   const dirFor = (name: string, launches: Work[]): string => {
     const d = path.join(dir, name);
@@ -54,6 +55,7 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
       `  - { id: ${JSON.stringify(second)}, deps: [T0], behavior: "workFromDir:${t1}", acceptanceCriteria: [works] }`,
     ].join('\n'),
     realVerifier: true,
+    ...(opts.protectedPaths && opts.tokens !== 'none' ? { tokens: { operator: OPERATOR } } : {}),
     config: { leaseTtlMs: 60_000, checkCommand: check, ...(opts.protectedPaths ? { verifier: { protectedPaths: opts.protectedPaths } } : {}) },
   });
   return { checks: () => (readFileSync(log, 'utf8').match(/run/g) ?? []).length, gate };
@@ -61,11 +63,14 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
 
 const isHeld = (taskId = 'T1') => h!.store.listJobs({ taskId, status: 'held' }).length === 1;
 const waitHeld = (taskId = 'T1') => h!.waitFor(() => isHeld(taskId), 60_000, { abort: () => h!.orch.entry(taskId).status.kind === 'done' ? `${taskId} was published` : undefined });
-const post = async (route: string, body: Record<string, unknown> = {}) => {
-  const res = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+const post = async (route: string, body: Record<string, unknown> = {}, token: string | undefined = OPERATOR) => {
+  const res = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 };
-const status = async () => (await (await fetch(`${h!.orch.apiBaseUrl}/v1/status`)).json()) as Record<string, unknown>;
+/** The hold id a decision must name: the one the task's held job carries, or empty when it has none. */
+const holdOf = (task = 'T1') => h!.store.listJobs({ taskId: task, status: 'held' }).at(-1)?.held?.holdId ?? '';
+const authed = { authorization: `Bearer ${OPERATOR}` };
+const status = async () => (await (await fetch(`${h!.orch.apiBaseUrl}/v1/status`, { headers: authed })).json()) as Record<string, unknown>;
 /** How many commits on main carry the task's task trailer and the launch trailer of its latest job, as git parses them, counted apart. */
 const trailers = (task: string) => {
   const values = (key: string) => gitIn(h!.repo, 'log', 'main', `--format=%(trailers:key=${key},valueonly,separator=%x2C)`).split('\n').filter(Boolean);
@@ -80,7 +85,7 @@ const heldRefs = () => gitIn(h!.repo, 'for-each-ref', 'refs/orchestrator/held');
 async function mcpSession(): Promise<{ call: (name: string, args: Record<string, unknown>) => Promise<Record<string, unknown>> }> {
   const home = mkdtempSync(path.join(tmpdir(), 'orch-protected-mcp-'));
   scratch.push(home);
-  const env = { ...(process.env as Record<string, string>), ORCH_HOME: home, ORCH_URL: h!.orch.apiBaseUrl!, ORCH_REMOTE: '1' };
+  const env = { ...(process.env as Record<string, string>), ORCH_HOME: home, ORCH_URL: h!.orch.apiBaseUrl!, ORCH_REMOTE: '1', ORCH_OPERATOR_TOKEN: OPERATOR };
   const client = new Client({ name: 'protected-paths-test', version: '0' });
   await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, path.resolve(here, '../../src/operator/mcp.ts')], env, stderr: 'pipe' }));
   closers.push(() => client.close());
@@ -120,7 +125,7 @@ describe('verifier.protectedPaths', () => {
     expect(h!.orch.entry('T1').status.kind).toBe('submitted');
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     expect(gitIn(h!.repo, 'rev-parse', 'main')).toBe(job.held!.head);
-    const expected = [{ taskId: 'T1', jobId: job.jobId, files: ['test/a.test.ts'] }];
+    const expected = [{ taskId: 'T1', jobId: job.jobId, holdId: job.held!.holdId, files: ['test/a.test.ts'] }];
     const s = await status();
     expect(s['heldForAccept']).toEqual(expected);
     expect(s['verifying']).toEqual([]);
@@ -153,7 +158,7 @@ describe('verifier.protectedPaths', () => {
     await waitHeld();
     const ran = checks();
     const verifiedTree = gitIn(h!.repo, 'rev-parse', `${h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.verifiedSha}^{tree}`);
-    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: holdOf() })).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
     expect(gitIn(h!.repo, 'rev-parse', 'main^{tree}')).toBe(verifiedTree);
     expect(checks()).toBe(ran);
@@ -171,7 +176,7 @@ describe('verifier.protectedPaths', () => {
     gitIn(h!.repo, 'add', 'other.txt');
     gitIn(h!.repo, 'commit', '-q', '-m', 'move the head');
     const moved = gitIn(h!.repo, 'rev-parse', 'main');
-    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: holdOf() })).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
     expect(checks()).toBe(ran + 1);
     expect(trailers('T1')).toEqual(PUBLISHED);
@@ -183,9 +188,9 @@ describe('verifier.protectedPaths', () => {
   it('rejecting a held job fails the task with the reason, publishes nothing and puts the reason in the next brief', async () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
     await waitHeld();
-    expect((await post('/v1/tasks/T1/reject-held', { reason: '' })).status).toBe(409);
+    expect((await post('/v1/tasks/T1/reject-held', { hold: holdOf(), reason: '' })).status).toBe(409);
     expect(isHeld()).toBe(true);
-    expect((await post('/v1/tasks/T1/reject-held', { reason: 'do not weaken the test; fix the code' })).status).toBe(200);
+    expect((await post('/v1/tasks/T1/reject-held', { hold: holdOf(), reason: 'do not weaken the test; fix the code' })).status).toBe(200);
     await h!.waitFor(() => h!.store.listLaunches({ taskId: 'T1' }).some((l) => l.launchNo === 2), 60_000);
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     expect(h!.store.listJobs({ taskId: 'T1', status: 'failed' })).toMatchObject([{ failureKind: 'heldRejected', output: 'do not weaken the test; fix the code' }]);
@@ -207,8 +212,8 @@ describe('verifier.protectedPaths', () => {
     expect(h!.store.listJobs({ taskId: 'T1' })).toMatchObject([{ jobId: before.jobId, status: 'held', held: before.held }]);
     expect(h!.orch.entry('T1').status.kind).toBe('submitted');
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
-    expect((await status())['heldForAccept']).toEqual([{ taskId: 'T1', jobId: before.jobId, files: ['test/a.test.ts'] }]);
-    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
+    expect((await status())['heldForAccept']).toEqual([{ taskId: 'T1', jobId: before.jobId, holdId: before.held!.holdId, files: ['test/a.test.ts'] }]);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: holdOf() })).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
     expect(trailers('T1')).toEqual(PUBLISHED);
   }, 90_000);
@@ -219,17 +224,22 @@ describe('verifier.protectedPaths', () => {
     const first = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
     const session = await mcpSession();
     const seen = (await session.call('wait', actionableArgs(0))) as unknown as Wait;
-    expect(seen).toMatchObject({ matched: true, digest: { heldForAccept: [{ taskId: 'T1', jobId: first.jobId, files: ['test/a.test.ts'] }] } });
+    expect(seen).toMatchObject({ matched: true, digest: { heldForAccept: [{ taskId: 'T1', jobId: first.jobId, holdId: first.held!.holdId, files: ['test/a.test.ts'] }] } });
     const ran = checks();
     writeFileSync(path.join(h!.repo, 'test', 'a.test.ts'), 'l1\nl2\nl3 moved\n');
     gitIn(h!.repo, 'commit', '-q', '-am', 'edit the protected file on the head');
-    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: holdOf() })).status).toBe(200);
     const woken = session.call('wait', actionableArgs(60_000, seen.seq)) as unknown as Promise<Wait>;
     await h!.waitFor(() => isHeld() && h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.held!.fingerprint !== first.held!.fingerprint, 60_000);
     expect(await woken).toMatchObject({ matched: true, digest: { heldForAccept: [{ taskId: 'T1', jobId: first.jobId, files: ['test/a.test.ts'] }] }, events: [{ kind: 'verify.held' }] });
     const replacement = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
     expect(replacement.held).toMatchObject({ files: ['test/a.test.ts'] });
     expect(replacement.held).not.toHaveProperty('accepted');
+    expect(replacement.held!.holdId).not.toBe(first.held!.holdId);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: first.held!.holdId })).status).toBe(409);
+    expect((await post('/v1/tasks/T1/reject-held', { hold: first.held!.holdId, reason: 'late answer' })).status).toBe(409);
+    expect((await post('/v1/tasks/T1/accept-held', {})).status).toBe(409);
+    expect(isHeld()).toBe(true);
     expect(checks()).toBe(ran + 1);
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     expect(h!.orch.entry('T1').status.kind).toBe('submitted');
@@ -245,7 +255,7 @@ describe('verifier.protectedPaths', () => {
     await h!.waitFor(() => h!.store.listJobs({ taskId: 'T1', status: 'dropped' }).length === 1, 60_000);
     expect(h!.store.listJobs({ status: 'held' })).toEqual([]);
     expect(await status()).not.toHaveProperty('heldForAccept');
-    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(409);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: holdOf() })).status).toBe(409);
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     await h!.waitFor(() => heldRefs() === '', 30_000);
   }, 90_000);
@@ -271,25 +281,25 @@ describe('verifier.protectedPaths', () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
     await waitHeld();
     expect(heldRefs()).not.toBe('');
-    expect((await post('/v1/tasks/T1/reject-held', { reason: 'no' })).status).toBe(200);
+    expect((await post('/v1/tasks/T1/reject-held', { hold: holdOf(), reason: 'no' })).status).toBe(200);
     await h!.waitFor(() => heldRefs() === '', 30_000);
   }, 90_000);
 
   it('reads the task in the route as a percent-encoded segment, as the MCP tools and the CLI send it', async () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
     await waitHeld();
-    expect((await post('/v1/tasks/T%31/accept-held')).status).toBe(200);
+    expect((await post('/v1/tasks/T%31/accept-held', { hold: holdOf() })).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
   }, 90_000);
 
   it('accepts and rejects through the MCP tools for a task id that needs percent-encoding', async () => {
     await slice(EDIT, { protectedPaths: PROTECTED, second: 'T+1', secondLaunch: EDIT });
     await waitHeld('T+1');
-    expect(await mcpCall('reject_held', { task: 'T+1', reason: 'not this edit' })).toMatchObject({ ok: true });
+    expect(await mcpCall('reject_held', { task: 'T+1', hold: holdOf('T+1'), reason: 'not this edit' })).toMatchObject({ ok: true });
     await h!.waitFor(() => h!.store.listLaunches({ taskId: 'T+1' }).some((l) => l.launchNo === 2), 60_000);
     expect(h!.store.listJobs({ taskId: 'T+1', status: 'failed' })).toMatchObject([{ failureKind: 'heldRejected', output: 'not this edit' }]);
     await waitHeld('T+1');
-    expect(await mcpCall('accept_held', { task: 'T+1' })).toMatchObject({ ok: true });
+    expect(await mcpCall('accept_held', { task: 'T+1', hold: holdOf('T+1') })).toMatchObject({ ok: true });
     await h!.waitFor(() => h!.orch.entry('T+1').status.kind === 'done', 60_000);
     expect(trailers('T+1')).toEqual(PUBLISHED);
   }, 120_000);
@@ -297,8 +307,8 @@ describe('verifier.protectedPaths', () => {
   it('answers 400 for a task segment with a malformed percent escape', async () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
     await waitHeld();
-    expect((await post('/v1/tasks/T%E0%A4%A/accept-held')).status).toBe(400);
-    expect((await post('/v1/tasks/T%zz/reject-held', { reason: 'x' })).status).toBe(400);
+    expect((await post('/v1/tasks/T%E0%A4%A/accept-held', { hold: holdOf() })).status).toBe(400);
+    expect((await post('/v1/tasks/T%zz/reject-held', { hold: holdOf(), reason: 'x' })).status).toBe(400);
     expect(isHeld()).toBe(true);
   }, 90_000);
 
@@ -308,15 +318,36 @@ describe('verifier.protectedPaths', () => {
     const first = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
     gitIn(h!.repo, 'update-index', '--chmod=+x', 'test/a.test.ts');
     gitIn(h!.repo, 'commit', '-q', '-m', 'make the protected file executable');
-    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: holdOf() })).status).toBe(200);
     await h!.waitFor(() => isHeld() && h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.held!.fingerprint !== first.held!.fingerprint, 60_000);
     expect(h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.held).not.toHaveProperty('accepted');
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
   }, 90_000);
 
+  it('refuses a decision without the operator token while the list is set, and leaves the hold waiting', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED });
+    await waitHeld();
+    const body = { hold: holdOf() };
+    expect((await post('/v1/tasks/T1/accept-held', body, undefined)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/accept-held', body, 'not-the-token')).status).toBe(401);
+    expect((await post('/v1/tasks/T1/reject-held', { ...body, reason: 'x' }, undefined)).status).toBe(401);
+    expect(isHeld()).toBe(true);
+    expect((await post('/v1/tasks/T1/accept-held', body)).status).toBe(200);
+  }, 90_000);
+
+  it('refuses every decision while the list is set and the daemon has no operator token at all', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED, tokens: 'none' });
+    await waitHeld();
+    const body = { hold: holdOf() };
+    expect((await post('/v1/tasks/T1/accept-held', body, undefined)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/reject-held', { ...body, reason: 'x' }, undefined)).status).toBe(401);
+    expect(isHeld()).toBe(true);
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
+  }, 90_000);
+
   it('answers 409 for a task with no held job', async () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
-    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(409);
-    expect((await post('/v1/tasks/T1/reject-held', { reason: 'x' })).status).toBe(409);
+    expect((await post('/v1/tasks/T1/accept-held', { hold: holdOf() })).status).toBe(409);
+    expect((await post('/v1/tasks/T1/reject-held', { hold: holdOf(), reason: 'x' })).status).toBe(409);
   }, 30_000);
 });

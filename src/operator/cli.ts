@@ -10,8 +10,8 @@
  *   orchestrator-ctl accept-proposal <id> [--node-id <id>] [--payload <json>]
  *   orchestrator-ctl reject-proposal <id> --note <text>
  *   orchestrator-ctl unblock <task> [--answer <text>] [--accept-candidate]
- *   orchestrator-ctl accept-held <task>
- *   orchestrator-ctl reject-held <task> --reason <text>
+ *   orchestrator-ctl accept-held <task> --hold <id>
+ *   orchestrator-ctl reject-held <task> --hold <id> --reason <text>
  *   orchestrator-ctl accept <milestone> --sha <sha> --version <n>
  *   orchestrator-ctl reject <milestone> --note <text>
  *   orchestrator-ctl review <milestone> [--task <id>] [--full] [--stat-lines <n>] [--summary-chars <n>]
@@ -140,8 +140,8 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
   orchestrator-ctl accept-proposal <id> [--node-id <id>] [--payload <json>]
   orchestrator-ctl reject-proposal <id> --note <text>
   orchestrator-ctl unblock <task> [--answer <text>] [--accept-candidate]
-  orchestrator-ctl accept-held <task>              publish a green job held for a verifier.protectedPaths file
-  orchestrator-ctl reject-held <task> --reason <text>  fail it; the next brief carries the reason
+  orchestrator-ctl accept-held <task> --hold <id>  publish a green job held for a verifier.protectedPaths file; <id> is holdId in status heldForAccept
+  orchestrator-ctl reject-held <task> --hold <id> --reason <text>  fail it; the next brief carries the reason
   orchestrator-ctl accept <milestone> --sha <sha> --version <n>
   orchestrator-ctl reject <milestone> --note <text>
   orchestrator-ctl review <milestone> [--task <id>] [--full] [--stat-lines <n>] [--summary-chars <n>]
@@ -277,6 +277,7 @@ export async function runCli(argv: string[]): Promise<CliResult> {
       'wip-commit': { type: 'string' },
       release: { type: 'boolean', default: false },
       reason: { type: 'string' },
+      hold: { type: 'string' },
       answer: { type: 'string' },
       'accept-candidate': { type: 'boolean', default: false },
       sha: { type: 'string' },
@@ -435,10 +436,10 @@ export async function runCli(argv: string[]): Promise<CliResult> {
       return call(base, 'POST', `/v1/tasks/${a}/unblock`, { answer: values.answer, acceptCandidate: values['accept-candidate'] });
     case 'accept-held':
       if (!a) throw new Error('accept-held needs a task id');
-      return call(base, 'POST', `/v1/tasks/${encodeURIComponent(a)}/accept-held`);
+      return call(base, 'POST', `/v1/tasks/${encodeURIComponent(a)}/accept-held`, { hold: values.hold ?? '' });
     case 'reject-held':
       if (!a) throw new Error('reject-held needs a task id');
-      return call(base, 'POST', `/v1/tasks/${encodeURIComponent(a)}/reject-held`, { reason: values.reason ?? rest.join(' ') });
+      return call(base, 'POST', `/v1/tasks/${encodeURIComponent(a)}/reject-held`, { hold: values.hold ?? '', reason: values.reason ?? rest.join(' ') });
     case 'accept':
       return call(base, 'POST', `/v1/milestones/${a}/accept`, { sha: values.sha, version: Number(values.version) });
     case 'reject':

@@ -1,5 +1,6 @@
 import type { ApiServer } from '../agent/server.js';
 import type { ApiResponse, Orchestrator } from '../loop/orchestrator.js';
+import type { RouteClass } from '../agent/auth.js';
 import { acceptHeld, rejectHeld } from '../loop/schedule.js';
 
 /** The task id of a percent-encoded path segment; a malformed escape is the caller's error, not the server's. */
@@ -16,6 +17,8 @@ const result = (r: { ok: true } | { ok: false; reason: string }): ApiResponse =>
 
 /** The operator's decisions on a green job held for a protected path. See specs/operator-control "Held jobs". */
 export function registerHeldRoutes(server: ApiServer, orch: Orchestrator): void {
-  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/accept-held$/, async (_req, _body, [id]) => withTaskId(id as string, (task) => result(acceptHeld(orch, task))));
-  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/reject-held$/, async (_req, body, [id]) => withTaskId(id as string, (task) => result(rejectHeld(orch, task, String(body['reason'] ?? '')))));
+  const credentialed: RouteClass = orch.config.verifier.protectedPaths.length > 0 ? 'credentialed' : 'operator';
+  const holdOf = (body: Record<string, unknown>) => String(body['hold'] ?? '');
+  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/accept-held$/, async (_req, body, [id]) => withTaskId(id as string, (task) => result(acceptHeld(orch, task, holdOf(body)))), credentialed);
+  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/reject-held$/, async (_req, body, [id]) => withTaskId(id as string, (task) => result(rejectHeld(orch, task, holdOf(body), String(body['reason'] ?? '')))), credentialed);
 }
