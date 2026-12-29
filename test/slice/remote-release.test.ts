@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { holdClaims } from '../../src/loop/schedule.js';
 import type { Launch } from '../../src/state/store.js';
 import { gitIn, makeRepo, makeSlice, single, type SliceHarness, tsxLoader } from './harness.js';
 
@@ -334,6 +335,42 @@ describe('a remote claim during startup recovery', () => {
     expect(c.status).toBe(200);
     expect(JSON.stringify(c.body)).not.toContain(launch.branch);
     reads.mockRestore();
+  }, 60_000);
+});
+
+describe('claims while startup recovery is held', () => {
+  async function parkedRetry(f: Fixture): Promise<{ h: SliceHarness; settle: (ok: boolean) => void }> {
+    const h = await start(f);
+    const { launch } = await claim(h);
+    expect((await release(h, launch, {})).status).toBe(200);
+    await h.orch.tick();
+    expect(h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!.launchNo).toBeGreaterThan(1);
+    expect(h.orch.entry('T1').carry?.failedWork).toBeUndefined();
+    return { h, settle: holdClaims(h.orch) };
+  }
+  const waits = (p: Promise<unknown>) => Promise.race([p.then(() => 'served'), new Promise((r) => setTimeout(() => r('waiting'), 300))]);
+
+  it('a retry launch waits whatever context its task carries, then is served once recovery succeeds', async () => {
+    const { h, settle } = await parkedRetry(fixture());
+    const claimed = http(h, '/v1/claims', { workerId: 'w2', access: 'remote' });
+    expect(await waits(claimed)).toBe('waiting');
+    settle(true);
+    expect((await claimed).status).toBe(200);
+  }, 60_000);
+
+  it('a retry launch is refused when recovery failed', async () => {
+    const { h, settle } = await parkedRetry(fixture());
+    const claimed = http(h, '/v1/claims', { workerId: 'w2', access: 'remote' });
+    settle(false);
+    expect(await claimed).toMatchObject({ status: 409, body: { code: 'notClaimable' } });
+  }, 60_000);
+
+  it('a first launch is claimed at once while recovery is held', async () => {
+    const f = fixture();
+    const h = await start(f);
+    await h.orch.tick();
+    holdClaims(h.orch);
+    expect((await http(h, '/v1/claims', { workerId: 'w1', access: 'remote' })).status).toBe(200);
   }, 60_000);
 });
 

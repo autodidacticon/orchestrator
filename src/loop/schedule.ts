@@ -8,6 +8,7 @@ import type { Config, StageName } from '../config.js';
 import type { Graph, GraphNode, Id } from '../graph/model.js';
 import { criticalPathLength } from '../graph/query.js';
 import type { Overlay } from '../state/status.js';
+import type { Store } from '../state/store.js';
 
 export interface ScheduleContext {
   graph: Graph;
@@ -185,4 +186,36 @@ export function admit(resumables: Id[], ready: Id[], ctx: ScheduleContext, polic
     held.push(id);
   }
   return { resumes, launches, deferred };
+}
+
+const claimGates = new WeakMap<object, { done: Promise<boolean>; settle: (ok: boolean) => void }>();
+
+/**
+ * Held from before the graph loads until startup recovery succeeds (a failure keeps it failed), so no claim slips in
+ * ahead of recovery. Returns what settles it; holding again while held changes nothing.
+ */
+export function holdClaims(o: object): (ok: boolean) => void {
+  let gate = claimGates.get(o);
+  if (!gate) {
+    let settle!: (ok: boolean) => void;
+    gate = { done: new Promise<boolean>((resolve) => (settle = resolve)), settle };
+    claimGates.set(o, gate);
+  }
+  const held = gate;
+  return (ok) => {
+    held.settle(ok);
+    if (ok && claimGates.get(o) === held) claimGates.delete(o);
+  };
+}
+
+/**
+ * Whether a claim may go on while startup recovery runs. A retry launch (launchNo above 1) may still hold a cached brief
+ * naming work the clone lost, so a claim that could be served one waits for recovery and is refused when it failed; a
+ * claim that can only reach a first launch never waits. A claim bound to an offer names no task here, so it waits whenever
+ * any parked launch is a retry. See specs/crash-recovery "Claims wait only for a retry".
+ */
+export async function recoveryAllows(o: { store: Store }, taskId: string | undefined): Promise<boolean> {
+  const gate = claimGates.get(o);
+  if (!gate) return true;
+  return !o.store.listLaunches({ status: 'claimable', ...(taskId ? { taskId } : {}) }).some((l) => l.launchNo > 1) || gate.done;
 }

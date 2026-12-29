@@ -243,6 +243,61 @@ describe('startup on a fresh clone', () => {
     expect(brief).not.toContain(first.branch);
   }, 60_000);
 
+  it('a parked brief naming a branch that only starts with a lost branch name is left as written', async () => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'progress\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'progress');
+    expect((await h.orch.release(first.launchId, 'session ending', { keep: true })).status).toBe(200);
+    await h.orch.tick();
+    const second = h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!;
+    const dir = path.join(second.worktree, '.orchestrator');
+    const longer = `${first.branch}0`;
+    const json = JSON.parse(readFileSync(path.join(dir, 'brief.json'), 'utf8')) as { context: { interrupted: { priorBranch: string } } };
+    json.context.interrupted.priorBranch = longer;
+    writeFileSync(path.join(dir, 'brief.json'), JSON.stringify(json));
+    writeFileSync(path.join(dir, 'brief.md'), `${readFileSync(path.join(dir, 'brief.md'), 'utf8').replaceAll(first.branch, longer)}\nwritten before a settings change\n`);
+    gitIn(h.repo, 'branch', '-D', first.branch);
+    await h.store.durable();
+
+    await h.restart();
+
+    expect(readFileSync(path.join(dir, 'brief.md'), 'utf8')).toContain('written before a settings change');
+  }, 60_000);
+
+  it('a seal the clone lost is not served after a stop between the carry scrub and the brief refresh, on any later start', async () => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'sealed\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'sealed');
+    const sealedSha = gitIn(first.worktree, 'rev-parse', 'HEAD');
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), status: { kind: 'submitted' }, lease: undefined, attempts: 0 });
+    h.store.createJob({ jobId: 'j1', taskId: 'T1', launchId: first.launchId, sealedSha, baseSha: first.baseSha, status: 'failed', failureKind: 'checkFailed', output: 'FAIL', applied: false, createdAt: 1, updatedAt: 1 });
+    await h.orch.tick();
+    const next = h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!;
+    const briefFile = path.join(next.worktree, '.orchestrator', 'brief.md');
+    expect(readFileSync(briefFile, 'utf8')).toContain(sealedSha);
+    gitIn(h.repo, 'branch', '-f', first.branch, first.baseSha);
+    gitIn(h.repo, 'reflog', 'expire', '--expire=now', '--all');
+    gitIn(h.repo, 'gc', '-q', '--prune=now');
+    expect(await commitMissing(h.repo, sealedSha)).toBe(true);
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: undefined });
+    await h.store.durable();
+
+    await h.restart();
+    expect(readFileSync(briefFile, 'utf8')).not.toContain(sealedSha);
+    await h.restart();
+    expect(readFileSync(briefFile, 'utf8')).not.toContain(sealedSha);
+  }, 60_000);
+
   it('a remote red check not yet applied still names the sealed work after a fresh clone, from one origin read', async () => {
     const o = withOrigin();
     h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });

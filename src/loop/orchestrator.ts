@@ -48,7 +48,7 @@ import { RemoteWorkspace, workspaceByAccess } from '../workspace/remote-workspac
 import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METHODS, waitDurable, WORKSPACE_METHODS } from '../state/gate.js';
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
-import { chainPolicy, type Deferral, type Policy } from './schedule.js';
+import { chainPolicy, type Deferral, holdClaims, type Policy, recoveryAllows } from './schedule.js';
 import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
 import { DEFAULT_AVAILABILITY_TTL_MS, type ProbeInput, probeRunner, type RunnerAvailability, RunnerAvailabilityCache } from '../runner/availability.js';
@@ -515,7 +515,6 @@ export class Orchestrator implements OrchestratorCore {
    * See specs/crash-recovery "Context naming lost work".
    */
   readonly lostRefs = new Set<string>();
-  recovering: Promise<void> | undefined;
   private deferredTriedAt = Number.NEGATIVE_INFINITY;
   /** The integration branch's remote when `git.pushIntegration` is on; shared by the workspace and the verifier. */
   readonly origin: Origin | undefined;
@@ -2463,7 +2462,7 @@ export class Orchestrator implements OrchestratorCore {
    * "Claim", "Worker identity", and "Access modes".
    */
   async claim(opts: ClaimRequest): Promise<ApiResponse> {
-    if ([...this.overlay()].some(([, e]) => e.carry?.failedWork)) await this.recovering?.catch(() => undefined);
+    if (!(await recoveryAllows(this, opts.taskId))) return refusal(409, 'notClaimable', 'Startup recovery did not finish; claim again after the restart.');
     const result = await this.grantClaim(opts);
     if (result.status === 200) {
       const current = this.store.getLaunch(String(result.body.launchId));
@@ -4489,7 +4488,7 @@ export class Orchestrator implements OrchestratorCore {
       this.log.warn(durability, { storeKind: this.config.store.kind, pushIntegration: this.config.git.pushIntegration });
       this.store.appendEvent({ kind: 'config.warning', payload: { code: 'postgresWithoutPushIntegration', message: durability } }, this.now());
     }
-    await this.loadGraph();
+    holdClaims(this); await this.loadGraph();
     const { recover } = await import('../launch/recovery.js');
     // Cleared before recovery, which starts the prepare command again for a launch it relaunches.
     this.stopping = false;

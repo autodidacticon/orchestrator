@@ -8,7 +8,9 @@ import type { Orchestrator } from '../loop/orchestrator.js';
 import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
 import { readDestination } from '../runs/destination.js';
+import { holdClaims } from '../loop/schedule.js';
 import { remoteBrief, startLaunch } from './launch.js';
+import type { AttemptContext } from '../state/status.js';
 import { accessOf, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
 import { TRAILER_LAUNCH } from '../verify/verifier.js';
@@ -104,12 +106,20 @@ export async function commitMissing(repo: string, sha: string): Promise<boolean>
 }
 
 /**
- * Claims open once the graph loads, before recovery has corrected a retry brief that names work the clone lost. `recover`
- * records itself on `o.recovering`, and a claim waits for it only while a task carries failed work, so no claim is served
- * a brief naming a lost ref and every other claim goes through at once. See specs/crash-recovery "No brief names a lost ref".
+ * Claims open once the graph loads, before recovery has corrected a retry brief that names work the clone lost. `start`
+ * holds claims from before the graph loads and `recover` settles them, and a claim that could be served a retry launch
+ * waits, so no claim is served a brief naming a lost ref and a first launch is claimed at once. See specs/crash-recovery
+ * "No brief names a lost ref".
  */
-export function recover(o: Orchestrator): Promise<void> {
-  return (o.recovering = recoverNow(o));
+export async function recover(o: Orchestrator): Promise<void> {
+  const settle = holdClaims(o);
+  try {
+    await recoverNow(o);
+  } catch (err) {
+    settle(false);
+    throw err;
+  }
+  settle(true);
 }
 
 async function recoverNow(o: Orchestrator): Promise<void> {
@@ -431,9 +441,9 @@ function endUnprepared(o: Orchestrator, launch: Launch, cause: UnpreparedCause):
  * unreadable origin keeps it. Covers carried contexts and failed verdicts the tick has not applied yet. See
  * specs/crash-recovery "Failed work survives a fresh clone while origin holds it".
  */
-async function judgeRemoteFailedWork(o: Orchestrator): Promise<Map<string, boolean>> {
+async function judgeRemoteFailedWork(o: Orchestrator, contexts: AttemptContext[]): Promise<Map<string, boolean>> {
   const ids = new Set<string>();
-  for (const [, e] of o.overlay()) if (e.carry?.failedWork) ids.add(e.carry.failedWork.priorLaunchId);
+  for (const c of contexts) if (c.failedWork) ids.add(c.failedWork.priorLaunchId);
   for (const j of unappliedFailedJobs(o)) ids.add(j.launchId);
   const branches = [...ids].map((id) => o.store.getLaunch(id)).filter((l): l is Launch => l !== undefined && accessOf(l) === 'remote').map((l) => l.branch);
   const lost = new Map<string, boolean>();
@@ -441,6 +451,20 @@ async function judgeRemoteFailedWork(o: Orchestrator): Promise<Map<string, boole
   const tips = await o.origin.branchTips(branches).catch(() => undefined);
   for (const b of branches) lost.set(b, tips !== undefined && !tips.has(b));
   return lost;
+}
+
+/**
+ * The attempt context a parked launch's written brief carries, read from the brief itself: a stop between the scrub of
+ * a task's carry and the refresh of that brief leaves the lost ref only here.
+ */
+async function cachedContext(launch: Launch): Promise<AttemptContext | undefined> {
+  if (accessOf(launch) === 'remote') return launch.briefJson?.['context'] as AttemptContext | undefined;
+  const text = await readFile(path.join(launch.worktree, '.orchestrator', 'brief.json'), 'utf8').catch(() => undefined);
+  try {
+    return text ? (JSON.parse(text) as { context?: AttemptContext }).context : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Failed check verdicts the tick has not applied yet: the retry they cause will name the launch's sealed work. */
@@ -466,14 +490,19 @@ async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Pr
     if (!inFlight.has(l.branch) && !present.has(`refs/heads/${l.branch}`)) o.lostRefs.add(l.branch);
   }
   const carried = [...o.overlay()].filter(([, e]) => e.carry);
+  const parked: AttemptContext[] = [];
+  for (const l of o.store.listLaunches({ status: 'claimable' })) {
+    const c = await cachedContext(l);
+    if (c) parked.push(c);
+  }
+  const contexts = [...carried.map(([, e]) => e.carry!), ...parked];
   const shas = new Set<string>();
-  for (const [, e] of carried) {
-    const c = e.carry!;
+  for (const c of contexts) {
     for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha]) if (sha) shas.add(sha);
   }
   for (const sha of shas) if (await commitMissing(repo, sha)) o.lostRefs.add(sha);
-  for (const [, e] of carried) {
-    const w = e.carry!.failedWork;
+  for (const c of contexts) {
+    const w = c.failedWork;
     const l = w && o.store.getLaunch(w.priorLaunchId);
     if (w && !(l && accessOf(l) === 'remote') && (await commitMissing(repo, w.sealedSha))) o.lostRefs.add(w.sealedSha);
   }
@@ -481,7 +510,7 @@ async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Pr
     const l = o.store.getLaunch(j.launchId);
     if (l && accessOf(l) !== 'remote' && (await commitMissing(repo, j.sealedSha))) o.lostRefs.add(j.sealedSha);
   }
-  const remote = judged ?? (await judgeRemoteFailedWork(o));
+  const remote = judged ?? (await judgeRemoteFailedWork(o, contexts));
   for (const [branch, lost] of remote) if (lost) o.lostRefs.add(branch); else o.lostRefs.delete(branch);
   if (!o.lostRefs.size) return remote;
   for (const [id, e] of carried) {
@@ -503,13 +532,11 @@ async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Pr
  * artifact check that follows.
  */
 async function refreshParkedBrief(o: Orchestrator, launch: Launch): Promise<void> {
-  const names = (text: string | undefined): boolean => text !== undefined && [...o.lostRefs].some((ref) => text.includes(ref));
+  if (!scrubCarry(await cachedContext(launch), (ref) => o.lostRefs.has(ref)).lost) return;
   if (accessOf(launch) === 'remote') {
-    if (!names(launch.briefMarkdown) && !names(JSON.stringify(launch.briefJson ?? {}))) return;
     const r = remoteBrief(o, launch, {});
     o.store.updateLaunch(launch.launchId, { briefJson: r.briefJson, briefMarkdown: r.briefMarkdown });
     return;
   }
-  const written = await readFile(path.join(launch.worktree, '.orchestrator', 'brief.md'), 'utf8').catch(() => undefined);
-  if (names(written)) await o.restoreSourceBrief(launch.launchId);
+  await o.restoreSourceBrief(launch.launchId);
 }
