@@ -8,6 +8,7 @@ import type { Config, StageName } from '../config.js';
 import type { Graph, GraphNode, Id } from '../graph/model.js';
 import { criticalPathLength } from '../graph/query.js';
 import type { Overlay } from '../state/status.js';
+import { cachedContext, type Launch } from '../state/store.js';
 
 export interface ScheduleContext {
   graph: Graph;
@@ -185,4 +186,37 @@ export function admit(resumables: Id[], ready: Id[], ctx: ScheduleContext, polic
     held.push(id);
   }
   return { resumes, launches, deferred };
+}
+
+const claimGates = new WeakMap<object, { done: Promise<boolean>; settle: (ok: boolean) => void }>();
+
+/**
+ * Held from before the graph loads until startup recovery succeeds (a failure keeps it failed). `claimGated` makes only
+ * a claim of a launch with failed work in its brief wait on it; other claims are not held. Returns what settles it;
+ * holding again while held changes nothing.
+ */
+export function holdClaims(o: object): (ok: boolean) => void {
+  let gate = claimGates.get(o);
+  if (!gate) {
+    let settle!: (ok: boolean) => void;
+    gate = { done: new Promise<boolean>((resolve) => (settle = resolve)), settle };
+    claimGates.set(o, gate);
+  }
+  const held = gate;
+  return (ok) => {
+    held.settle(ok);
+    if (ok && claimGates.get(o) === held) claimGates.delete(o);
+  };
+}
+
+/**
+ * What a claim of the chosen launch must wait for while startup recovery runs: undefined when it need not wait, else
+ * the claim made again from its start once recovery succeeded, or a refusal when it failed. Unless the chosen brief must wait it returns
+ * at once, so the choice and the grant stay in one synchronous run, gate or not. Only a launch whose written brief carries failed work waits, since recovery may still
+ * rewrite that brief; the claim is refused when recovery failed. See specs/crash-recovery "Claims wait only for a brief recovery may rewrite".
+ */
+export function claimGated<R>(o: object, launch: Launch, again: () => Promise<R>): Promise<R | { status: 409; body: Record<string, unknown> }> | undefined {
+  const gate = claimGates.get(o);
+  if (!gate || !cachedContext(launch)?.failedWork) return undefined;
+  return gate.done.then(async (ok) => (ok ? again() : { status: 409, body: { ok: false, code: 'notClaimable', error: 'Startup recovery did not finish; claim again after the restart.' } }));
 }

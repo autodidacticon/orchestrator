@@ -20,7 +20,7 @@ import * as q from '../graph/query.js';
 import type { GraphSource } from '../graph/source.js';
 import type { AgentRunner, RunnerFailure, TokenUsage, Usage } from '../runner/runner.js';
 import {
-  type AttemptContext,
+  type AttemptContext, failedWorkOf,
   type BlockedReason,
   defaultEntry,
   type Entry,
@@ -48,7 +48,7 @@ import { RemoteWorkspace, workspaceByAccess } from '../workspace/remote-workspac
 import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METHODS, waitDurable, WORKSPACE_METHODS } from '../state/gate.js';
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
-import { chainPolicy, type Deferral, type Policy } from './schedule.js';
+import { chainPolicy, type Deferral, claimGated, holdClaims, type Policy } from './schedule.js';
 import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
 import { DEFAULT_AVAILABILITY_TTL_MS, type ProbeInput, probeRunner, type RunnerAvailability, RunnerAvailabilityCache } from '../runner/availability.js';
@@ -1293,7 +1293,7 @@ export class Orchestrator implements OrchestratorCore {
       node: { id: node.id, kind: node.kind, payload: this.payloadOf(node), deps: node.deps },
       depReports,
       // Recovery already scrubbed stored carries; this catches a context composed since. See specs/crash-recovery "Context naming lost work".
-      carry: scrubCarry(entry.carry, (ref) => this.lostRefs.has(ref)).carry as Record<string, unknown> | undefined,
+      carry: scrubCarry(entry.carry, (ref) => this.lostRefs.has(ref), (id) => this.store.getLaunch(id)?.baseSha).carry as Record<string, unknown> | undefined,
       apiBaseUrl: this.apiBaseUrl,
       retryWindowMs: this.config.retryWindowMs,
       // Every brief states the limits in force when it is composed. See specs/agent-protocol "Brief states the limits in force".
@@ -1380,20 +1380,18 @@ export class Orchestrator implements OrchestratorCore {
    * Fail a task (from running or submitted), then retry or exhaust in the same
    * transaction. See task-lifecycle "Retry and exhaustion".
    */
-  fail(id: Id, reason: FailedReason, actor: Actor, trigger: string): Entry {
+  fail(id: Id, reason: FailedReason, actor: Actor, trigger: string, failedWork?: AttemptContext['failedWork']): Entry {
     return this.store.transaction(() => {
       const failed = this.transition(id, { kind: 'failed', reason }, actor, trigger);
-      if (failed.attempts < this.config.maxAttempts) {
-        const carry: AttemptContext = { ...(failed.carry ?? {}), priorFailure: reason, verifierOutput: reason.output };
-        return this.transition(id, { kind: 'unstarted' }, 'orchestrator', 'retry', { carry });
-      }
+      const carry: AttemptContext = { ...(failed.carry ?? {}), priorFailure: reason, verifierOutput: reason.output, ...(failedWork ? { failedWork } : {}) };
+      if (failed.attempts < this.config.maxAttempts) return this.transition(id, { kind: 'unstarted' }, 'orchestrator', 'retry', { carry });
       const blocked: BlockedReason = {
         kind: 'impossible',
         message: `attempts exhausted after ${failed.attempts}: ${reason.kind}${reason.message ? `: ${reason.message}` : ''}`,
       };
       const unblock = reason.detail?.['whatWouldUnblock'];
       const extra = typeof unblock === 'string' && unblock.trim() ? { whatWouldUnblock: unblock } : {};
-      return this.transition(id, { kind: 'blocked', reason: blocked }, 'orchestrator', 'exhausted', undefined, extra);
+      return this.transition(id, { kind: 'blocked', reason: blocked }, 'orchestrator', 'exhausted', failedWork ? { carry } : undefined, extra);
     });
   }
 
@@ -2127,7 +2125,7 @@ export class Orchestrator implements OrchestratorCore {
     });
     if (!check.ok) {
       const detail = check.reason === 'missingAcceptanceEvidence' ? { uncovered: check.uncovered } : undefined;
-      this.fail(launch.taskId, { kind: check.reason, message: check.message, detail }, 'verifier', 'verificationFailed');
+      this.fail(launch.taskId, { kind: check.reason, message: check.message, detail }, 'verifier', 'verificationFailed', failedWorkOf(check.reason, launch, sealedSha));
       return { status: 200, body: { accepted: false, outcome: 'failed', reason: check.reason, ...(detail ?? {}) } };
     }
     const job: VerifierJob = {
@@ -2580,6 +2578,7 @@ export class Orchestrator implements OrchestratorCore {
       launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
       if (!launch) return { status: 404, body: { error: kinds ? `nothing is claimable for runner ${kinds.join(', ')}` : 'nothing is claimable', paused: false } };
     }
+    const wait = claimGated(this, launch, () => this.grantClaim(opts)); const early = wait && await wait; if (early) return early;
     const entry = this.entry(launch.taskId);
     if (entry.status.kind !== 'running' || entry.lease?.launchId !== launch.launchId) {
       return { status: 409, body: { ok: false, reason: `launch ${launch.launchId} is superseded`, state: launch.status } };
@@ -2740,6 +2739,7 @@ export class Orchestrator implements OrchestratorCore {
     // its task and unreserved, its eligibility with the same target, and this worker holding no launch or other
     // reservation. Exactly one of two racing claims passes it; the other writes nothing.
     const { launch, binding } = chosen;
+    const wait = claimGated(this, launch, () => this.grantClaim(opts as unknown as ClaimRequest)); const early = wait && await wait; if (early) return early;
     const reserved = this.store.transaction((): { launch: Launch } | { refused: ApiResponse } => {
       const stale = this.reservationRecheck(launch.launchId, binding, req, kinds, workerId, facts);
       if (stale) return { refused: stale };
@@ -3533,13 +3533,13 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /** Recompose the brief of a still-exact launch from its row, over a promoted translated brief. */
-  private async restoreSourceBrief(launchId: string): Promise<void> {
+  async restoreSourceBrief(launchId: string): Promise<void> {
     const cur = this.store.getLaunch(launchId);
     if (!cur || cur.binding || !cur.worktree) return;
     const dir = path.join(cur.worktree, '.orchestrator');
     const { markdown, json } = composeBrief(this.briefInput(cur), { fallbackPath: path.join(dir, 'report.json') });
-    await writeAtomic(path.join(dir, 'brief.json'), JSON.stringify(json, null, 2));
     await writeAtomic(path.join(dir, 'brief.md'), markdown);
+    await writeAtomic(path.join(dir, 'brief.json'), JSON.stringify(json, null, 2));
   }
 
   /**
@@ -4489,7 +4489,7 @@ export class Orchestrator implements OrchestratorCore {
       this.log.warn(durability, { storeKind: this.config.store.kind, pushIntegration: this.config.git.pushIntegration });
       this.store.appendEvent({ kind: 'config.warning', payload: { code: 'postgresWithoutPushIntegration', message: durability } }, this.now());
     }
-    await this.loadGraph();
+    holdClaims(this); await this.loadGraph();
     const { recover } = await import('../launch/recovery.js');
     // Cleared before recovery, which starts the prepare command again for a launch it relaunches.
     this.stopping = false;

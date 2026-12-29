@@ -2,12 +2,16 @@
  * Startup recovery, run before the first tick. Idempotent. See specs/crash-recovery.
  */
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { Orchestrator } from '../loop/orchestrator.js';
 import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
 import { readDestination } from '../runs/destination.js';
-import { startLaunch } from './launch.js';
-import type { Launch, VerifierJob } from '../state/store.js';
+import { holdClaims } from '../loop/schedule.js';
+import { remoteBrief, startLaunch } from './launch.js';
+import type { AttemptContext } from '../state/status.js';
+import { accessOf, cachedContext, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
 import { TRAILER_LAUNCH } from '../verify/verifier.js';
 import { findTrailer, git } from '../workspace/git.js';
@@ -101,7 +105,24 @@ export async function commitMissing(repo: string, sha: string): Promise<boolean>
   return r.code === 1 && !r.stderr.trim();
 }
 
+/**
+ * Claims open once the graph loads, before recovery has corrected a retry brief that names work the clone lost. `start`
+ * holds claims from before the graph loads and `recover` settles them. Only a claim whose chosen launch has failed work
+ * in its written brief waits, and every other claim is served at once, so no claim is served a brief naming a lost ref.
+ * See specs/crash-recovery "No brief names a lost ref".
+ */
 export async function recover(o: Orchestrator): Promise<void> {
+  const settle = holdClaims(o);
+  try {
+    await recoverNow(o);
+  } catch (err) {
+    settle(false);
+    throw err;
+  }
+  settle(true);
+}
+
+async function recoverNow(o: Orchestrator): Promise<void> {
   if (!o.hasGraph()) return;
   const { store, runner, workspace } = o;
 
@@ -118,7 +139,7 @@ export async function recover(o: Orchestrator): Promise<void> {
 
   // Before any brief is composed (a relaunch below, a parked launch prepared again): context naming a branch or commit
   // the clone lacks is rewritten, and lost kept work recorded. See specs/crash-recovery "Context naming lost work".
-  await scrubLostRefs(o);
+  const judged = await scrubLostRefs(o);
 
   for (const launch of store.listLaunches({ status: ['preparing', 'launching'] })) {
     const entry = o.entry(launch.taskId);
@@ -166,6 +187,7 @@ export async function recover(o: Orchestrator): Promise<void> {
       await workspace.remove(launch);
       continue;
     }
+    await refreshParkedBrief(o, launch);
     // With a prepare command set, a parked launch it has not run for is ended and admission makes it again; one it ran
     // for stays parked as it is. See specs/crash-recovery "Prepare command at recovery".
     if (o.config.prepareCommand !== undefined) {
@@ -331,7 +353,7 @@ export async function recover(o: Orchestrator): Promise<void> {
 
   // Launches recovery ended above (a lost claim, a parked launch that could not be prepared) were in flight at the first
   // scan; their branches join the lost refs now, so a later revision does not name them.
-  await scrubLostRefs(o);
+  await scrubLostRefs(o, judged);
 }
 
 /**
@@ -414,16 +436,39 @@ function endUnprepared(o: Orchestrator, launch: Launch, cause: UnpreparedCause):
 }
 
 /**
+ * A failed launch's work sits where its launch ran: in the clone for a local launch, on origin for a remote one, which
+ * the daemon's clone never holds. A remote launch's branch is lost only when one origin read confirms it has none; an
+ * unreadable origin keeps it. Covers carried contexts and failed verdicts the tick has not applied yet. See
+ * specs/crash-recovery "Failed work survives a fresh clone while origin holds it".
+ */
+async function judgeRemoteFailedWork(o: Orchestrator, contexts: AttemptContext[]): Promise<Map<string, boolean>> {
+  const ids = new Set<string>();
+  for (const c of contexts) if (c.failedWork) ids.add(c.failedWork.priorLaunchId);
+  for (const j of unappliedFailedJobs(o)) ids.add(j.launchId);
+  const branches = [...ids].map((id) => o.store.getLaunch(id)).filter((l): l is Launch => l !== undefined && accessOf(l) === 'remote').map((l) => l.branch);
+  const lost = new Map<string, boolean>();
+  if (!branches.length || !o.origin) return lost;
+  const tips = await o.origin.branchTips(branches).catch(() => undefined);
+  for (const b of branches) lost.set(b, tips !== undefined && !tips.has(b));
+  return lost;
+}
+
+/** Failed check verdicts the tick has not applied yet: the retry they cause will name the launch's sealed work. */
+function unappliedFailedJobs(o: Orchestrator): VerifierJob[] {
+  return o.store.listJobs({ applied: false }).filter((j) => j.status === 'failed' && ['checkFailed', 'checkTimeout'].includes(j.failureKind ?? 'checkFailed'));
+}
+
+/**
  * Find the launch branches and context commits the clone lacks (a fresh clone: launch branches live only in the clone)
  * and rewrite every stored attempt context that names one, recording each rewrite as `recovery.workLost`. The refs found
  * stay in `o.lostRefs`, so a context composed later (a reopen's revision) does not name them either. Only a git
  * workspace is inspected. See specs/crash-recovery "Context naming lost work".
  */
-async function scrubLostRefs(o: Orchestrator): Promise<void> {
-  if (!(o.workspace instanceof GitWorkspace)) return;
+async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Promise<Map<string, boolean>> {
+  if (!(o.workspace instanceof GitWorkspace)) return judged ?? new Map();
   const repo = o.workspace.repo;
   const heads = await git(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads'], { allowFail: true });
-  if (heads.code !== 0) return;
+  if (heads.code !== 0) return judged ?? new Map();
   const present = new Set(heads.stdout.split('\n').map((l) => l.trim()).filter(Boolean));
   // A launch still in flight gets its branch made again when it is prepared; only an ended launch's branch is lost.
   const inFlight = new Set(o.store.listLaunches({ status: ['preparing', 'claimable', 'launching', 'live'] }).map((l) => l.branch));
@@ -431,13 +476,29 @@ async function scrubLostRefs(o: Orchestrator): Promise<void> {
     if (!inFlight.has(l.branch) && !present.has(`refs/heads/${l.branch}`)) o.lostRefs.add(l.branch);
   }
   const carried = [...o.overlay()].filter(([, e]) => e.carry);
+  const parked: AttemptContext[] = [];
+  for (const l of o.store.listLaunches({ status: 'claimable' })) {
+    const c = cachedContext(l);
+    if (c) parked.push(c);
+  }
+  const contexts = [...carried.map(([, e]) => e.carry!), ...parked];
   const shas = new Set<string>();
-  for (const [, e] of carried) {
-    const c = e.carry!;
+  for (const c of contexts) {
     for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha]) if (sha) shas.add(sha);
   }
   for (const sha of shas) if (await commitMissing(repo, sha)) o.lostRefs.add(sha);
-  if (!o.lostRefs.size) return;
+  for (const c of contexts) {
+    const w = c.failedWork;
+    const l = w && o.store.getLaunch(w.priorLaunchId);
+    if (w && !(l && accessOf(l) === 'remote') && (await commitMissing(repo, w.sealedSha))) o.lostRefs.add(w.sealedSha);
+  }
+  for (const j of unappliedFailedJobs(o)) {
+    const l = o.store.getLaunch(j.launchId);
+    if (l && accessOf(l) !== 'remote' && (await commitMissing(repo, j.sealedSha))) o.lostRefs.add(j.sealedSha);
+  }
+  const remote = judged ?? (await judgeRemoteFailedWork(o, contexts));
+  for (const [branch, lost] of remote) if (lost) o.lostRefs.add(branch); else o.lostRefs.delete(branch);
+  if (!o.lostRefs.size) return remote;
   for (const [id, e] of carried) {
     const { carry, lost } = scrubCarry(e.carry, (ref) => o.lostRefs.has(ref));
     if (!lost) continue;
@@ -447,4 +508,21 @@ async function scrubLostRefs(o: Orchestrator): Promise<void> {
     });
     o.log.warn('recovery: context named work lost with the previous clone; rewritten', { taskId: id, lost });
   }
+  return remote;
+}
+
+/**
+ * A parked launch whose brief names a lost ref is briefed again from the scrubbed context; every other brief stays as it
+ * was written, since a launch parked before a settings change keeps its text. Judged from the brief itself, so a stop
+ * between the scrub and this refresh is repaired at the next start. A local brief that cannot be read is left to the
+ * artifact check that follows.
+ */
+async function refreshParkedBrief(o: Orchestrator, launch: Launch): Promise<void> {
+  if (!scrubCarry(cachedContext(launch), (ref) => o.lostRefs.has(ref)).lost) return;
+  if (accessOf(launch) === 'remote') {
+    const r = remoteBrief(o, launch, {});
+    o.store.updateLaunch(launch.launchId, { briefJson: r.briefJson, briefMarkdown: r.briefMarkdown });
+    return;
+  }
+  await o.restoreSourceBrief(launch.launchId);
 }

@@ -215,8 +215,25 @@ export interface AttemptContext {
   revision?: RevisionContext;
   /** A kept release handed the launch back with its branch intact. See specs/pull-runner "Release". */
   interrupted?: InterruptedContext;
+  /** The branch and sealed commit of a launch whose submission failed verification. See specs/agent-protocol "Failed work in the brief". */
+  failedWork?: FailedWorkContext;
   /** Kept work a previous clone held and the current clone lacks: replaces `interrupted`. See specs/crash-recovery "Context naming lost work". */
   lostWork?: LostWorkContext;
+}
+
+/** Where a failed submission's work sits: the launch's branch, which holds `sealedSha`, the commit the submission sealed. */
+export interface FailedWorkContext {
+  priorLaunchId: string;
+  priorBranch: string;
+  sealedSha: string;
+  /** Read from the prior launch's row when a brief is composed, never stored: `git diff baseSha sealedSha` is the sealed work's net change. */
+  baseSha?: string;
+}
+
+/** The work a failed launch left for its retry, for the failures that sealed real work: a red or timed-out check, missing acceptance evidence. */
+export function failedWorkOf(kind: string, launch: { launchId: string; branch: string } | undefined, sealedSha: string): FailedWorkContext | undefined {
+  if (!launch || (kind !== 'checkFailed' && kind !== 'checkTimeout' && kind !== 'missingAcceptanceEvidence')) return undefined;
+  return { priorLaunchId: launch.launchId, priorBranch: launch.branch, sealedSha };
 }
 
 /** What remains of an `interrupted` context whose branch or commits were lost with the previous clone. */

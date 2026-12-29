@@ -72,6 +72,11 @@ describe('slice: verifier and publication', () => {
     const l2 = h.store.listLaunches({ taskId: 'T1' })[1]!;
     const briefJson = JSON.parse(readFileSync(path.join(l2.worktree, '.orchestrator', 'brief.json'), 'utf8')) as { context?: { verifierOutput?: string } };
     expect(briefJson.context?.verifierOutput).toContain('FAIL test_x');
+    const l1 = h.store.listLaunches({ taskId: 'T1' })[0]!;
+    const job = h.store.listJobs({ taskId: 'T1' })[0]!;
+    const withWork = briefJson as { context?: { failedWork?: unknown } };
+    expect(withWork.context?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha: job.sealedSha, baseSha: l1.baseSha });
+    expect(readFileSync(path.join(l2.worktree, '.orchestrator', 'brief.md'), 'utf8')).toContain(`branch \`${l1.branch}\` holds the submitted work, sealed at \`${job.sealedSha}\``);
     expect(gitIn(h.repo, 'rev-list', '--count', 'main')).toBe('1');
   });
 
@@ -79,6 +84,17 @@ describe('slice: verifier and publication', () => {
     h = await makeSlice({ graph: single('commitAndSubmit'), realVerifier: true, config: { checkCommand: 'sleep 30', checkTimeoutMs: 300, maxAttempts: 1 } });
     await h.waitFor(() => h!.orch.entry('T1').status.kind === 'blocked');
     expect(h.store.listJobs({ taskId: 'T1' })[0]).toMatchObject({ status: 'failed', failureKind: 'checkTimeout' });
+  });
+
+  it('a timed-out check carries the failed branch and sealed commit to the retry', async () => {
+    h = await makeSlice({ graph: single('commitAndSubmit'), realVerifier: true, config: { checkCommand: 'sleep 30', checkTimeoutMs: 300 } });
+    await h.waitFor(() => h!.store.listLaunches({ taskId: 'T1' }).length === 2);
+    const job = h.store.listJobs({ taskId: 'T1' })[0]!;
+    expect(job.failureKind).toBe('checkTimeout');
+    const [l1, l2] = h.store.listLaunches({ taskId: 'T1' });
+    const written = (file: string) => readFileSync(path.join(l2!.worktree, '.orchestrator', file), 'utf8');
+    expect((JSON.parse(written('brief.json')) as { context?: { failedWork?: unknown } }).context?.failedWork).toEqual({ priorLaunchId: l1!.launchId, priorBranch: l1!.branch, sealedSha: job.sealedSha, baseSha: l1!.baseSha });
+    expect(written('brief.md')).toContain(`branch \`${l1!.branch}\` holds the submitted work, sealed at \`${job.sealedSha}\``);
   });
 
   it('conflict with a sibling retries with context and then lands', async () => {

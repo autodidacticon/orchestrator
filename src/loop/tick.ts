@@ -16,7 +16,7 @@ import { spawnLaunch, startLaunch } from '../launch/launch.js';
 import { activeBinding, undelivered } from '../launch/negotiation.js';
 import { prepareRetryDue, settlePrepareJobs, spawnPreparedLaunches } from '../launch/prepare.js';
 import type { Id } from '../graph/model.js';
-import type { AttemptContext, Entry, FailedKind } from '../state/status.js';
+import { type AttemptContext, type Entry, type FailedKind, failedWorkOf } from '../state/status.js';
 import { type Launch, runnerOf, type VerifierJob } from '../state/store.js';
 import type { TagPushResult } from '../workspace/workspace.js';
 import type { Orchestrator } from './orchestrator.js';
@@ -261,7 +261,7 @@ async function applyJobs(o: Orchestrator): Promise<void> {
           const message = job.output ?? 'origin refused the publication push';
           o.transition(job.taskId, { kind: 'blocked', reason: { kind: 'pushRefused', message } }, 'verifier', 'pushRefused', undefined, { jobId: job.jobId });
         } else if (job.status === 'failed') {
-          o.fail(job.taskId, { kind: (job.failureKind as FailedKind | undefined) ?? 'checkFailed', message: job.failureKind, output: job.output }, 'verifier', 'verificationFailed');
+          o.fail(job.taskId, { kind: (job.failureKind as FailedKind | undefined) ?? 'checkFailed', message: job.failureKind, output: job.output }, 'verifier', 'verificationFailed', failedWorkOf(job.failureKind ?? 'checkFailed', o.store.getLaunch(job.launchId), job.sealedSha));
         }
       }
       o.store.updateJob(job.jobId, { applied: true, updatedAt: o.now() });

@@ -7,9 +7,10 @@ import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { holdClaims } from '../../src/loop/schedule.js';
 import type { Launch } from '../../src/state/store.js';
 import { gitIn, makeRepo, makeSlice, single, type SliceHarness, tsxLoader } from './harness.js';
 
@@ -306,6 +307,96 @@ describe('the tick never waits for origin on a remote expiry', () => {
     expect(await settleExpiry(h, launch)).toBe('kept');
     expect(h.orch.entry('T1').carry?.interrupted).toMatchObject({ headSha: tip, reason: 'leaseExpired' });
   }, 30_000);
+});
+
+describe('a remote claim during startup recovery', () => {
+  it('waits while a retry brief names work recovery is still judging, then is served the corrected brief', async () => {
+    const f = fixture();
+    const h = await start(f);
+    const { launch } = await claim(h);
+    expect((await release(h, launch, {})).status).toBe(200);
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: launch.launchId, priorBranch: launch.branch, sealedSha: 'a'.repeat(40) } } });
+    await h.orch.tick();
+    const parked = h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!;
+    expect(parked.briefMarkdown).toContain(launch.branch);
+    await h.store.durable();
+    let open!: (tips: Map<string, string>) => void;
+    const hold = new Promise<Map<string, string>>((r) => (open = r));
+    const reads = vi.spyOn(Object.getPrototypeOf(h.orch.origin!), 'branchTips').mockReturnValueOnce(hold);
+
+    const restarting = h.restart();
+    await vi.waitFor(() => expect(reads).toHaveBeenCalled());
+    const claimed = http(h, '/v1/claims', { workerId: 'w2', access: 'remote' });
+    expect(await Promise.race([claimed.then(() => 'served'), new Promise((r) => setTimeout(() => r('waiting'), 500))])).toBe('waiting');
+    open(new Map());
+    await restarting;
+    const c = await claimed;
+
+    expect(c.status).toBe(200);
+    expect(JSON.stringify(c.body)).not.toContain(launch.branch);
+    reads.mockRestore();
+  }, 60_000);
+});
+
+describe('claims while startup recovery is held', () => {
+  const TWO = 'nodes:\n  - { id: T1, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }\n  - { id: T2, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }\n';
+  const claimTask = (h: SliceHarness, workerId: string, taskId: string) => http(h, '/v1/claims', { workerId, access: 'remote', taskId });
+  const waits = (p: Promise<unknown>) => Promise.race([p.then(() => 'served'), new Promise((r) => setTimeout(() => r('waiting'), 300))]);
+
+  /** T1 is retried with failed work in its brief; T2 is retried with none; T3 is a first launch. */
+  async function run(): Promise<{ h: SliceHarness; settle: (ok: boolean) => void }> {
+    const f = fixture();
+    const h = await makeSlice({ graph: `${TWO}  - { id: T3, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }\n`, dir: f.dir, repo: f.repo, config: { ...remoteRun(f.bare), runner: { mode: 'pull' as const, access: 'remote' as const, claimWindowMs: 60_000 } } });
+    harnesses.push(h);
+    await h.orch.tick();
+    const first = new Map<string, Launch>();
+    for (const t of ['T1', 'T2']) {
+      const c = await claimTask(h, `w-${t}`, t);
+      expect(c.status).toBe(200);
+      first.set(t, h.store.getLaunch(String(c.body['launchId']))!);
+      expect((await release(h, first.get(t)!, {})).status).toBe(200);
+    }
+    const l1 = first.get('T1')!;
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha: 'a'.repeat(40) } } });
+    await h.orch.tick();
+    await h.store.durable();
+    expect(h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!.briefMarkdown).toContain(l1.branch);
+    expect(h.store.listLaunches({ taskId: 'T2', status: 'claimable' })[0]!.launchNo).toBeGreaterThan(1);
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: undefined });
+    return { h, settle: holdClaims(h.orch) };
+  }
+
+  it('an affected retry waits whatever its task now carries and is served once recovery succeeds, while other claims go through', async () => {
+    const { h, settle } = await run();
+    const affected = claimTask(h, 'w1', 'T1');
+    expect(await waits(affected)).toBe('waiting');
+    expect((await claimTask(h, 'w2', 'T2')).status).toBe(200);
+    expect((await http(h, '/v1/claims', { workerId: 'w3', access: 'remote', taskId: 'T3' })).status).toBe(200);
+    settle(true);
+    expect((await affected).status).toBe(200);
+  }, 60_000);
+
+  it.each([[false], [true]])('two overlapping claims by one worker for different tasks leave one launch live and the other parked (recovery held: %s)', async (held) => {
+    const f = fixture();
+    const h = await makeSlice({ graph: TWO, dir: f.dir, repo: f.repo, config: remoteRun(f.bare) });
+    harnesses.push(h);
+    await h.orch.tick();
+    if (held) holdClaims(h.orch);
+
+    const [a, b] = await Promise.all([h.orch.claim({ workerId: 'w1', taskId: 'T1', access: 'remote' }), h.orch.claim({ workerId: 'w1', taskId: 'T2', access: 'remote' })]);
+
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(h.store.listLaunches({ status: 'live' })).toHaveLength(1);
+    expect(h.store.listLaunches({ status: 'claimable' })).toHaveLength(1);
+  }, 60_000);
+
+  it('an affected retry is refused when recovery failed, and an unaffected claim is still served', async () => {
+    const { h, settle } = await run();
+    const affected = claimTask(h, 'w1', 'T1');
+    settle(false);
+    expect(await affected).toMatchObject({ status: 409, body: { code: 'notClaimable' } });
+    expect((await claimTask(h, 'w2', 'T2')).status).toBe(200);
+  }, 60_000);
 });
 
 type QueuedOrigin = { serial: (fn: () => Promise<void>) => Promise<void>; tipReads: Map<string, unknown> };

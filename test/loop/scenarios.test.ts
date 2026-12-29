@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { ConfigInput } from '../../src/config.js';
+import { composeBrief } from '../../src/brief/compose.js';
 import { fixtureText } from '../graph/helpers.js';
 import { makeHarness, runToQuiet, type Harness } from './harness.js';
 
@@ -8,6 +9,53 @@ beforeEach(() => {
   h = makeHarness();
 });
 afterEach(() => h.cleanup());
+
+describe('a dirty daemon-policy submission refused for missing evidence', () => {
+  it('reaches the retry brief with the daemon commit as its sealed sha and an inspect-and-reapply start', async () => {
+    h.cleanup();
+    h = makeHarness({ graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [works, documented] }', config: { runner: { claude: { commit: 'daemon' } } } as ConfigInput });
+    await h.orch.tick();
+    const l1 = h.launchOf('A');
+    h.workspace.dirty.add(l1.launchId);
+    const res = await h.submit('A', { acceptance: [{ criterion: 'works', evidence: 't' }] });
+    expect(res.body).toMatchObject({ accepted: false, reason: 'missingAcceptanceEvidence' });
+    const sealedSha = h.workspace.autoCommits.find((c) => c.launchId === l1.launchId)!.sha;
+    expect(h.orch.entry('A').carry?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha });
+    await h.orch.tick();
+    const l2 = h.store.listLaunches({ taskId: 'A' }).find((l) => l.launchId !== l1.launchId)!;
+    const delivered = h.workspace.briefs.get(l2.launchId)!;
+    expect((delivered.carry as { failedWork?: unknown }).failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha, baseSha: l1.baseSha });
+    const { markdown } = composeBrief(delivered, { fallbackPath: '/x' });
+    expect(markdown).toContain(`sealed at \`${sealedSha}\``);
+    expect(markdown).toContain(`inspect its net change with \`git diff ${l1.baseSha} ${sealedSha}\``);
+  });
+
+  it('an exhausted task keeps the failure and failed work for the unblocked retry', async () => {
+    h.cleanup();
+    h = makeHarness({ graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [works, documented] }', config: { maxAttempts: 1 } });
+    await h.orch.tick();
+    const l1 = h.launchOf('A');
+    h.workspace.sealScript.set('A', { ok: true, sealedSha: 'sealed-A' });
+    await h.submit('A', { acceptance: [{ criterion: 'works', evidence: 't' }] });
+    expect(h.orch.entry('A').status.kind).toBe('blocked');
+    expect(h.orch.entry('A').carry).toMatchObject({ priorFailure: { kind: 'missingAcceptanceEvidence' }, failedWork: { priorLaunchId: l1.launchId, sealedSha: 'sealed-A' } });
+    expect(h.orch.unblock('A')).toEqual({ ok: true });
+    await h.orch.tick();
+    const l2 = h.store.listLaunches({ taskId: 'A' }).find((l) => l.launchId !== l1.launchId)!;
+    expect((h.workspace.briefs.get(l2.launchId)!.carry as { failedWork?: unknown }).failedWork).toMatchObject({ sealedSha: 'sealed-A' });
+  });
+
+  it('an exhaustion by a failure that sealed no work adds no failure context to the unblocked brief', async () => {
+    h.cleanup();
+    h = makeHarness({ graph: 'nodes:\n  - { id: A, deps: [] }', config: { maxAttempts: 1 } });
+    await h.orch.tick();
+    await h.failTask('A', 'gave up');
+    expect(h.orch.entry('A').status.kind).toBe('blocked');
+    expect(h.orch.entry('A').carry).toBeUndefined();
+    expect(h.orch.unblock('A')).toEqual({ ok: true });
+    expect(h.orch.entry('A').carry).toBeUndefined();
+  });
+});
 
 describe('inproc scenarios on the standard fixture', () => {
   it('status lists a submitted task awaiting its check under verifying as well as awaitingReview; a submitted milestone only under awaitingReview', async () => {
@@ -362,10 +410,12 @@ describe('inproc scenarios on the standard fixture', () => {
     const dirty = await h.submit('A', { acceptance: [{ criterion: 'works', evidence: 't' }, { criterion: 'documented', evidence: 'd' }] });
     expect(dirty).toMatchObject({ status: 409, body: { error: 'dirtyWorktree', files: ['src/a.ts'] } });
     expect(h.statusOf('A')).toBe('running');
-    h.workspace.sealScript.delete('A');
+    h.workspace.sealScript.set('A', { ok: true, sealedSha: 'sealed-A' });
     const missing = await h.submit('A', { acceptance: [{ criterion: 'works', evidence: 't' }] });
     expect(missing.body).toMatchObject({ accepted: false, reason: 'missingAcceptanceEvidence', uncovered: ['documented'] });
     expect(h.orch.entry('A')).toMatchObject({ attempts: 1, status: { kind: 'unstarted' } });
+    expect(h.orch.entry('A').carry?.failedWork).toMatchObject({ priorLaunchId: h.launchOf('A').launchId, priorBranch: h.launchOf('A').branch, sealedSha: 'sealed-A' });
+    h.workspace.sealScript.delete('A');
     // A loosely quoted criterion (markdown, case, trailing punctuation) or its position covers it.
     await h.orch.tick();
     const loose = await h.submit('A', { acceptance: [{ criterion: '1. `Works`.', evidence: 't' }, { criterion: '2', evidence: 'd' }] });

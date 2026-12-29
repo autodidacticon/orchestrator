@@ -9,14 +9,15 @@ import type { AttemptContext } from '../state/status.js';
 export type LostPart =
   | { field: 'interrupted'; priorLaunchId: string; priorBranch: string; headSha: string; wipCommit?: string; reason: string }
   | { field: 'conflict'; previousBranch: string }
+  | { field: 'failedWork'; priorLaunchId: string; priorBranch: string; sealedSha: string }
   | { field: 'revision'; priorLaunchId: string; priorBranch?: string; priorPublishedSha?: string };
 
 /**
  * The carry without any lost ref: an `interrupted` context whose branch or commits are lost becomes `lostWork`; a lost
  * conflicting branch or revision branch is dropped, and so is a revision's lost published commit. Pure; `lost` is
- * undefined when nothing changed.
+ * undefined when nothing changed. With `baseOf`, a `failedWork` gets its launch's base commit for the brief; the stored context never holds it.
  */
-export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: string) => boolean): { carry: AttemptContext | undefined; lost?: LostPart[] } {
+export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: string) => boolean, baseOf?: (launchId: string) => string | undefined): { carry: AttemptContext | undefined; lost?: LostPart[] } {
   if (!carry) return { carry };
   const lost: LostPart[] = [];
   let next: AttemptContext = carry;
@@ -25,6 +26,12 @@ export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: stri
     const { interrupted: _dropped, ...rest } = next;
     next = { ...rest, lostWork: { priorLaunchId: k.priorLaunchId, reason: k.reason } };
     lost.push({ field: 'interrupted', priorLaunchId: k.priorLaunchId, priorBranch: k.priorBranch, headSha: k.headSha, ...(k.wipCommit ? { wipCommit: k.wipCommit } : {}), reason: k.reason });
+  }
+  const w = next.failedWork;
+  if (w && (isLost(w.priorBranch) || isLost(w.sealedSha))) {
+    const { failedWork: _dropped, ...rest } = next;
+    next = rest;
+    lost.push({ field: 'failedWork', ...w });
   }
   const c = next.conflict;
   if (c?.previousBranch && isLost(c.previousBranch)) {
@@ -42,5 +49,7 @@ export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: stri
       lost.push({ field: 'revision', priorLaunchId: r.priorLaunchId, ...(branchLost ? { priorBranch } : {}), ...(shaLost ? { priorPublishedSha } : {}) });
     }
   }
-  return lost.length ? { carry: next, lost } : { carry };
+  const baseSha = next.failedWork && baseOf?.(next.failedWork.priorLaunchId);
+  if (next.failedWork && baseSha) next = { ...next, failedWork: { ...next.failedWork, baseSha } };
+  return lost.length ? { carry: next, lost } : { carry: next };
 }
