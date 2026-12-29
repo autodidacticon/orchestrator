@@ -348,6 +348,8 @@ export const configSchema = z.object({
       doneAt: z.enum(['integration', 'milestoneAccepted']).default('integration'),
       /** The run skill relays human comments under a question as the answer. */
       answersFromComments: z.boolean().default(true),
+      /** Tracker identities whose comments may be relayed as answers; empty means the account recorded as `tracker.assignee`. */
+      answerAuthors: z.array(z.string().trim().min(1)).default([]),
     })
     .default({}),
   /** Admission order and the scope filter. See specs/scheduling-policy. */

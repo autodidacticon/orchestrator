@@ -412,9 +412,10 @@ conversation.
 When `policy.answersFromComments` is true and the digest lists `openQuestions`: for each
 task, list its issue's comments (GitHub: `gh issue view <url> --comments`); ignore any
 containing "— orchestrator run"; take the first
-human comment posted after the latest marked comment that you have not relayed before; send
-it with `answer`; remember that comment's id so you never relay it twice. If the daemon
-answers 409, the task is no longer waiting or blocked (someone answered first): tell the
+human comment posted after the latest marked comment that you have not relayed before; send it with `answer`, passing the comment's `author` (its writer's tracker identity: GitHub login, Linear user id, or Jira accountId) and `commentId`; remember that comment's id so you never relay it twice. If the daemon answers 403, the author is not in `policy.answerAuthors`: the comment is not
+relayed, and you tell the user once, with the author and the comment's link, that they may relay
+it by hand with `answer` (no `author`) or add the author to `tracker.answerAuthors`; remember its
+id like a relayed one. If the daemon answers 409, the task is no longer waiting or blocked (someone answered first): tell the
 user and do not retry. Answers typed in this session still work; the first answer wins.
 
 ## 2c. Reopening a task

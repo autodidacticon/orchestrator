@@ -14,7 +14,7 @@ afterEach(() => {
 });
 
 function trackerCfg(over: Partial<Config['tracker']> = {}): Config['tracker'] {
-  return { enabled: 'auto', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, ...over };
+  return { enabled: 'auto', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, answerAuthors: [], ...over };
 }
 
 function tracked(over: Partial<Config['tracker']> = {}, extra: { graph?: string; record?: boolean; validator?: boolean } = {}): Harness {

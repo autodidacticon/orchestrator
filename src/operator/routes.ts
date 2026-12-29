@@ -29,7 +29,7 @@ import { git } from '../workspace/git.js';
 import { registerVerifyRoutes } from '../verify/routes.js';
 import { metricsResponse } from './metrics.js';
 import { registerGraphView } from './graph-view.js';
-
+import { relayedAnswer } from './answer-relay.js';
 /** The digest and outbox use the same durable page and current assignment checks. */
 function listableEffects(orch: Orchestrator, afterId: number, limit: number) {
   const upTo = orch.store.durability().outboxId;
@@ -45,7 +45,7 @@ export function digestOf(orch: Orchestrator, includeCompleted = false): Record<s
   const outboxPending = orch.store.countOutbox('pending');
   const tracker = {
     trackerEnabled: enabled,
-    trackerAnswersFromComments: orch.config.tracker.answersFromComments,
+    trackerAnswersFromComments: orch.config.tracker.answersFromComments, trackerAnswerAuthors: policyReport(orch.config, orch.store)['answerAuthors'],
     outboxPending,
     outboxReady: outboxReady(orch, enabled, outboxPending),
     trackerErrors: orch.trackerErrors(),
@@ -336,7 +336,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     const { config, toolchain, needsConfig, overrides } = r.report;
     return { status: 200, body: { ok: true, applied: r.applied, config, toolchain, needsConfig, overrides } };
   });
-  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/answer$/, async (_req, body, [id]) => result(orch.answer(id as string, String(body['text'] ?? ''))));
+  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/answer$/, async (_req, body, [id]) => relayedAnswer(orch, id as string, body));
   server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/cancel$/, async (_req, body, [id]) =>
     result(orch.cancel(id as string, String(body['reason'] ?? 'cancelled by operator'), body['release'] === true || body['release'] === 'true')),
   );

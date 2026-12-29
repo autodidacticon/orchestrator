@@ -53,7 +53,7 @@ const G = `nodes:
   - { id: T1, deps: [], behavior: hang, url: "https://tracker.example/T1", trackerState: open }
 `;
 
-const tracker: Config['tracker'] = { enabled: 'always', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true };
+const tracker: Config['tracker'] = { enabled: 'always', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, answerAuthors: [] };
 
 async function http(method: 'GET' | 'POST', route: string, body?: Record<string, unknown>) {
   const res = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });

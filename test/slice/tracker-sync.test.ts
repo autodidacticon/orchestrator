@@ -10,7 +10,7 @@ afterEach(async () => {
 });
 
 const trackerCfg = (over: Partial<Config['tracker']> = {}): Config['tracker'] => ({
-  enabled: 'auto', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, ...over,
+  enabled: 'auto', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, answerAuthors: [], ...over,
 });
 
 const node = (id: string, deps: string[], behavior: string, kind?: string) =>
@@ -139,11 +139,14 @@ describe('tracker sync through a fake tracker', () => {
     const tracker = new FakeTracker();
     const base = h.orch.apiBaseUrl;
     const relayed = new Set<string>();
+    setTracker(h.store, { kind: 'linear', workspace: 'acme', assignee: 'u-alice', recordedAt: 1 });
+    await h.orch.tick();
+    await drainOnce(base, tracker);
     await h.orch.tick();
     await h.waitFor(() => h.orch.entry('T1').status.kind === 'waiting');
     await drainOnce(base, tracker);
     expect(await relayOnce(base, tracker, relayed)).toEqual([]);
-    const human = tracker.humanComment('T1', 'b');
+    const human = tracker.humanComment('T1', 'b', 'u-alice');
     const relays = await relayOnce(base, tracker, relayed);
     expect(relays).toMatchObject([{ task: 'T1', commentId: human, status: 200 }]);
     await h.waitFor(() => h.orch.entry('MVP').status.kind === 'submitted', 30_000);
@@ -163,5 +166,61 @@ describe('tracker sync through a fake tracker', () => {
     expect(tracker.states('T1')).toEqual(['started', 'completed']);
     expect(tracker.states('MVP')).toEqual(['started', 'completed']);
     expect(h.orch.status().finished).toBe(true);
+  }, 60_000);
+});
+
+// Source: GitHub issue #288 acceptance criteria; the daemon, not the skill, decides who may answer by comment.
+describe('answers relayed from tracker comments name their author', () => {
+  const G = ['nodes:', node('T1', [], 'blockAndWait:pick'), node('MVP', ['T1'], '', 'milestone'), ''].join('\n');
+
+  async function waiting(over: Partial<Config['tracker']>, record: Parameters<typeof setTracker>[1], tracker: FakeTracker) {
+    const h = await slice(G, over, false);
+    setTracker(h.store, record);
+    await h.orch.tick();
+    await drainOnce(h.orch.apiBaseUrl, tracker);
+    await h.orch.tick();
+    await h.waitFor(() => h.orch.entry('T1').status.kind === 'waiting');
+    return h;
+  }
+  const alice = { kind: 'linear', workspace: 'acme', assignee: 'u-alice', recordedAt: 1 } as const;
+
+  it('relays the connected account by default, refuses another author with 403, and keeps the task waiting', async () => {
+    const tracker = new FakeTracker();
+    const h = await waiting({}, alice, tracker);
+    const relayed = new Set<string>();
+    const bob = tracker.humanComment('T1', 'ship it', 'u-bob');
+    expect(await relayOnce(h.orch.apiBaseUrl, tracker, relayed)).toMatchObject([{ task: 'T1', commentId: bob, status: 403, body: { ok: false, answerAuthors: ['u-alice'] } }]);
+    expect(h.orch.entry('T1').status.kind).toBe('waiting');
+    expect(h.store.listEvents({ kind: 'operator.answer', taskId: 'T1' })).toEqual([]);
+    const mine = tracker.humanComment('T1', 'b', 'u-alice');
+    expect(await relayOnce(h.orch.apiBaseUrl, tracker, relayed)).toMatchObject([{ task: 'T1', commentId: mine, status: 200 }]);
+    await h.waitFor(() => h.orch.entry('MVP').status.kind === 'submitted', 30_000);
+  }, 60_000);
+
+  it('relays a listed author, and a list replaces the recorded account', async () => {
+    const tracker = new FakeTracker();
+    const h = await waiting({ answerAuthors: ['u-bob'] }, alice, tracker);
+    const relayed = new Set<string>();
+    tracker.humanComment('T1', 'b', 'u-alice');
+    expect(await relayOnce(h.orch.apiBaseUrl, tracker, relayed)).toMatchObject([{ status: 403 }]);
+    tracker.humanComment('T1', 'b', 'u-bob');
+    expect(await relayOnce(h.orch.apiBaseUrl, tracker, relayed)).toMatchObject([{ status: 200 }]);
+  }, 60_000);
+
+  it('refuses every relayed author when no list and no recorded account exist, and still takes an answer typed in the session', async () => {
+    const tracker = new FakeTracker();
+    const h = await waiting({}, { kind: 'linear', workspace: 'acme', recordedAt: 1 }, tracker);
+    tracker.humanComment('T1', 'b', 'u-alice');
+    expect(await relayOnce(h.orch.apiBaseUrl, tracker, new Set())).toMatchObject([{ status: 403, body: { answerAuthors: [] } }]);
+    expect((await post(h, '/v1/tasks/T1/answer', { text: 'b' })).status).toBe(200);
+  }, 60_000);
+
+  it('compares GitHub logins without case and reports the effective list in the outbox policy', async () => {
+    const tracker = new FakeTracker();
+    const h = await waiting({}, { kind: 'github', workspace: 'acme/app', assignee: 'Alice', recordedAt: 1 }, tracker);
+    const listed = await fetch(`${h.orch.apiBaseUrl}/v1/outbox`);
+    expect(((await listed.json()) as { policy: Record<string, unknown> }).policy).toMatchObject({ answerAuthors: ['Alice'] });
+    tracker.humanComment('T1', 'b', 'alice');
+    expect(await relayOnce(h.orch.apiBaseUrl, tracker, new Set())).toMatchObject([{ status: 200 }]);
   }, 60_000);
 });

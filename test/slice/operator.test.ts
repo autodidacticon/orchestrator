@@ -102,7 +102,7 @@ describe('operator CLI and routes', () => {
   - { id: T2, deps: [], behavior: hang, url: "https://tracker.example/T2" }`;
     h = await makeSlice({
       graph: tracked,
-      config: { leaseTtlMs: 60_000, tracker: { enabled: 'always', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true } },
+      config: { leaseTtlMs: 60_000, tracker: { enabled: 'always', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, answerAuthors: [] } },
     });
     const url = h.orch.apiBaseUrl;
     const cli = (...args: string[]) => runCli([...args, '--url', url]);
