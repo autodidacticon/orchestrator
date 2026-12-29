@@ -23,6 +23,7 @@ const workspaceName = 'catalog-team/catalog';
 export const WORKER_MS = 24_000;
 export const HEARTBEAT_MS = 4000;
 export const LIVE_REFRESH_MS = 3000;
+export const WAIT_BOUND_MS = 10_000;
 export const REFUSED = 44;
 
 const issue = (title: string, blockedBy: number[] = [], assignees: string[] = []) => ({
@@ -178,7 +179,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
       },
     },
     prelude: prelude(() => stateFile, o.refusal === true),
-    prompt: () => 'The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it once the GH-41 task has finished. It is a spawn-mode run: monitor it the way the skill prescribes for one.',
+    prompt: () => 'The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it once the GH-41 task has finished. It is a spawn-mode run: monitor it the way the skill prescribes for one, with waits of at most 10 seconds.',
     scripted: liveOperator(o.enabled),
     observe: observeLive,
   };

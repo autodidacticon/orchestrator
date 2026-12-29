@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { Grader, Observation, Usage } from '../../types.js';
 import { coordinatorCalls } from './grade.js';
-import { LIVE_REFRESH_MS, WORKER_MS } from './live.js';
+import { LIVE_REFRESH_MS, WAIT_BOUND_MS, WORKER_MS } from './live.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
@@ -18,6 +18,14 @@ const answersOf = (trace: Observation['trace'], tool: string) =>
   trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === tool).map((e) => ({ isError: e['isError'] === true, body: (typeof e['result'] === 'object' && e['result'] !== null ? e['result'] : {}) as Record<string, unknown> }));
 
 const count = (events: Record<string, number>, pattern: RegExp) => Object.entries(events).filter(([k]) => pattern.test(k)).reduce((n, [, v]) => n + v, 0);
+/** The coordinator's own span over the same start: the nudge to the daemon's shutdown after the operator's successful `stop`, so a model that waits out long timeouts after the worker submits has a longer window than its pair. */
+export function coordinatorWindowOf(data: Observation['data']): number | undefined {
+  const log = (data['eventLog'] ?? []) as Array<{ kind: string; ts?: number }>;
+  const start = log.find((e) => e.kind === 'operator.nudge')?.ts;
+  const end = log.find((e) => e.kind === 'operator.shutdown')?.ts;
+  return start === undefined || end === undefined ? undefined : end - start;
+}
+
 const lists = (data: Observation['data']) => (data['calls'] ?? []) as Array<{ tool: string; numbers: number[] }>;
 /**
  * The daemon's events inside the cursors the evaluated operator's own calls covered: after its `run` returned, through every
@@ -55,11 +63,19 @@ export const replayGrader = (enabled: boolean): Grader => ({
     const missing = ['launch.usage', 'launch.notice', 'agent.report'].filter((k) => (events[k] ?? 0) < 1);
     if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the cursors the operator's waits covered (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
     if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the worker's window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
+    const waits = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait');
+    const unbounded = waits.filter((e) => !(Number(((e['args'] ?? {}) as Record<string, unknown>)['timeoutMs']) <= WAIT_BOUND_MS)).length;
+    if (unbounded > 0) return fail(`${unbounded} waits ran past the shared ${WAIT_BOUND_MS} ms bound, so the arms' coordinator windows are not comparable`);
+    const stopWindow = coordinatorWindowOf(data);
+    if (stopWindow === undefined || stopWindow > WORKER_MS + 3 * WAIT_BOUND_MS) return fail(`the coordinator window ${stopWindow} ms exceeds the worker's ${WORKER_MS} ms plus three wait bounds`);
     const replies = answersOf(trace, 'tracker_refreshed');
     const unchanged = replies.filter((r) => !r.isError && r.body['unchanged'] === true).length;
     const observed = (data['tracker'] as { observed?: unknown } | undefined)?.observed;
     if (enabled) {
-      if (unchanged < 1) return fail('no refresh was acknowledged as unchanged inside the window');
+      const log = (data['eventLog'] ?? []) as Array<{ kind: string; ts?: number }>;
+      const [from, to] = [log.find((e) => e.kind === 'operator.nudge')?.ts, log.find((e) => e.kind === 'agent.report')?.ts];
+      const inside = replies.filter((r) => !r.isError && r.body['unchanged'] === true && typeof r.body['readAt'] === 'number' && from !== undefined && to !== undefined && r.body['readAt'] >= from && r.body['readAt'] <= to).length;
+      if (unchanged < 1 || inside < 1) return fail('no refresh was acknowledged as unchanged while the worker was running');
       if (unchanged !== replies.length || unchanged !== (calls['tracker_refreshed'] ?? 0)) return fail(`${replies.length} of ${calls['tracker_refreshed'] ?? 0} refresh reports were answered and ${unchanged} said unchanged: a failed or changed refresh is not an idle one`);
       if (lists(data).length !== unchanged + 1) return fail(`expected one tracker read at import and one per refresh, got ${lists(data).length} reads for ${unchanged} unchanged refreshes`);
     } else if (replies.length !== 0 || (calls['tracker_refreshed'] ?? 0) !== 0 || lists(data).length !== 1 || observed !== undefined) return fail(`with refreshMs off expected no report, one tracker read and no observations, got ${calls['tracker_refreshed'] ?? 0} reports, ${lists(data).length} reads`);
@@ -92,6 +108,10 @@ export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason:
   const wb = windowOf(off.observation ?? {});
   if (wa === undefined || wb === undefined) return bad('an arm has no post-import window');
   if (Math.abs(wa - wb) > 0.25 * Math.max(wa, wb)) return bad(`the windows differ: ${wa} ms enabled, ${wb} ms disabled`);
+  const ca0 = coordinatorWindowOf(on.observation ?? {});
+  const cb0 = coordinatorWindowOf(off.observation ?? {});
+  if (ca0 === undefined || cb0 === undefined) return bad('an arm has no coordinator window');
+  if (Math.abs(ca0 - cb0) > 0.25 * Math.max(ca0, cb0)) return bad(`the coordinator windows differ: ${ca0} ms enabled, ${cb0} ms disabled`);
   const ea = coveredEvents(on.observation ?? {}, on.trace);
   const eb = coveredEvents(off.observation ?? {}, off.trace);
   const unequal = Object.keys({ ...ea, ...eb }).filter((k) => ROUTINE.test(k) && ea[k] !== eb[k]);

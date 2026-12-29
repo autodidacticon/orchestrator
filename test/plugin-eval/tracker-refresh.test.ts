@@ -107,6 +107,23 @@ describe('tracker refresh through the installed plugin', () => {
     expect(comparePair(withUsage(on, 1500), withUsage(withoutEvent(off, 'launch.notice'), 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('launch.notice') });
   });
 
+  const delayedStop = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).map((e) => (e.kind === 'operator.shutdown' ? { ...e, ts: (e.ts ?? 0) + extraMs } : e)) } });
+
+  it('rejects a coordinator that stops long after the worker submitted, though the worker log is unchanged, and records the parents the skill prescribes', async () => {
+    const on = arm(replayCase.id);
+    const off = arm(replayOffCase.id);
+    expect(comparePair(withUsage(delayedStop(on, 40_000), 1500), withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('coordinator windows differ') });
+    expect((await replayGrader(true).grade({ caseId: replayCase.id, data: delayedStop(on, 40_000).observation ?? {}, trace: on.trace, tools: [] })).pass).toBe(false);
+    const reports = on.trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'tracker_refreshed');
+    expect(reports.length).toBeGreaterThan(0);
+    for (const call of reports) {
+      const observed = (call['args'] as { observed: Record<string, { parent?: string }> }).observed;
+      expect(observed['catalog-team/catalog#41']?.parent).toBe('catalog-team/catalog#40');
+      expect(observed['catalog-team/catalog#42']?.parent).toBe('catalog-team/catalog#40');
+      expect(observed['catalog-team/catalog#43']?.parent).toBeUndefined();
+    }
+  });
+
   it('the replay grader rejects a refresh the daemon did not answer as unchanged and routine events outside the measured window', async () => {
     const on = arm(replayCase.id);
     const observation = { caseId: replayCase.id, data: on.observation ?? {}, trace: on.trace, tools: [] };
