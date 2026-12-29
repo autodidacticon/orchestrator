@@ -220,3 +220,6 @@ export function claimGated<R>(o: object, launch: Launch, again: () => Promise<R>
   if (!gate || !cachedContext(launch)?.failedWork) return undefined;
   return gate.done.then(async (ok) => (ok ? again() : { status: 409, body: { ok: false, code: 'notClaimable', error: 'Startup recovery did not finish; claim again after the restart.' } }));
 }
+
+export { inScopeGlob, outOfScope } from './scope-match.js';
+export { outOfScopeReport, publishJob } from './scope-report.js';

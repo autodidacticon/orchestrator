@@ -48,7 +48,7 @@ import { RemoteWorkspace, workspaceByAccess } from '../workspace/remote-workspac
 import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METHODS, waitDurable, WORKSPACE_METHODS } from '../state/gate.js';
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
-import { chainPolicy, type Deferral, claimGated, holdClaims, type Policy } from './schedule.js';
+import { chainPolicy, type Deferral, claimGated, holdClaims, type Policy, outOfScopeReport, publishJob } from './schedule.js';
 import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
 import { DEFAULT_AVAILABILITY_TTL_MS, type ProbeInput, probeRunner, type RunnerAvailability, RunnerAvailabilityCache } from '../runner/availability.js';
@@ -446,7 +446,7 @@ export interface StatusReport {
   outboxPending: number;
   trackerErrors: TrackerError[];
   /** Tasks waiting for the tracker to confirm ownership before launch. */
-  ownershipPending: Id[];
+  ownershipPending: Id[]; outOfScope: Array<{ taskId: Id; files: string[] }>;
   /** Candidates skipped by the scope filter in the last admission pass; empty while paused. See specs/operator-control "Status report: deferred candidates". */
   deferred: Deferral[];
   /** The daemon's own life: quiescence, idle time, and the configured window. See specs/operator-control "Idle exit". */
@@ -4118,7 +4118,7 @@ export class Orchestrator implements OrchestratorCore {
       workByKind,
       workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : workerShimFields(l)) })),
       tracker: trackerOf(this.store),
-      ownershipPending: ownership,
+      ownershipPending: ownership, outOfScope: outOfScopeReport(this.store),
       outboxPending: this.store.countOutbox('pending'),
       trackerErrors: this.trackerErrors(),
       deferred: this.isPaused() ? [] : this._deferred,
@@ -4393,7 +4393,7 @@ export class Orchestrator implements OrchestratorCore {
       return;
     }
     if (outcome.kind === 'published') {
-      this.store.updateJob(job.jobId, { status: 'published', publishedSha: outcome.publishedSha, verifiedSha: outcome.verifiedSha, changedFiles: outcome.changedFiles, ...NO_CLAIM, updatedAt: this.now() });
+      publishJob(this, job, { publishedSha: outcome.publishedSha, verifiedSha: outcome.verifiedSha, changedFiles: outcome.changedFiles, ...NO_CLAIM, updatedAt: this.now() }, outcome.changedFiles);
     } else if (outcome.kind === 'requeue') {
       // A refused or unreachable push waits a backoff; refusals up to git.pushRefusalLimit, then the task is blocked. See specs/integration-pipeline "Push failures are classified".
       // The refusal count, the event and the row are one write: a crash in between never charges a refusal twice for one result.

@@ -193,6 +193,37 @@ describe('recovery looks on origin before declaring a commit lost', () => {
     expect(launchCommits(o.origin, job.launchId)).toEqual([landed]);
   }, 60_000);
 
+  it('a job recovered from its trailer on origin records the files outside its task’s scope (#287)', async () => {
+    const o = withOrigin();
+    const verifier = dyingVerifier(o.dir, o.repo);
+    verifier.land = 'publishing';
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit, scope: ["src/api/**"] }', verifier, dir: o.dir, repo: o.repo, config: pushOn(o.origin) });
+    await h.waitFor(() => h!.store.listJobs({ taskId: 'T1' })[0]?.status === 'publishing' && launchCommits(o.origin, h!.store.listJobs({ taskId: 'T1' })[0]!.launchId).length === 1, 30_000);
+    await h.store.durable();
+    verifier.land = undefined;
+
+    freshClone(h, o.origin);
+    await h.restart();
+    const job = h.store.listJobs({ taskId: 'T1' })[0]!;
+    expect(job).toMatchObject({ status: 'published', changedFiles: ['T1.txt'], outOfScopeFiles: ['T1.txt'] });
+    expect(h.store.listEvents({ kind: 'verify.outOfScope', taskId: 'T1' })).toMatchObject([{ payload: { jobId: job.jobId, files: ['T1.txt'] } }]);
+  }, 60_000);
+
+  it('a job recovered from its trailer in the clone, with no origin, records the files outside its task’s scope (#287)', async () => {
+    const o = withOrigin();
+    const verifier = dyingVerifier(o.dir, o.repo);
+    verifier.land = 'publishing';
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit, scope: ["src/api/**"] }', verifier, dir: o.dir, repo: o.repo });
+    await h.waitFor(() => h!.store.listJobs({ taskId: 'T1' })[0]?.status === 'publishing' && launchCommits(o.repo, h!.store.listJobs({ taskId: 'T1' })[0]!.launchId).length === 1, 30_000);
+    await h.store.durable();
+    verifier.land = undefined;
+
+    await h.restart();
+    const job = h.store.listJobs({ taskId: 'T1' })[0]!;
+    expect(job).toMatchObject({ status: 'published', outOfScopeFiles: ['T1.txt'] });
+    expect(h.store.listEvents({ kind: 'verify.outOfScope', taskId: 'T1' })).toHaveLength(1);
+  }, 60_000);
+
   it('a job with no trailer on origin and no sealed commit is still commitLost, without spending an attempt', async () => {
     const o = withOrigin();
     const verifier = dyingVerifier(o.dir, o.repo);

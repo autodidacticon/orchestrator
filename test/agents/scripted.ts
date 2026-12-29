@@ -3,7 +3,7 @@
  * Behaviour comes from the task payload's `behavior` field (see tasks 3.10).
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, readdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { recordAgentFailure } from './agent-failures.js';
 
@@ -104,7 +104,10 @@ async function main(): Promise<void> {
       const n = [...readdirSync(param)].map((f) => /^(\d+)\.json$/.exec(f)?.[1]).filter((x): x is string => x !== undefined).map(Number).filter((k) => k <= brief.launchNo).sort((a, b) => b - a)[0];
       if (n === undefined) throw new Error(`no work for launch ${brief.launchNo} in ${param}`);
       const work = JSON.parse(readFileSync(path.join(param, `${n}.json`), 'utf8')) as { files: Record<string, string>; summary: string; acceptance: Array<{ criterion: string; evidence: string }> };
-      for (const [file, content] of Object.entries(work.files)) writeFileSync(path.join(cwd, file), content);
+      for (const [file, content] of Object.entries(work.files)) {
+        mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
+        writeFileSync(path.join(cwd, file), content);
+      }
       git('add', '-A', '--', '.');
       git('commit', '-q', '-m', `${brief.taskId}: ${work.summary}`);
       await api('report', submitBody({ summary: work.summary, acceptance: work.acceptance }));

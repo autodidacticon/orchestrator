@@ -1,0 +1,19 @@
+## Why
+
+A task's declared `scope` defers overlapping candidates at admission, and the brief shows it to the worker, but nothing compares the sealed diff with it. A worker that edits outside its scope is found only when a later job conflicts, or never (GH-258 measured one such case: a retry cost another 121,970 tokens). Declared scope is a hint (strict enforcement failed closed on 46 of 90 executions in the cited measurement), so the first step is to see where it was wrong, not to block on it.
+
+## What Changes
+
+- At publication the daemon compares the job's changed files with the task's declared scope and records the files that match no glob as `outOfScopeFiles` on the job. A task without a scope records nothing. Publication is never held or failed by it.
+- One `verify.outOfScope` event is written per job that has such files.
+- `status.outOfScope`, the wait digest's `outOfScope` and the review index's per-task `outOfScopeFiles` name those files.
+- A job that recovery publishes from its launch trailer records the same list.
+- scheduling-policy states how a file is matched against a scope glob (`**`, a literal path, a brace pattern); the overlap rule's static-prefix comparison does not answer that.
+
+Not proposed: holding or failing a job for an out-of-scope file, and widening a held scope while the task runs.
+
+## Impact
+
+- Capabilities: `scheduling-policy` (ADDED `Scope glob matching`), `integration-pipeline` (ADDED `Out-of-scope files`), `operator-control` (ADDED `Status report: out-of-scope files`, `Review bundle: index entry out-of-scope files`), `operator-mcp` (ADDED `Wait digest: outOfScope`).
+- Code: `src/verify/scope-match.ts`, `src/loop/orchestrator.ts`, `src/launch/recovery.ts`, `src/operator/{routes,review}.ts`, `src/state/store.ts`.
+- Tests: `test/loop/scope-match.test.ts`, `test/slice/out-of-scope.test.ts`.

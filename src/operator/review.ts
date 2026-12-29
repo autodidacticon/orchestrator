@@ -47,6 +47,8 @@ export interface TaskExtras {
   title: string;
   /** Length of the published job's `changedFiles`; absent when the job has none. */
   changedFileCount?: number;
+  /** The published job's files outside the task's declared scope; absent when none. */
+  outOfScopeFiles?: string[];
   /** Task 5.1: the published launch's binding provenance, when it was negotiated. */
   profileResolution?: ProfileResolution;
 }
@@ -229,6 +231,7 @@ export function indexOf(bundle: ReviewBundle, extras: ReadonlyMap<Id, TaskExtras
       summaryLength: whole.length,
       acceptanceCount,
       ...(extra?.changedFileCount !== undefined ? { changedFileCount: extra.changedFileCount } : {}),
+      ...(extra?.outOfScopeFiles ? { outOfScopeFiles: extra.outOfScopeFiles } : {}),
       ...withWarning(profileWarningOf(extra?.profileResolution)),
     };
   });
@@ -357,9 +360,10 @@ export async function reviewAnswer(orch: ReviewSource, milestoneId: Id, params: 
   }
   const extras = new Map<Id, TaskExtras>();
   for (const c of bundle.closure) {
-    const changed = orch.store.listJobs({ taskId: c.taskId, status: 'published' }).at(-1)?.changedFiles;
+    const job = orch.store.listJobs({ taskId: c.taskId, status: 'published' }).at(-1);
+    const changed = job?.changedFiles;
     const r = publishedResolution(orch, c.taskId);
-    extras.set(c.taskId, { title: titleOf(orch, c.taskId), ...(changed ? { changedFileCount: changed.length } : {}), ...(r ? { profileResolution: r } : {}) });
+    extras.set(c.taskId, { title: titleOf(orch, c.taskId), ...(changed ? { changedFileCount: changed.length } : {}), ...(job?.outOfScopeFiles?.length ? { outOfScopeFiles: job.outOfScopeFiles } : {}), ...(r ? { profileResolution: r } : {}) });
   }
   const cuts: ReviewCuts = {
     statLines: params.statLines ?? orch.config.review.statLines,
@@ -389,6 +393,7 @@ function taskAnswer(orch: ReviewSource, milestoneId: Id, taskId: Id): ReviewAnsw
     ...(published?.publishedSha ? { publishedSha: published.publishedSha } : {}),
     acceptanceCriteria: orch.acceptanceCriteria(taskNode),
     ...(published?.changedFiles ? { changedFiles: published.changedFiles } : {}),
+    ...(published?.outOfScopeFiles?.length ? { outOfScopeFiles: published.outOfScopeFiles } : {}),
   };
   const body = report?.body;
   if (body) for (const k of REPORT_FIELDS) if (body[k] !== undefined) entry[k] = body[k];

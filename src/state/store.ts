@@ -183,6 +183,8 @@ export interface VerifierJob {
   publishedSha?: string;
   /** Files the published commit touched; the base-moved notice lists them. */
   changedFiles?: string[];
+  /** The files of `changedFiles` that match no glob of the task's declared scope; absent when none or the task has no scope. See specs/integration-pipeline "Out-of-scope files". */
+  outOfScopeFiles?: string[];
   output?: string;
   /** Conflict details. */
   conflictFiles?: string[];
