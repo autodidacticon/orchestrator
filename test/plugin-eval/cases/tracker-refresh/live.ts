@@ -86,7 +86,7 @@ function prelude(stateFile: () => string, refusal: boolean): ScriptedOperator {
       live = running((w['digest'] ?? {}) as Json).includes('GH-41');
     }
     if (!live) throw new Error('GH-41 never reached running, so the handoff would not be a started launch');
-    writeFileSync(path.join(path.dirname(stateFile()), 'handoff.json'), JSON.stringify({ rev: imported['active'] ?? null, afterSeq: afterSeq ?? 0 }));
+    writeFileSync(path.join(path.dirname(stateFile()), 'handoff.json'), JSON.stringify({ rev: imported['active'] ?? null }));
     if (!refusal) return;
     const file = stateFile();
     const state = JSON.parse(readFileSync(file, 'utf8')) as Seed;
@@ -138,12 +138,12 @@ export function observeLive(ctx: ObserveContext): Json {
   if (stores.length !== 1) return { calls };
   const store = new SqliteStore(stores[0]!);
   try {
-    const handoff = JSON.parse(readFileSync(path.join(path.dirname(ctx.tracker.file), 'handoff.json'), 'utf8')) as { rev: string | null; afterSeq: number };
+    const handoff = JSON.parse(readFileSync(path.join(path.dirname(ctx.tracker.file), 'handoff.json'), 'utf8')) as { rev: string | null };
     const all = store.listEvents();
-    const stoppedAt = all.find((e) => e.kind === 'operator.shutdown')?.seq ?? Infinity;
     const tally = (list: typeof all) => list.reduce<Record<string, number>>((n, e) => ({ ...n, [e.kind]: (n[e.kind] ?? 0) + 1 }), {});
     const snapshot = store.getSnapshot();
-    return { calls, events: tally(all), windowEvents: tally(all.filter((e) => e.seq > handoff.afterSeq && e.seq < stoppedAt)), tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
+    const recorded = all.filter((e) => e.kind === 'tracker.recorded').at(-1)?.payload as { recordedAt?: number } | undefined;
+    return { calls, events: tally(all), eventLog: all.map((e) => ({ seq: e.seq, kind: e.kind })), lastRecordedAt: recorded?.recordedAt ?? null, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
   } finally {
     store.close();
   }

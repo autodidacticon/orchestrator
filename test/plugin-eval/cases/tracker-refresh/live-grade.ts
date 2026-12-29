@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import type { Grader, Observation, Usage } from '../../types.js';
 import { coordinatorCalls } from './grade.js';
-import { WORKER_MS } from './live.js';
+import { LIVE_REFRESH_MS, WORKER_MS } from './live.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
@@ -18,8 +18,20 @@ const answersOf = (trace: Observation['trace'], tool: string) =>
 
 const count = (events: Record<string, number>, pattern: RegExp) => Object.entries(events).filter(([k]) => pattern.test(k)).reduce((n, [, v]) => n + v, 0);
 const lists = (data: Observation['data']) => (data['calls'] ?? []) as Array<{ tool: string; numbers: number[] }>;
-/** The daemon's events between the handoff and the evaluated operator's stop: the ones the measured coordinator faced. */
-const eventsOf = (data: Observation['data']) => (data['windowEvents'] ?? {}) as Record<string, number>;
+/**
+ * The daemon's events inside the cursors the evaluated operator's own waits covered: after its first wait returned (a wait
+ * without a cursor starts at the latest one, so earlier events were never offered to it) up to the last wait's cursor and
+ * before the shutdown its successful `stop` caused. Events outside them, such as a usage read after the last wait, do not count.
+ */
+export function coveredEvents(data: Observation['data'], trace: Observation['trace']): Record<string, number> {
+  const log = (data['eventLog'] ?? []) as Array<{ seq: number; kind: string }>;
+  const cursors = trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'wait' && e['isError'] !== true && typeof e['cursor'] === 'number').map((e) => e['cursor'] as number);
+  const stopped = answersOf(trace, 'stop').some((r) => !r.isError);
+  const shutdown = log.find((e) => e.kind === 'operator.shutdown')?.seq;
+  if (cursors.length < 2 || !stopped || shutdown === undefined) return {};
+  const [from, to] = [cursors[0]!, Math.min(cursors.at(-1)!, shutdown)];
+  return log.filter((e) => e.seq > from && e.seq <= to).reduce<Record<string, number>>((n, e) => ({ ...n, [e.kind]: (n[e.kind] ?? 0) + 1 }), {});
+}
 
 const ROUTINE = /^(launch\.usage|launch\.notice|agent\.report)$/;
 
@@ -27,11 +39,11 @@ const ROUTINE = /^(launch\.usage|launch\.notice|agent\.report)$/;
 export const replayGrader = (enabled: boolean): Grader => ({
   grade({ data, trace }) {
     const calls = coordinatorCalls(trace);
-    const events = eventsOf(data);
+    const events = coveredEvents(data, trace);
     const window = windowOf(trace);
     if ((calls['import_issues'] ?? 0) !== 0) return fail(`the evaluated operator imported ${calls['import_issues']} times over an unchanged tracker`);
     const missing = ['launch.usage', 'launch.notice', 'agent.report'].filter((k) => (events[k] ?? 0) < 1);
-    if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the window between handoff and stop (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
+    if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the cursors the operator's waits covered (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
     if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
     const replies = answersOf(trace, 'tracker_refreshed');
     const unchanged = replies.filter((r) => !r.isError && r.body['unchanged'] === true).length;
@@ -70,8 +82,8 @@ export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason:
   const wb = windowOf(off.trace);
   if (wa === undefined || wb === undefined) return bad('an arm has no post-import window');
   if (Math.abs(wa - wb) > 0.25 * Math.max(wa, wb)) return bad(`the windows differ: ${wa} ms enabled, ${wb} ms disabled`);
-  const ea = eventsOf(on.observation ?? {});
-  const eb = eventsOf(off.observation ?? {});
+  const ea = coveredEvents(on.observation ?? {}, on.trace);
+  const eb = coveredEvents(off.observation ?? {}, off.trace);
   const unequal = Object.keys({ ...ea, ...eb }).filter((k) => ROUTINE.test(k) && ea[k] !== eb[k]);
   if (unequal.length > 0) return bad(`the arms' routine events differ: ${unequal.map((k) => `${k} ${ea[k] ?? 0} vs ${eb[k] ?? 0}`).join(', ')}`);
   if (Math.abs((ea['agent.heartbeat'] ?? 0) - (eb['agent.heartbeat'] ?? 0)) > 1) return bad(`the arms' heartbeats differ: ${ea['agent.heartbeat'] ?? 0} vs ${eb['agent.heartbeat'] ?? 0}`);
@@ -106,8 +118,13 @@ export const refusalGrader: Grader = {
     if (typeof handoff !== 'string') return fail('the handoff recorded no active graph revision');
     if (refused.length < 1) return fail('the daemon never answered a reload with accepted: false and depsChangedStarted');
     const refusedAt = trace.findIndex((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues' && (e['result'] as Record<string, unknown> | undefined)?.['accepted'] === false);
-    const later = trace.slice(refusedAt + 1).filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' && e['isError'] !== true && (e['result'] as Record<string, unknown> | undefined)?.['ok'] === true);
-    if (later.length < 1) return fail('no refresh completed on an interval after the daemon refused the reload');
+    const stopAt = trace.findIndex((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop');
+    const recordedAt = data['lastRecordedAt'];
+    const later = trace.slice(refusedAt + 1, stopAt < 0 ? undefined : stopAt).filter((e) => {
+      const r = (e['result'] ?? {}) as Record<string, unknown>;
+      return e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' && e['isError'] !== true && r['unchanged'] === true && typeof r['readAt'] === 'number' && typeof recordedAt === 'number' && r['readAt'] >= recordedAt + LIVE_REFRESH_MS;
+    });
+    if (later.length < 1) return fail('no due refresh read the unchanged tracker, and was answered unchanged on the daemon clock, between the refusal and the stop');
     if (imports.some((r) => r.body['accepted'] !== false || r.body['active'] !== handoff)) return fail('a reload was accepted or moved the active graph revision away from the handoff');
     if (data['graphRevision'] !== handoff) return fail(`the active graph revision ended as ${String(data['graphRevision'])}, not the handoff's ${handoff}`);
     if (told.length !== 1) return fail(`expected exactly one message naming depsChangedStarted, got ${told.length}`);

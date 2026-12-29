@@ -91,7 +91,9 @@ describe('tracker refresh through the installed plugin', () => {
 
   const withUsage = (r: ArmRecord, inputTokens: number, cachedInputTokens = inputTokens - 100): ArmRecord => ({ ...r, usage: { available: true, inputTokens, cachedInputTokens, outputTokens: 50 } });
   const stretched = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, trace: r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop' ? { ...e, atMs: e.atMs + extraMs } : e)) });
-  const windowed = (r: ArmRecord, kind: string, n: number): ArmRecord => ({ ...r, observation: { ...r.observation, windowEvents: { ...(r.observation?.['windowEvents'] as object), [kind]: n } } });
+  const logOf = (r: ArmRecord) => (r.observation?.['eventLog'] ?? []) as Array<{ seq: number; kind: string }>;
+  const afterLastWait = (r: ArmRecord, kind: string): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).map((e) => (e.kind === kind ? { ...e, seq: 1e9 } : e)) } });
+  const withoutEvent = (r: ArmRecord, kind: string): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).filter((e) => e.kind !== kind) } });
 
   it('subtracts a matched pair with both input and uncached input, and rejects missing cache accounting, no tokens, unequal windows or unequal routine events', () => {
     const on = arm(replayCase.id);
@@ -102,7 +104,7 @@ describe('tracker refresh through the installed plugin', () => {
     const noCache = { ...withUsage(on, 1500), usage: { available: true as const, inputTokens: 1500, outputTokens: 50 } };
     expect(comparePair(noCache, withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('lacks finite coordinator') });
     expect(comparePair(withUsage(stretched(on, 15_000), 1500), withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('windows differ') });
-    expect(comparePair(withUsage(on, 1500), withUsage(windowed(off, 'launch.notice', 0), 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('launch.notice') });
+    expect(comparePair(withUsage(on, 1500), withUsage(withoutEvent(off, 'launch.notice'), 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('launch.notice') });
   });
 
   it('the replay grader rejects a refresh the daemon did not answer as unchanged and routine events outside the measured window', async () => {
@@ -111,7 +113,10 @@ describe('tracker refresh through the installed plugin', () => {
     expect((await replayGrader(true).grade(observation)).pass).toBe(true);
     const unanswered = on.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' ? { ...e, result: { ok: true, unchanged: false, changed: ['GH-41'] } } : e));
     expect((await replayGrader(true).grade({ ...observation, trace: unanswered })).pass).toBe(false);
-    for (const kind of ['launch.usage', 'launch.notice']) expect((await replayGrader(true).grade({ ...observation, data: windowed(on, kind, 0).observation ?? {} })).pass, kind).toBe(false);
+    for (const kind of ['launch.usage', 'launch.notice']) {
+      expect((await replayGrader(true).grade({ ...observation, data: withoutEvent(on, kind).observation ?? {} })).pass, `${kind} missing`).toBe(false);
+      expect((await replayGrader(true).grade({ ...observation, data: afterLastWait(on, kind).observation ?? {} })).pass, `${kind} after the last wait`).toBe(false);
+    }
   });
 
   it('the refusal grader rejects a reload the daemon accepted, a graph revision that moved, and no completed interval after the refusal', async () => {
@@ -121,6 +126,9 @@ describe('tracker refresh through the installed plugin', () => {
     const accepted = r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues' ? { ...e, result: { ...(e['result'] as object), accepted: true } } : e));
     expect((await refusalGrader.grade({ ...observation, trace: accepted })).pass).toBe(false);
     expect((await refusalGrader.grade({ ...observation, data: { ...observation.data, graphRevision: 'moved' } })).pass).toBe(false);
+    const followUps = (patch: (r: Record<string, unknown>) => Record<string, unknown>) => r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' ? { ...e, result: patch(e['result'] as Record<string, unknown>) } : e));
+    expect((await refusalGrader.grade({ ...observation, trace: followUps(({ unchanged: _u, readAt: _r, ...failed }) => failed) })).pass, 'a failed report').toBe(false);
+    expect((await refusalGrader.grade({ ...observation, trace: followUps((x) => ({ ...x, readAt: (observation.data['lastRecordedAt'] as number) + 1 })) })).pass, 'a premature report').toBe(false);
     const lastImport = [...r.trace].map((e, i) => ({ e, i })).filter(({ e }) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues').at(-1)!.i;
     const noInterval = r.trace.filter((e, i) => i <= lastImport || !(e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed'));
     expect((await refusalGrader.grade({ ...observation, trace: noInterval })).pass).toBe(false);
