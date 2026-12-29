@@ -3043,7 +3043,7 @@ export class Orchestrator implements OrchestratorCore {
           ...(ruled.rule ? { rule: { id: ruled.rule.id, ...(ruled.rule.target.effort !== undefined ? { effort: ruled.rule.target.effort } : {}), effortAction: ruled.rule.target.effortAction } } : {}),
           omissionSupported: true,
         });
-        if (effort?.ok === false) continue;
+        if (effort?.ok === false || (!effort && !policy.allowLossyEffort && ruled.rule && (ruled.rule.target.effortAction === 'omit' || (ruled.rule.target.effort !== undefined && ruled.rule.target.effort !== cap.effort)))) continue;
         const omitted = effort ? effort.ok && effort.action === 'omit' : ruled.rule?.target.effortAction === 'omit';
         if (omitted && (executionConstraintRefusal({ launchAccess: this.config.runner.access, target: { runner: t.runner, commitPolicy: this.commitPolicyFor(t.runner as RunnerKind), effortAction: 'omit' }, ...this.opencodeCommandFact() }) || policy.endpointPolicies.find((e) => e.id === route.endpointPolicy)?.requiredControls.includes('reasoning'))) continue;
         models.push(target.value.model);

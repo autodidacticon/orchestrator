@@ -254,14 +254,15 @@ describe('a task whose negotiated destination is a held pool', () => {
     ['the built-in command leaves the omission route open', undefined, undefined],
     ['an endpoint policy that requires reasoning rules out the omission route', undefined, 'kimi', ['reasoning']],
     ['an omit rule naming a target with no declared control still meets the reasoning requirement', undefined, 'kimi', ['reasoning'], true],
+    ['an omit rule on a target with no declared control is refused when lossy effort is not allowed', undefined, 'kimi', undefined, true, false],
     ['an omit rule naming a target with no declared control still meets the command constraint', 'opencode run --format json --pure -m {model} --variant {effort} < {brief}', 'kimi', undefined, true],
-  ] as Array<[string, string | undefined, string | undefined, string[]?, boolean?]>)('%s', async (_what, command, held, requiredControls, ruleOnly) => {
+  ] as Array<[string, string | undefined, string | undefined, string[]?, boolean?, boolean?]>)('%s', async (_what, command, held, requiredControls, ruleOnly, lossy = true) => {
     const kimi = 'openrouter/moonshotai/kimi-k3.1-pro';
     const qwen = ruleOnly ? 'openrouter/qwen/qwen-2.5-coder-32b-instruct' : 'openrouter/qwen/qwen3-coder-next';
     const route = { runner: 'opencode', servingProvider: 'openrouter', endpointPolicy: 'team-openrouter' };
     const policy = {
       mode: 'pull-equivalent',
-      allowLossyEffort: true,
+      allowLossyEffort: lossy,
       allowedTargets: [{ ...route, provider: 'moonshotai' }, { ...route, provider: 'qwen' }],
       endpointPolicies: [{ id: 'team-openrouter', route: 'gateway', servingProvider: 'openrouter', endpoints: ['deepinfra'], ...(requiredControls ? { requiredControls } : {}) }],
       targets: ruleOnly ? [] : [openWeightTargetCell('qwen3-coder-next', 'team-openrouter')],
