@@ -93,6 +93,12 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/x.ts', mixed)).toBe(true);
     expect(inScopeGlob('src/a/x.ts', mixed)).toBe(false);
     expect(inScopeGlob('src/xleaf', mixed)).toBe(false);
+    const nested = 'src/**{{/leaf,/twig},.ts}';
+    expect(inScopeGlob('src/leaf', nested)).toBe(true);
+    expect(inScopeGlob('src/a/b/twig', nested)).toBe(true);
+    expect(inScopeGlob('src/x.ts', nested)).toBe(true);
+    expect(inScopeGlob('src/a/x.ts', nested)).toBe(false);
+    expect(inScopeGlob('src/xleaf', nested)).toBe(false);
     const mixedStart = '{api/,ui}**/leaf';
     expect(inScopeGlob('api/a/b/leaf', mixedStart)).toBe(true);
     expect(inScopeGlob('api/leaf', mixedStart)).toBe(true);

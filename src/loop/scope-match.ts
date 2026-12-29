@@ -170,7 +170,12 @@ function compile(glob: string): Automaton {
       if (group !== undefined) j = (pairs.get(group) as number) + 1;
       else {
         if (pairs.has(j) && !groupExits.has(j)) {
-          const slashes = (alts.get(j) as number[]).filter((a) => glob[a] === '/');
+          const slashes: number[] = [];
+          const pending = [...(alts.get(j) as number[])];
+          for (let a = pending.pop(); a !== undefined; a = pending.pop()) {
+            if (glob[a] === '/') slashes.push(a);
+            else if (pairs.has(a)) for (const inner of alts.get(a) as number[]) pending.push(inner);
+          }
           groupExits.set(j, slashes.length ? { id: exitCount++, slashes, end: false } : null);
         }
         result = pairs.has(j) ? (groupExits.get(j) as Exit | null) : null;
