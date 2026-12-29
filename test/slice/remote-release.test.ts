@@ -376,11 +376,12 @@ describe('claims while startup recovery is held', () => {
     expect((await affected).status).toBe(200);
   }, 60_000);
 
-  it('two overlapping claims by one worker for different tasks leave one launch live and the other parked', async () => {
+  it.each([[false], [true]])('two overlapping claims by one worker for different tasks leave one launch live and the other parked (recovery held: %s)', async (held) => {
     const f = fixture();
     const h = await makeSlice({ graph: TWO, dir: f.dir, repo: f.repo, config: remoteRun(f.bare) });
     harnesses.push(h);
     await h.orch.tick();
+    if (held) holdClaims(h.orch);
 
     const [a, b] = await Promise.all([h.orch.claim({ workerId: 'w1', taskId: 'T1', access: 'remote' }), h.orch.claim({ workerId: 'w1', taskId: 'T2', access: 'remote' })]);
 

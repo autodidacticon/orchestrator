@@ -478,7 +478,7 @@ async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Pr
   const carried = [...o.overlay()].filter(([, e]) => e.carry);
   const parked: AttemptContext[] = [];
   for (const l of o.store.listLaunches({ status: 'claimable' })) {
-    const c = await cachedContext(l);
+    const c = cachedContext(l);
     if (c) parked.push(c);
   }
   const contexts = [...carried.map(([, e]) => e.carry!), ...parked];
@@ -518,7 +518,7 @@ async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Pr
  * artifact check that follows.
  */
 async function refreshParkedBrief(o: Orchestrator, launch: Launch): Promise<void> {
-  if (!scrubCarry(await cachedContext(launch), (ref) => o.lostRefs.has(ref)).lost) return;
+  if (!scrubCarry(cachedContext(launch), (ref) => o.lostRefs.has(ref)).lost) return;
   if (accessOf(launch) === 'remote') {
     const r = remoteBrief(o, launch, {});
     o.store.updateLaunch(launch.launchId, { briefJson: r.briefJson, briefMarkdown: r.briefMarkdown });

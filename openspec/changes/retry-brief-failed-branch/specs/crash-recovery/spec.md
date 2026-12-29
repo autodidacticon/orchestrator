@@ -52,3 +52,7 @@ From before the graph loads, a claim of a launch whose written brief carries fai
 #### Scenario: Waiting claim starts again
 - **WHEN** a claim waited for recovery and recovery succeeded
 - **THEN** the claim is checked again from its start, including its offer, attachment and worker, before any launch is granted or reserved
+
+#### Scenario: Unaffected claims stay atomic during recovery
+- **WHEN** two claims by one worker for different launches whose briefs carry no failed work overlap while recovery runs
+- **THEN** one launch becomes live and the other stays parked

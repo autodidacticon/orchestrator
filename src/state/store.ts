@@ -2,7 +2,7 @@
  * Store interface. Synchronous on purpose: node:sqlite is synchronous, which
  * makes a claim, a dedup write, or a transition one transaction.
  */
-import { readFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { RunnerAccess } from '../config.js';
 import type { BindingBackoff, BoundBinding, PendingBinding, ProfileResolution } from '../launch/negotiation.js';
@@ -22,14 +22,13 @@ export function accessOf(launch: Pick<Launch, 'access'>): RunnerAccess {
 }
 
 /**
- * The attempt context a parked launch's written brief carries, read from the brief itself: a stop between the scrub of
+ * The attempt context a parked launch's written brief carries, read from the brief itself, synchronously so a claim choosing its launch never yields: a stop between the scrub of
  * a task's carry and the refresh of that brief leaves the lost ref only here.
  */
-export async function cachedContext(launch: Launch): Promise<AttemptContext | undefined> {
+export function cachedContext(launch: Launch): AttemptContext | undefined {
   if (accessOf(launch) === 'remote') return launch.briefJson?.['context'] as AttemptContext | undefined;
-  const text = await readFile(path.join(launch.worktree, '.orchestrator', 'brief.json'), 'utf8').catch(() => undefined);
   try {
-    return text ? (JSON.parse(text) as { context?: AttemptContext }).context : undefined;
+    return (JSON.parse(readFileSync(path.join(launch.worktree, '.orchestrator', 'brief.json'), 'utf8')) as { context?: AttemptContext }).context;
   } catch {
     return undefined;
   }
