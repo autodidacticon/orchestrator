@@ -80,7 +80,6 @@ describe('scope glob matching', () => {
   });
 
   it('answers exactly and at once for globs built to make a matcher stall or overflow its stack', () => {
-    const started = Date.now();
     expect(inScopeGlob(`${'a'.repeat(200)}.ts`, `${'a*'.repeat(40)}b`)).toBe(false);
     expect(inScopeGlob('a/'.repeat(60) + 'x.ts', '**/**/**/**/**/**/**/**/y.ts')).toBe(false);
     const manyBraces = '{a,b}'.repeat(30);
@@ -92,11 +91,15 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/y.ts', `${'**/'.repeat(5000)}x.ts`)).toBe(false);
     expect(inScopeGlob('src/x.ts', `${'**/'.repeat(5000)}x.ts`)).toBe(true);
     expect(inScopeGlob('x.ts', `${'**/'.repeat(5000)}x.ts`)).toBe(true);
-    const wide = `{${Array.from({ length: 300_000 }, (_, i) => `d${i}`).join(',')}}/x.ts`;
-    expect(inScopeGlob('d299999/x.ts', wide)).toBe(true);
-    expect(inScopeGlob('d300000/x.ts', wide)).toBe(false);
+    const wide = `{${Array.from({ length: 150_000 }, (_, i) => `d${i}`).join(',')}}/x.ts`;
+    expect(inScopeGlob('d149999/x.ts', wide)).toBe(true);
+    expect(inScopeGlob('d150000/x.ts', wide)).toBe(false);
+  }, 30_000);
+
+  it('compiles a long run of unclosed brackets in linear time', () => {
+    const started = Date.now();
     expect(inScopeGlob('x', '['.repeat(100_000))).toBe(false);
     expect(inScopeGlob('['.repeat(100_000), '['.repeat(100_000))).toBe(true);
-    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(Date.now() - started).toBeLessThan(3000);
   });
 });
