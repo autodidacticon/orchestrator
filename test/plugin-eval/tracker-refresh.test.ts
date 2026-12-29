@@ -1,0 +1,44 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import offCase from './cases/tracker-refresh-off/case.js';
+import enabledCase from './cases/tracker-refresh/case.js';
+import { refreshOperator } from './cases/tracker-refresh/fixture.js';
+import { CASES_DIR, loadCases, runEval } from './harness.js';
+import { scriptedOperator } from './operators.js';
+
+const out = mkdtempSync(path.join(tmpdir(), 'eval-refresh-'));
+afterAll(() => rmSync(out, { recursive: true, force: true }));
+
+// Source: GitHub issue #289 acceptance criteria, applied by an operator that follows the run skill through the installed plugin.
+async function attempt(id: string, operator?: ReturnType<typeof refreshOperator>) {
+  const [c] = await loadCases([CASES_DIR], [id]);
+  if (!c) throw new Error(`case ${id} missing`);
+  if (operator) c.def = { ...c.def, scripted: operator };
+  const result = await runEval({ cases: [c], seed: 1, repeat: 1, operator: scriptedOperator(), deadlineMs: 110_000, outDir: out, runId: `${id}-${operator ? 'control' : 'ref'}-${Date.now()}` });
+  return result.records[0]!;
+}
+
+describe('tracker refresh through the installed plugin', () => {
+  it('with refreshMs on: unchanged refreshes import nothing, a timestamp-tie edit and a closed blocker import once each, and GH-42 is released', async () => {
+    const record = await attempt(enabledCase.id);
+    expect(record.outcome, record.reason).toBe('passed');
+    expect(record.cleanup.ok).toBe(true);
+  }, 120_000);
+
+  it('with refreshMs off: one import, one tracker read, no refresh facts', async () => {
+    const record = await attempt(offCase.id);
+    expect(record.outcome, record.reason).toBe('passed');
+  }, 120_000);
+
+  it('rejects a host that imports at every refresh', async () => {
+    const record = await attempt(enabledCase.id, refreshOperator(true, { alwaysImport: true }));
+    expect(record.outcome).toBe('failed');
+  }, 120_000);
+
+  it('rejects a host whose signature lacks the content digest, because it misses the timestamp-tie edit', async () => {
+    const record = await attempt(enabledCase.id, refreshOperator(true, { noDigest: true }));
+    expect(record.outcome).toBe('failed');
+  }, 120_000);
+});

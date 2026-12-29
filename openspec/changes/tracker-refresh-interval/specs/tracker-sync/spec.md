@@ -16,7 +16,7 @@
 - **THEN** it returns with no events and the digest reports the refresh as due
 
 ### Requirement: The last tracker read
-The read time sets only the cadence; what changed is decided from the recorded `observed` values. It SHALL be the latest of the tracker's recording time, which every `PUT /v1/graph` that names the tracker sets (accepted or refused), and the latest `POST /v1/tracker/refreshed`. That route SHALL answer 409 when no tracker is recorded.
+The read time sets only the cadence; what changed is decided from the recorded `observed` values. It SHALL be the latest of the tracker's recording time, which a `PUT /v1/graph` that names the tracker sets when the graph was read (accepted or refused), and the latest `POST /v1/tracker/refreshed` without `failed`. That route SHALL answer 409 when no tracker is recorded.
 
 #### Scenario: Nothing changed
 - **WHEN** a session calls `POST /v1/tracker/refreshed` while a refresh is due
@@ -45,8 +45,8 @@ The recorded tracker SHALL carry `importRoot`, `importOptions` and `observed`, e
 - **THEN** the digest's `trackerImport` carries that `importRoot` and those `importOptions`
 
 #### Scenario: A failed graph write keeps the old checkpoint
-- **WHEN** an import with new `observed` values fails to write the graph
-- **THEN** the digest's `trackerImport.observed` is still the previous values
+- **WHEN** an import with new `observed` values fails to write the graph, or the written graph cannot be read
+- **THEN** `trackerImport.observed` and `trackerReadAt` keep their previous values and the interval restarts
 
 #### Scenario: No root to import again
 - **WHEN** the recorded tracker has no `importRoot`

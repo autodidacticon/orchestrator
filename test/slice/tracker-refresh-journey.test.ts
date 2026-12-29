@@ -32,12 +32,12 @@ class FakeTracker {
   remove(id: string): void {
     delete this.issues[id];
   }
-  /** One compact list call for the given identities plus the root's children; a removed issue reads as `absent`. */
+  /** One compact list call for the given identities plus the root's children, never an outside blocker nobody named; a removed issue reads as `absent`. */
   list(ids: string[]): Record<string, string> {
     this.listCalls++;
     if (this.failing) throw new Error('tracker unavailable');
     const out: Record<string, string> = {};
-    for (const id of new Set([...ids, ...Object.keys(this.issues)])) out[id] = this.signature(id);
+    for (const id of new Set([...ids, ...Object.keys(this.issues).filter((k) => !this.issues[k]!.external)])) out[id] = this.signature(id);
     return out;
   }
   signature(id: string): string {
@@ -68,7 +68,7 @@ class ReferenceHost {
   constructor(private readonly tracker: FakeTracker) {}
 
   async importRoot(): Promise<void> {
-    const observed = this.tracker.list([]);
+    const observed = this.tracker.list(Object.keys(this.tracker.issues));
     this.tracker.listCalls = 0;
     const first = await api('PUT', '/v1/graph', { nodes: this.tracker.readRoot(), tracker: { ...recipe, observed } });
     expect(first.body).toMatchObject({ accepted: true });
@@ -102,7 +102,7 @@ class ReferenceHost {
       this.told.push('tracker read failed');
       return;
     }
-    const answer = await api('PUT', '/v1/graph', { nodes, tracker: { ...base, observed: signatures } });
+    const answer = await api('PUT', '/v1/graph', { nodes, tracker: { ...base, observed: { ...this.tracker.list(Object.keys(this.tracker.issues)), ...signatures } } });
     if (answer.body['accepted'] === false) {
       const key = JSON.stringify([...(answer.body['reasons'] as string[])].sort());
       if (!this.reported.has(key)) {
@@ -181,6 +181,26 @@ describe('tracker refresh, end to end through a reference host', () => {
     const run = h;
     await run.waitFor(() => run.orch.entry('T2').status.kind !== 'unstarted', 30_000);
     expect(await digest()).toMatchObject({ stalled: false });
+  }, 60_000);
+
+  it('checks an outside blocker added to an unstarted task by a refresh import, and releases the task when it closes', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const tracker = new FakeTracker({ T2: { updated: 'a' } });
+    const host = new ReferenceHost(tracker);
+    await host.importRoot();
+    tracker.issues['X'] = { updated: 'a', external: true };
+    tracker.edit('T2', { deps: ['X'] }, 'b');
+    now += MINUTE;
+    await host.refresh();
+    expect(h.orch.entry('T2').status.kind).toBe('unstarted');
+    tracker.edit('X', { done: true }, 'b');
+    now += MINUTE;
+    await host.refresh();
+    expect({ imports: host.imports, confirmations: host.confirmations }).toEqual({ imports: 2, confirmations: 0 });
+    await h.orch.tick();
+    const run = h;
+    await run.waitFor(() => run.orch.entry('T2').status.kind !== 'unstarted', 30_000);
   }, 60_000);
 
   it('gives a started task one payloadChanged notice when its issue is edited, and none for an unchanged refresh', async () => {

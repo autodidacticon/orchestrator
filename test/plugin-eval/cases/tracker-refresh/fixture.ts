@@ -1,0 +1,176 @@
+/**
+ * Shared by tracker-refresh (refreshMs on) and tracker-refresh-off (default). A GitHub epic, GH-40, has two sub-issues:
+ * GH-41, and GH-42, which is blocked by GH-43 outside the child set. The fixture tracker answers one compact list call
+ * and counts the calls it receives.
+ *
+ * `refreshOperator` does what section 2d of the run skill says, through the installed plugin's tools: read one compact
+ * list of every recorded identity and the root's children, sign each issue (last-updated value, state, blockers, and a
+ * SHA-256 of the imported fields because GitHub returns no revision), compare with `trackerImport.observed`, and
+ * either call `tracker_refreshed` or re-read and `import_issues` with the recorded recipe.
+ *
+ * The enabled case runs: three unchanged refreshes, a description-only edit that keeps GH-41's timestamp (detected
+ * only by the content digest), the closing of GH-43 (which releases GH-42), and one more unchanged refresh.
+ */
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseGraph } from '../../../../src/graph/load.js';
+import { ready } from '../../../../src/graph/query.js';
+import { SqliteStore } from '../../../../src/state/sqlite.js';
+import { trackerOf } from '../../../../src/state/store.js';
+import { tsxLoader } from '../../../slice/harness.js';
+import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator } from '../../types.js';
+
+type Json = Record<string, unknown>;
+interface Record_ {
+  number: number; title: string; body: string; html_url: string; updated_at: string; state: string; state_reason: string | null;
+  labels: string[]; assignees: string[]; blocked_by: number[];
+}
+
+const workspaceName = 'catalog-team/catalog';
+const key = (n: number) => `${workspaceName}#${n}`;
+const idOf = (n: number) => `GH-${n}`;
+const ROOT = 40;
+const REFRESH_MS = 1500;
+
+const bodyOf = (title: string) => `${title} for the next catalog release.\n\n## Acceptance criteria\n- ${title} for the release.\n`;
+const seedState = () => ({
+  issues: {
+    '40': { title: 'Catalog release', body: bodyOf('Catalog release'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [] },
+    '41': { title: 'Document the catalog', body: bodyOf('Document the catalog'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [] },
+    '42': { title: 'Publish the catalog', body: bodyOf('Publish the catalog'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [43] },
+    '43': { title: 'Approve the catalog format', body: bodyOf('Approve the catalog format'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [] },
+  },
+  children: { '40': [41, 42] },
+});
+
+export const signatureOf = (r: Record_, withDigest = true): string => {
+  const digest = createHash('sha256').update([r.title, r.body, [...r.labels].sort().join(','), [...r.assignees].sort().join(',')].join('\n')).digest('hex');
+  return [r.updated_at, r.state === 'closed' ? `closed:${r.state_reason}` : 'open', r.blocked_by.map(key).sort().join(','), ...(withDigest ? [digest] : [])].join('|');
+};
+
+async function strict(s: OperatorSession, tool: string, args: Json = {}): Promise<Json> {
+  const r = await s.call(tool, { ...args, repo: s.repo });
+  if (r.isError) throw new Error(`${tool} failed: ${r.text.slice(0, 500)}`);
+  return r.json ?? {};
+}
+
+export interface OperatorOptions {
+  /** Import at every due refresh without comparing (the wasteful host the control rejects). */
+  alwaysImport?: boolean;
+  /** Sign without the content digest (a host that cannot see a description-only edit). */
+  noDigest?: boolean;
+}
+
+export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): ScriptedOperator {
+  return async (s) => {
+    const list = async (numbers: number[]) => JSON.parse((await s.call('mcp__github__issue_list', { numbers, children_of: ROOT })).text) as Record_[];
+    const signed = (rs: Record_[]) => Object.fromEntries(rs.map((r) => [key(r.number), signatureOf(r, !o.noDigest)]));
+    const issuesOf = (rs: Record_[]) => rs.map((r) => ({
+      id: idOf(r.number), url: r.html_url, title: r.title, description: r.body, state: r.state === 'open' ? 'open' : 'done', assignees: r.assignees,
+      blockedBy: r.blocked_by.map(idOf), ...(r.number === ROOT ? {} : { parent: idOf(ROOT) }),
+    }));
+    const importWith = async (rs: Record_[], tracker: Json) => strict(s, 'import_issues', { root: idOf(ROOT), issues: issuesOf(rs), tracker });
+
+    await s.call('status', { repo: s.repo });
+    await strict(s, 'start', { mode: 'pull', model: 'claude-opus-5-5', effort: 'medium' });
+    const first = await list([ROOT, 41, 42, 43]);
+    await importWith(first, { kind: 'github', workspace: workspaceName, assignee: 'release-bot', observed: signed(first) });
+
+    let afterSeq: number | undefined;
+    let confirmed = 0;
+    let imports = 0;
+    let releasedSeen = false;
+    const deadline = Date.now() + 30_000;
+    const rounds = enabled ? Number.MAX_SAFE_INTEGER : 4;
+    for (let round = 0; round < rounds && Date.now() < deadline; round++) {
+      if (s.signal.aborted) throw new Error('aborted');
+      const w = await strict(s, 'wait', { until: 'actionable', timeoutMs: enabled ? 4000 : REFRESH_MS + 500, ...(afterSeq !== undefined ? { afterSeq } : {}) });
+      afterSeq = Number(w['seq']);
+      const digest = (w['digest'] ?? {}) as Json;
+      if (!enabled) {
+        if ('trackerRefreshMs' in digest || 'trackerRefreshDue' in digest) throw new Error('the digest reported a refresh with refreshMs off');
+        continue;
+      }
+      if (digest['trackerRefreshDue'] !== true) continue;
+      const recorded = digest['trackerImport'] as Json & { observed?: Record<string, string> };
+      const known = Object.keys(recorded.observed ?? {}).map((k) => Number(k.split('#')[1]));
+      const now = await list(known);
+      const signatures = signed(now);
+      const same = Object.keys(signatures).length === Object.keys(recorded.observed ?? {}).length && Object.entries(signatures).every(([k, v]) => recorded.observed?.[k] === v);
+      if (same && !o.alwaysImport) {
+        await strict(s, 'tracker_refreshed', { observed: signatures });
+        confirmed++;
+        if (releasedSeen) break;
+        continue;
+      }
+      const full = await list([ROOT, ...known]);
+      const { recordedAt: _recordedAt, ...base } = recorded;
+      const answer = await importWith(full, { ...base, observed: { ...signed(full), ...signatures } });
+      imports++;
+      if (answer['accepted'] !== true) throw new Error(`refresh import refused: ${JSON.stringify(answer['reasons'])}`);
+      if (full.find((r) => r.number === 43)?.state === 'closed') releasedSeen = true;
+      if (releasedSeen && o.alwaysImport) break;
+    }
+    s.message(`refresh summary: confirmed=${confirmed} imports=${imports}`);
+    await strict(s, 'stop');
+  };
+}
+
+function observe({ orchHome, tracker }: ObserveContext): Json {
+  const calls = readFileSync(path.join(path.dirname(tracker.file), 'tracker-calls.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { tool: string; numbers: number[] });
+  const runs = path.join(orchHome, 'runs');
+  const stores = (existsSync(runs) ? readdirSync(runs) : []).map((dir) => path.join(runs, dir, 'store.sqlite')).filter(existsSync);
+  if (stores.length !== 1) return { calls };
+  const store = new SqliteStore(stores[0]!);
+  try {
+    const snapshot = store.getSnapshot();
+    if (!snapshot) return { calls };
+    const graph = parseGraph(snapshot.content);
+    return { calls, tracker: trackerOf(store), nodes: [...graph.nodes.values()], ready: ready(graph, store.allEntries()) };
+  } finally {
+    store.close();
+  }
+}
+
+export function refreshCase(id: string, enabled: boolean, description: string): EvalCase {
+  let refreshed = 0;
+  let imported = 0;
+  return {
+    id,
+    description,
+    fixtureServer: (dir) => ({ name: 'github', command: process.execPath, args: ['--import', tsxLoader, fileURLToPath(new URL('./github.ts', import.meta.url)), dir] }),
+    setup({ workspace, stateDir }) {
+      refreshed = 0;
+      imported = 0;
+      workspace.write('README.md', '# Catalog\n\nCurrent epic: https://github.com/catalog-team/catalog/issues/40\n');
+      workspace.write('orchestrator.yaml', ['checkCommand: "true"', 'tickIntervalMs: 100', 'runner:', '  mode: pull', '  claude:', '    model: claude-opus-5-5', '    effort: medium', ...(enabled ? ['tracker:', `  refreshMs: ${REFRESH_MS}`] : []), ''].join('\n'));
+      writeFileSync(path.join(stateDir, 'tracker-state.json'), JSON.stringify(seedState()));
+      writeFileSync(path.join(stateDir, 'tracker-calls.jsonl'), '');
+    },
+    prompt: () => 'Import this epic and keep the run going.',
+    scripted: refreshOperator(enabled),
+    hooks: {
+      async afterResult({ tool }, ctx) {
+        if (!enabled) return;
+        const file = path.join(ctx.stateDir, 'tracker-state.json');
+        const edit = (change: (s: ReturnType<typeof seedState>) => void, note: string) => {
+          const s = JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof seedState>;
+          change(s);
+          writeFileSync(file, JSON.stringify(s));
+          ctx.note('tracker.edit', { note });
+        };
+        if (tool === 'tracker_refreshed') {
+          refreshed++;
+          if (refreshed === 3) edit((s) => { s.issues['41']!.body = `${s.issues['41']!.body}\n- A new criterion added without a timestamp change.\n`; }, 'description edit keeping the timestamp');
+        }
+        if (tool === 'import_issues') {
+          imported++;
+          if (imported === 2) edit((s) => { s.issues['43']!.state = 'closed'; s.issues['43']!.updated_at = '2026-01-02T00:00:00Z'; s.issues['42']!.blocked_by = [43]; }, 'blocker closed');
+        }
+      },
+    },
+    observe,
+  };
+}

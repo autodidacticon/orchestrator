@@ -89,13 +89,13 @@ outside the child set for its state. One query shape covers every issue:
 
 ```
 query($owner:String!, $repo:String!, $n:Int!) { repository(owner:$owner, name:$repo) { issue(number:$n) {
-  number url title body state stateReason
+  number url title body state stateReason updatedAt
   assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } }
   labels(first:50) { nodes { name } }
   milestone { number url title state }
   parent { number url repository { nameWithOwner } }
-  subIssues(first:100) { nodes { number url title body state stateReason assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } } labels(first:50) { nodes { name } } repository { nameWithOwner } } }
-  blockedBy(first:50) { nodes { number url state stateReason repository { nameWithOwner } } }
+  subIssues(first:100) { nodes { number url title body state stateReason updatedAt assignees(first:100) { nodes { login } pageInfo { hasNextPage endCursor } } labels(first:50) { nodes { name } } repository { nameWithOwner } } }
+  blockedBy(first:50) { nodes { number url state stateReason updatedAt repository { nameWithOwner } } }
 } } }
 ```
 
@@ -202,7 +202,9 @@ issue you read, the root, its children and every external blocker, keyed by the 
 identity for it (for a project or milestone root, that project or milestone, not a synthetic
 key), exactly as the `run` skill's refresh section defines a signature: the issue's last-updated
 value, its state, its sorted blocker identities, and the tracker's revision when it returns one,
-joined with `|`. Take them from the reads you already made for this import, not from a new read.
+joined with `|`; when the tracker returns no revision, append the SHA-256 of the issue's title,
+description, sorted labels and sorted assignees, one per line, computed with a shell command
+such as `shasum -a 256`, never by hand. Request the last-updated field with every read (`updatedAt` for Linear and GitHub, `updated` for Jira); the GitHub query above already does, and a GitHub identity is `owner/repo#<number>`. Take them from the reads you already made for this import, not from a new read.
 
 ## 5. Report
 

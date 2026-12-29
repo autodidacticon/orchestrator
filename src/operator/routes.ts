@@ -22,7 +22,7 @@ import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
 import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
 import { trackerSchema } from '../import/mapping.js';
-import { checkpointObserved, recordTracker, refreshFacts, refreshIsDue, refusal, registerTrackerRefreshRoute } from './tracker-refresh.js';
+import { recordTracker, settleTracker, refreshFacts, refreshIsDue, refusal, registerTrackerRefreshRoute, type TrackerWrite } from './tracker-refresh.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
 import { selectionSchema, destinationFacts, selectDestination, readDestination, modeForDestination } from '../runs/destination.js';
 import { nativeSessionSchema } from '../runs/session.js';
@@ -581,18 +581,18 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     else return { status: 400, body: { error: 'content (string) or nodes (array) required' } };
     const invalid = validateGraphContent(content);
     if (invalid) return invalid;
-    let observed: Record<string, string> | undefined;
+
+    let written: TrackerWrite | undefined;
     if (body['tracker'] !== undefined) {
       const parsed = trackerSchema.safeParse(body['tracker']);
       if (!parsed.success) return { status: 400, body: { error: 'invalid tracker', issues: parsed.error.issues } };
-      observed = recordTracker(orch, parsed.data);
+      written = recordTracker(orch, parsed.data);
     }
 
     graphWritePending = true;
     try {
-      const answer = await writeGraphAndReload(orch, content);
-      checkpointObserved(orch, observed);
-      return answer;
+      const write = () => writeGraphAndReload(orch, content);
+      return await settleTracker(orch, written, write);
     } finally {
       graphWritePending = false;
     }

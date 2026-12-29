@@ -39,19 +39,42 @@ function observedOf(value: unknown): Record<string, string> | undefined {
   return entries.every(([, v]) => typeof v === 'string') ? (Object.fromEntries(entries) as Record<string, string>) : undefined;
 }
 
-/** Records the tracker an import names, without its `observed` values: those are kept only after the import completes, so a graph write that fails leaves the previous checkpoint and the next refresh looks again. */
-export function recordTracker(orch: Orchestrator, tracker: Omit<TrackerRecord, 'recordedAt'>): Record<string, string> | undefined {
+/** What an import that names the tracker changed, so a failed import can put the read time back and keep the previous `observed`. */
+export interface TrackerWrite {
+  observed?: Record<string, string>;
+  previousAt?: number;
+}
+
+/** Records the tracker an import names, without its `observed` values: those are kept only after the import completes, so an operational failure leaves the previous checkpoint and the next refresh looks again. */
+export function recordTracker(orch: Orchestrator, tracker: Omit<TrackerRecord, 'recordedAt'>): TrackerWrite {
   const { observed, ...fields } = tracker;
-  const previous = trackerOf(orch.store)?.observed;
-  const rec = { ...fields, ...(previous ? { observed: previous } : {}), recordedAt: orch.now() };
+  const before = trackerOf(orch.store);
+  const rec = { ...fields, ...(before?.observed ? { observed: before.observed } : {}), recordedAt: orch.now() };
   orch.store.transaction(() => {
     setTracker(orch.store, rec);
     orch.store.appendEvent({ kind: 'tracker.recorded', payload: { ...fields, recordedAt: rec.recordedAt } }, orch.now());
   });
-  return observed;
+  return { observed, previousAt: before?.recordedAt };
 }
 
-export function checkpointObserved(orch: Orchestrator, observed: Record<string, string> | undefined): void {
+/** Runs the graph write. A completed import, accepted or deliberately refused, keeps the new `observed`; a write that throws, or a graph that could not be read, puts the read time back and restarts the interval only, so the unapplied edit is looked for again. */
+export async function settleTracker<T extends { body: unknown }>(orch: Orchestrator, written: TrackerWrite | undefined, write: () => Promise<T>): Promise<T> {
+  if (!written) return write();
+  const abandon = (): void => {
+    const rec = trackerOf(orch.store);
+    if (rec && written.previousAt !== undefined) setTracker(orch.store, { ...rec, recordedAt: written.previousAt });
+    markTrackerAttempt(orch.store, orch.now());
+  };
+  let answer: T;
+  try {
+    answer = await write();
+  } catch (err) {
+    abandon();
+    throw err;
+  }
+  const codes = (answer.body as { reasonCodes?: string[] }).reasonCodes ?? [];
   const rec = trackerOf(orch.store);
-  if (observed && rec) setTracker(orch.store, { ...rec, observed });
+  if (codes.includes('graphReadFailed')) abandon();
+  else if (written.observed && rec) setTracker(orch.store, { ...rec, observed: written.observed });
+  return answer;
 }

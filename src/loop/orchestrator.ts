@@ -1434,7 +1434,7 @@ export class Orchestrator implements OrchestratorCore {
     try {
       polled = await this.graphSource.poll(this._graph?.rev);
     } catch (err) {
-      this._graphRejected = { reasons: [err instanceof GraphValidationError ? err.message : String(err)] };
+      this._graphRejected = { reasons: [err instanceof GraphValidationError ? err.message : String(err)], ...(err instanceof GraphValidationError ? {} : { codes: ['graphReadFailed'] }) };
       this.store.appendEvent({ kind: 'graph.rejected', payload: { reasons: this._graphRejected.reasons } }, this.now());
       return;
     }

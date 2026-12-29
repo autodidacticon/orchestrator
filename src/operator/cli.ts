@@ -157,7 +157,7 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
   orchestrator-ctl logs <task> [--launch <n>]
   orchestrator-ctl outbox [--after <id>] [--limit <n>]   pending tracker effects and the policy
   orchestrator-ctl ack <id> [--result <json>] [--error <text>]   acknowledge (or, with --error, reject) an effect
-  orchestrator-ctl tracker-refreshed [--observed <json>] [--failed]  a due tracker refresh found no issue changed (--observed: issue id to last-updated value; --failed: it could not read the tracker completely)
+  orchestrator-ctl tracker-refreshed [--observed <json>] [--failed]  a due tracker refresh found no issue changed (--observed: tracker identity to issue signature as JSON; --failed: it could not read the tracker or the import completely)
 
 The daemon is found by --url, ORCH_URL, the run directory of --repo or the
 current repository (ORCH_HOME, default ~/.orchestrator), or --data-dir.

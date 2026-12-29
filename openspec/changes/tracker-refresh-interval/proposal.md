@@ -6,9 +6,9 @@ A run reads its tracker issues once, at import. An outside blocker that closes, 
 
 - Add `tracker.refreshMs`, 0 by default, which keeps today's behavior.
 - With it set, the wait digest reports `trackerRefreshDue` (and `trackerReadAt`) once that long has passed on the daemon's clock since the last tracker read: the last import that carried the tracker, or the last `tracker_refreshed` call. An actionable wait wakes when it becomes due.
-- Add the `tracker_refreshed` tool, the `POST /v1/tracker/refreshed` route and `orchestrator-ctl tracker-refreshed`: the session says a due refresh found every issue's last-updated value unchanged, and the daemon keeps the values, and the interval restarts.
+- Add the `tracker_refreshed` tool, the `POST /v1/tracker/refreshed` route and `orchestrator-ctl tracker-refreshed`: the session says a due refresh found every issue's signature unchanged, and the daemon keeps the values, and the interval restarts.
 - An import answer carries `reasonCodes` beside `reasons`, so a refused reload can be reported by code (`depsChangedStarted`).
-- The run skill of every host, when the digest says a refresh is due, reads only each issue's last-updated value; with none different from the recorded values it calls `tracker_refreshed`, otherwise it re-reads the root and calls `import_issues`. A refused reload is reported to the user once per distinct set of reasons and never applied.
+- The run skill of every host, when the digest says a refresh is due, reads one compact signature list (last-updated value, state, blockers, revision); with none different from the recorded values it calls `tracker_refreshed`, otherwise it re-reads the root and calls `import_issues`. A refused reload is reported to the user once per distinct set of reasons and never applied.
 
 Rejected: letting the daemon read the tracker (tracker-sync forbids it), and webhooks (they need a reachable endpoint and can be missed).
 
@@ -23,4 +23,4 @@ Rejected: letting the daemon read the tracker (tracker-sync forbids it), and web
 
 `src/config.ts`, `src/tracker/refresh.ts`, `src/operator/routes.ts`, `src/operator/mcp-server.ts`, `src/operator/mcp-client.ts`, `src/operator/cli.ts`, `src/loop/orchestrator.ts` (reload reason codes), the four host run skills and their tests.
 
-An issue the run itself wrote to (a state change or a comment) gets a new last-updated time, so a refresh after the run's own writes can cost one import of an unchanged graph, which the daemon classifies as a compatible reload with no change. The skill skips an issue whose time is not later than its own last write.
+An issue the run itself wrote to (a state change or a comment) gets a new last-updated time, so a refresh after the run's own writes can cost one import of an unchanged graph, which the daemon classifies as a compatible reload with no change. The skill does not skip it: it compares signatures only.

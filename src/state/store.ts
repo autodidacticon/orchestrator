@@ -278,7 +278,7 @@ export interface TrackerRecord {
   assignee?: string;
   importRoot?: string;
   importOptions?: Record<string, unknown>;
-  /** Issue id to the last-updated value at the last complete read of the tracker. */
+  /** Tracker identity to issue signature at the last complete read of the tracker. */
   observed?: Record<string, string>;
   recordedAt: number;
 }

@@ -165,4 +165,26 @@ describe('tracker refresh', () => {
     now += MINUTE;
     expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: 'c' } } });
   });
+
+  it('keeps the previous observed values and read time when the written graph cannot be read, and takes the new ones once it can', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const put = (observed: Record<string, string>) => api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit', title: observed['T1'] }], tracker: { ...tracker, observed } });
+    expect((await put({ T1: 'a' })).body).toMatchObject({ accepted: true });
+    const source = (h.orch as unknown as { graphSource: { poll: (rev?: string) => Promise<unknown> } }).graphSource;
+    const poll = source.poll.bind(source);
+    source.poll = async () => {
+      throw new Error('EIO: graph unreadable');
+    };
+    now += MINUTE / 2;
+    const failed = await put({ T1: 'b' });
+    expect(failed.body).toMatchObject({ accepted: false, reasonCodes: ['graphReadFailed'] });
+    expect(await digest()).not.toHaveProperty('trackerRefreshDue');
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true, trackerReadAt: 1_000_000, trackerImport: { observed: { T1: 'a' } } });
+    source.poll = poll;
+    expect((await put({ T1: 'c' })).body).toMatchObject({ accepted: true });
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: 'c' } } });
+  });
 });
