@@ -47,4 +47,25 @@ describe('scope glob matching', () => {
     expect(outOfScope(files, ['src/api/**', 'src/{ui,x}/**', 'README.md'])).toEqual([]);
     expect(outOfScope(files, undefined)).toEqual([]);
   });
+
+  it('honors bracket classes and the repository root', () => {
+    expect(inScopeGlob('src/a1.ts', 'src/[ab]*.ts')).toBe(true);
+    expect(inScopeGlob('src/c1.ts', 'src/[ab]*.ts')).toBe(false);
+    expect(inScopeGlob('src/b1.ts', 'src/[a-c]1.ts')).toBe(true);
+    expect(inScopeGlob('src/d1.ts', 'src/[!ab]1.ts')).toBe(true);
+    expect(inScopeGlob('src/a1.ts', 'src/[!ab]1.ts')).toBe(false);
+    expect(inScopeGlob('src/[x.ts', 'src/[x.ts')).toBe(true);
+    expect(inScopeGlob('README.md', '.')).toBe(true);
+    expect(inScopeGlob('src/a.ts', './')).toBe(true);
+  });
+
+  it('answers at once for a glob built to make a matcher stall', () => {
+    const started = Date.now();
+    const stars = `${'a*'.repeat(40)}b`;
+    expect(inScopeGlob(`${'a'.repeat(200)}.ts`, stars)).toBe(false);
+    expect(inScopeGlob('a/'.repeat(60) + 'x.ts', '**/**/**/**/**/**/**/**/y.ts')).toBe(false);
+    const manyBraces = '{a,b}'.repeat(30);
+    expect(inScopeGlob('anything/at/all.ts', manyBraces)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
 });

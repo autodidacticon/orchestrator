@@ -301,7 +301,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
           preparing: [],
           prepareRetry: [],
           preparingByKind: zeroByKind(),
-          ownershipPending: [],
+          ownershipPending: [], outOfScope: [],
           workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()),
           workers: [],
           foreignCommits: [],

@@ -14,3 +14,7 @@ When a job is published, the orchestrator SHALL record the changed files that ma
 #### Scenario: Recovery from the trailer
 - **WHEN** recovery finds a job's launch trailer on origin and publishes the job there, and the commit changed a file outside the task's scope
 - **THEN** the job records that file as `outOfScopeFiles`
+
+#### Scenario: Exact paths, including a commit already on origin
+- **WHEN** a job is published with a file whose name holds a space or quote character, after a rename, or because its launch trailer was already on origin
+- **THEN** the changed files are the exact paths, with both the old and new path of a rename, and the out-of-scope check runs on them

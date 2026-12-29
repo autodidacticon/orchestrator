@@ -183,6 +183,8 @@ describe('recovery looks on origin before declaring a commit lost', () => {
     freshClone(h, o.origin);
     await h.restart();
     expect(h.store.getJob(job.jobId)).toMatchObject({ status: 'published', publishedSha: landed, changedFiles: ['T1.txt'] });
+    expect(h.store.getJob(job.jobId)?.outOfScopeFiles).toBeUndefined();
+    expect(h.store.listEvents({ kind: 'verify.outOfScope' })).toEqual([]);
     await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 15_000);
     expect(h.store.listEvents({ kind: 'verify.commitLost', taskId: 'T1' })).toEqual([]);
     expect(h.store.listLaunches({ taskId: 'T1' })).toHaveLength(1);

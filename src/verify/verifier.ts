@@ -14,6 +14,8 @@ import {
   commitTrailers,
   findTrailer,
   git,
+  pathsBetween,
+  pathsOfCommit,
   revParse,
   updateRefCas,
   worktreeAddDetached,
@@ -156,7 +158,7 @@ export class GitVerifierBackend implements VerifierBackend {
     await ctx.durable?.();
 
     // 4. Compare-and-swap publication.
-    const changedFiles = (await git(diffDir, ['diff', '--name-only', expectedHead, rebasedSha], { allowFail: true })).stdout.trim().split('\n').filter(Boolean).sort();
+    const changedFiles = await pathsBetween(diffDir, expectedHead, rebasedSha);
     const ok = await updateRefCas(repo, this.ref, squashSha, expectedHead);
     crashPoint('verify.afterPublish');
     if (!ok) return { kind: 'requeue' };
@@ -209,7 +211,7 @@ export class GitVerifierBackend implements VerifierBackend {
       const landed = await findTrailer(this.opts.repo, origin.trackingRef, TRAILER_LAUNCH, job.launchId);
       if (landed) {
         await this.fastForwardTo(remote);
-        return { kind: 'done', outcome: { kind: 'published', publishedSha: landed, verifiedSha: landed } };
+        return { kind: 'done', outcome: { kind: 'published', publishedSha: landed, verifiedSha: landed, changedFiles: await pathsOfCommit(this.opts.repo, landed) } };
       }
     }
     const local = await origin.localHead();
@@ -265,7 +267,7 @@ export class GitVerifierBackend implements VerifierBackend {
     if (!pushed.ok) return { kind: 'done', outcome: pushRequeue(origin.remote, `catch-up push of ${local}`, pushed) };
     if (own) {
       await this.syncPrimaryWorktree();
-      return { kind: 'done', outcome: { kind: 'published', publishedSha: own, verifiedSha: job.verifiedSha ?? own } };
+      return { kind: 'done', outcome: { kind: 'published', publishedSha: own, verifiedSha: job.verifiedSha ?? own, changedFiles: await pathsOfCommit(this.opts.repo, own) } };
     }
     return { kind: 'head', head: local };
   }

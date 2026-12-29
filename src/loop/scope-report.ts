@@ -19,9 +19,15 @@ export function publishJob(o: Recorder, job: VerifierJob, patch: Partial<Verifie
   });
 }
 
-/** The latest published job of each task that has files outside its scope, in publication order. */
+/** The latest published job of each task that has files outside its scope, in the order their publications were recorded. */
 export function outOfScopeReport(store: Store): Array<{ taskId: Id; files: string[] }> {
-  const latest = new Map<Id, string[] | undefined>();
-  for (const j of store.listJobs({ status: 'published' })) latest.set(j.taskId, j.outOfScopeFiles);
-  return [...latest].flatMap(([taskId, files]) => (files?.length ? [{ taskId, files }] : []));
+  const latest = new Map<Id, string>();
+  for (const j of store.listJobs({ status: 'published' })) latest.set(j.taskId, j.jobId);
+  const report = new Map<Id, string[]>();
+  for (const e of store.listEvents({ kind: 'verify.outOfScope' })) {
+    const jobId = e.payload?.['jobId'];
+    const files = e.taskId ? store.getJob(String(jobId))?.outOfScopeFiles : undefined;
+    if (e.taskId && files?.length && latest.get(e.taskId) === jobId) report.set(e.taskId, files);
+  }
+  return [...report].map(([taskId, files]) => ({ taskId, files }));
 }

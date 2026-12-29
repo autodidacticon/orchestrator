@@ -354,7 +354,7 @@ describe('origin failure paths', () => {
   it('a push that had landed before the kill is found by its trailer once origin answers, and nothing is pushed again', async () => {
     const f = fixture();
     const { verifier, KILLED } = killableVerifier(f);
-    h = await makeSlice({ graph: single('twoCommitsOneFile'), verifier, dir: f.dir, repo: f.repo, config: pushOn(f.bare) });
+    h = await makeSlice({ graph: single('twoCommitsOneFile', ', scope: ["src/**"]'), verifier, dir: f.dir, repo: f.repo, config: pushOn(f.bare) });
     const before = gitIn(f.bare, 'rev-parse', 'main');
     let killed = false;
     process.env['ORCH_CRASH_AT'] = 'verify.afterPublish';
@@ -373,7 +373,8 @@ describe('origin failure paths', () => {
     expect(gitIn(f.repo, 'rev-parse', 'main')).toBe(before);
     renameSync(away, f.bare);
     await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 30_000);
-    expect(h.store.getJob(job.jobId)).toMatchObject({ status: 'published', publishedSha: job.squashSha });
+    expect(h.store.getJob(job.jobId)).toMatchObject({ status: 'published', publishedSha: job.squashSha, outOfScopeFiles: ['T1.txt'] });
+    expect(h.store.listEvents({ kind: 'verify.outOfScope', taskId: 'T1' })).toHaveLength(1);
     expect(taskCommits(f.bare, 'T1')).toEqual([job.squashSha]);
     expect(h.orch.entry('T1').launches).toBe(1);
     // The clone may lag origin until the next job fast-forwards it; base selection already reads the publication.
@@ -617,6 +618,26 @@ describe('origin failure paths', () => {
     expect(h.store.getKv('tagPushed:MVP:1')).toBeUndefined();
   }, 60_000);
 
+  it("a job whose trailer commit is already on origin is published at it with the commit's files, by the verifier's own run", async () => {
+    const f = fixture();
+    const before = gitIn(f.repo, 'rev-parse', 'main');
+    gitIn(f.repo, 'checkout', '-q', '-b', 'task/T1/l1');
+    mkdirSync(path.join(f.repo, 'src/ui'), { recursive: true });
+    writeFileSync(path.join(f.repo, 'src/ui/b.ts'), 'b\n');
+    gitIn(f.repo, 'add', '-A');
+    gitIn(f.repo, 'commit', '-q', '-m', 'one');
+    const sealed = gitIn(f.repo, 'rev-parse', 'HEAD');
+    gitIn(f.repo, 'checkout', '-q', 'main');
+    const tree = gitIn(f.repo, 'rev-parse', `${sealed}^{tree}`);
+    const squash = gitIn(f.repo, '-c', 'user.name=o', '-c', 'user.email=o@x', 'commit-tree', tree, '-p', before, '-m', 'T1\n\nOrchestrator-Task: T1\nOrchestrator-Launch: L1');
+    gitIn(f.repo, 'push', '-q', f.bare, `${squash}:refs/heads/main`);
+    const verifier = new GitVerifierBackend({ repo: f.repo, integrationBranch: 'main', tempRoot: path.join(f.dir, 'verify'), checkCommand: 'true', checkTimeoutMs: 60_000, baselineSha: before });
+    verifier.useOrigin(new Origin({ repo: f.repo, integrationBranch: 'main', url: f.bare }));
+    const job: VerifierJob = { jobId: 'j1', taskId: 'T1', launchId: 'L1', sealedSha: sealed, baseSha: before, status: 'queued', applied: false, createdAt: 0, updatedAt: 0 };
+    const outcome = await verifier.run(job, { progress: () => undefined, summary: 'T1', publishedSince: async () => [], noChanges: false });
+    expect(outcome).toEqual({ kind: 'published', publishedSha: squash, verifiedSha: squash, changedFiles: ['src/ui/b.ts'] });
+  }, 30_000);
+
   it("a job whose own squash is the clone's tip publishes it through the catch-up push, without a rebase", async () => {
     const f = fixture();
     const before = gitIn(f.repo, 'rev-parse', 'main');
@@ -639,7 +660,7 @@ describe('origin failure paths', () => {
     const job: VerifierJob = { jobId: 'j1', taskId: 'T1', launchId: 'L1', sealedSha: sealed, baseSha: before, status: 'queued', applied: false, createdAt: 0, updatedAt: 0 };
     const progress: Array<Partial<VerifierJob>> = [];
     const outcome = await verifier.run(job, { progress: (p) => void progress.push(p), summary: 'T1', publishedSince: async () => [], noChanges: false });
-    expect(outcome).toEqual({ kind: 'published', publishedSha: squash, verifiedSha: squash });
+    expect(outcome).toEqual({ kind: 'published', publishedSha: squash, verifiedSha: squash, changedFiles: ['T1.txt'] });
     expect(progress).toEqual([]);
     expect(gitIn(f.bare, 'rev-parse', 'main')).toBe(squash);
     expect(gitIn(f.repo, 'rev-parse', 'main')).toBe(squash);

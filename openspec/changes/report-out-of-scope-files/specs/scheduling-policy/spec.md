@@ -18,3 +18,15 @@ A file path relative to the repository root SHALL match a scope glob when the wh
 #### Scenario: Directory covers its files
 - **WHEN** the scope is `src/api`
 - **THEN** `src/api/a.ts` matches
+
+#### Scenario: Bracket class
+- **WHEN** the scope is `src/[ab]*.ts`, where `[ab]` matches one listed character, `[a-c]` a range and `[!ab]` any other
+- **THEN** `src/a1.ts` matches and `src/c1.ts` does not
+
+#### Scenario: Repository root
+- **WHEN** the scope is `.`
+- **THEN** every file matches
+
+#### Scenario: Too many brace alternatives
+- **WHEN** a glob holds more than 128 brace alternatives
+- **THEN** every file matches it, so it produces no report
