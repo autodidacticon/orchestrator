@@ -31,7 +31,8 @@
   matching `verifier.protectedPaths`; nothing is published and the task stays `submitted`. For
   each entry tell the user the task, that its check passed, and the `files` that held it, then
   wait for the user. On their accept, call `accept_held` with the task: it publishes, rebased
-  and checked again first when the integration head moved meanwhile. On their reject, call
+  and checked again first when the integration head moved meanwhile, and held
+  again for another decision when that recheck gives a different protected change. On their reject, call
   `reject_held` with the task and their reason: the task fails and its next brief carries the
   reason. Do not decide for the user, and do not call the run slow or stalled.
 - **finished** true: report the final state (done tasks, milestones) and stop.

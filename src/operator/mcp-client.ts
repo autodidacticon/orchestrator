@@ -29,7 +29,7 @@ export function clampWait(ms: number | undefined): number {
 export type Until = 'question' | 'review' | 'finished' | 'stalled' | 'actionable' | 'any';
 
 const DECISION_LISTS = ['openQuestions', 'awaitingReview', 'blocked', 'stuck', 'needsConfig', 'profileHeld', 'runnerUnavailable', 'proposals', 'trackerErrors', 'heldForAccept'];
-const ACTIONABLE_EVENT_KINDS = new Set(['agent.block', 'budget.exceeded', 'graph.rejected', 'config.warning', 'operator.shutdown', 'operator.mode', 'operator.config', 'launch.failed']);
+const ACTIONABLE_EVENT_KINDS = new Set(['agent.block', 'budget.exceeded', 'graph.rejected', 'config.warning', 'operator.shutdown', 'operator.mode', 'operator.config', 'launch.failed', 'verify.held']);
 
 export function digestSatisfies(digest: Record<string, unknown>, until: Until | undefined, newEvents: number): boolean {
   switch (until) {

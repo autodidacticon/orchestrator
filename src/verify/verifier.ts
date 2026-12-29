@@ -200,7 +200,7 @@ export class GitVerifierBackend implements VerifierBackend {
   }
 
   /**
-   * The protected files the diff modifies or deletes, with a fingerprint of those changes (path, kind and both blobs),
+   * The protected files the diff modifies or deletes, with a fingerprint of those changes (path, kind, both file modes and both blobs),
    * or undefined when none holds the job. An added file never holds, because a task may add tests. An accept covers
    * exactly the changes it showed: a recheck that yields different protected changes, even at the same paths, holds
    * again with the full current list. An unreadable diff throws, so the job fails rather than publishing unchecked.

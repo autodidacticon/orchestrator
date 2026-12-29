@@ -223,4 +223,4 @@ export function claimGated<R>(o: object, launch: Launch, again: () => Promise<R>
 
 export { inScopeGlob, outOfScope, scopeGlob } from './scope-match.js';
 export { outOfScopeReport, publishJob } from './scope-report.js';
-export { acceptHeld, heldField, rejectHeld } from './held.js';
+export { acceptHeld, heldField, rejectHeld, sweepHeldRefs } from './held.js';
