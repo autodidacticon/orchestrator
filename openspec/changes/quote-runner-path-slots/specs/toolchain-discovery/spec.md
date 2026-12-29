@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Path slots reach the shell as one word
-Every runner command template's path slots, `{brief}`, `{briefJson}`, `{mcpConfig}`, `{worktree}`, a work loop's brief and agy's `{agyAddDir}`, `{agySettings}` and `{agyBrief}`, SHALL reach `/bin/sh` as one word holding the value exactly, whatever its characters and whether the template writes the slot unquoted, inside double quotes or inside single quotes. A value made only of shell-safe characters SHALL be filled as written.
+Every runner template's path slots (`{brief}`, `{briefJson}`, `{mcpConfig}`, `{worktree}`, a work loop's brief, and agy's `{agyAddDir}`, `{agySettings}` and `{agyBrief}`) SHALL reach `/bin/sh` as the value exactly, one word where words are read, whatever its characters and wherever the slot stands as `/bin/sh` reads the template: unquoted, quoted, in a `$(...)` or backquoted command, or in a here document. A value of only shell-safe characters SHALL be filled as written.
 
 #### Scenario: Data directory under a path with a space
 - **WHEN** a launch's worktree is `/Users/someone/My Projects/owner's app/.orchestrator-run/worktrees/L1` and a runner kind's default template is composed for it
@@ -10,6 +10,10 @@ Every runner command template's path slots, `{brief}`, `{briefJson}`, `{mcpConfi
 #### Scenario: Template that quotes a slot
 - **WHEN** a template writes `"{worktree}"`, `'{worktree}'` or `"{worktree}"/y` for a worktree whose path holds a space, a quote, `$`, a backtick or a backslash
 - **THEN** each argument is the path, followed by `/y` for the last, with no quote character added and nothing expanded
+
+#### Scenario: Template with here documents and command substitutions
+- **WHEN** a template has a here document whose body holds a lone `"` or `'`, writes `run\ #1` or a line continuation before a `#`, and reads the brief with `"$(cat "{brief}")"`, for a worktree whose path holds a space and a quote
+- **THEN** every slot after them gets the quotes the shell reads there, each argument is the path or the brief exactly, and a slot in a here document body reaches its program as the path
 
 #### Scenario: Ordinary path
 - **WHEN** every character of a worktree's path is a letter, a digit or one of `_@%+=:,./-`

@@ -180,6 +180,30 @@ describe('path slots reach the shell as one word', () => {
     }
   });
 
+  it('a slot after an escaped space, a line continuation, an empty slot or a here document, and one in a command substitution or a here document body, gets the quotes the shell reads there', () => {
+    const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
+    mkdirSync(path.join(odd, '.orchestrator'), { recursive: true });
+    writeFileSync(path.join(odd, '.orchestrator', 'brief.md'), 'the brief');
+    const template = [
+      "# the agent's command",
+      'prog <<EOF >&2',
+      'say "it\'s',
+      'EOF',
+      ": {none}#c it's",
+      'prog --label=run\\ #1 \\ #2 --tag=a\\',
+      '#b "$(cat "{brief}")" "`cat "{brief}"`" {worktree} <<EOF \\',
+      "#c it's",
+      '{worktree} costs \\$1',
+      'EOF',
+    ].join('\n');
+    const quotedDelimiter = "prog {worktree} <<'EOF'\n{worktree} costs $1\nEOF";
+    for (const wt of [worktree, odd]) {
+      const slots = { ...fixedSlots({ ...launch, worktree: wt }), none: '' };
+      expect(shellArgs(substitute(template, slots), dir)).toEqual({ args: ['--label=run #1', ' #2', '--tag=a#b', 'the brief', 'the brief', wt], stdin: `${wt} costs $1\n` });
+      expect(shellArgs(substitute(quotedDelimiter, slots), dir)).toEqual({ args: [wt], stdin: `${wt} costs $1\n` });
+    }
+  });
+
   it('a path of shell-safe characters is filled as written', () => {
     const plain = { ...launch, worktree: '/srv/orch-run/worktrees/L1' };
     expect(substitute('prog --mcp-config {mcpConfig} -C "{worktree}" < {brief}', fixedSlots(plain))).toBe('prog --mcp-config /srv/orch-run/worktrees/L1/.orchestrator/mcp.json -C "/srv/orch-run/worktrees/L1" < /srv/orch-run/worktrees/L1/.orchestrator/brief.md');

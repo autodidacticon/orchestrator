@@ -32,7 +32,8 @@ export function checkCommandPatterns(checkCommand: string | undefined): string[]
   return out;
 }
 
-function substitutionEnd(s: string, i: number): number {
+/** The index just past the `)` that closes a `$(` whose text starts at `i`, or the string's length when none does. */
+export function substitutionEnd(s: string, i: number): number {
   let depth = 1;
   let quote: string | undefined;
   for (; i < s.length; i++) {
@@ -47,7 +48,8 @@ function substitutionEnd(s: string, i: number): number {
   return s.length;
 }
 
-function backtickEnd(s: string, i: number): number {
+/** The index just past the backquote that closes one whose text starts at `i`, or the string's length when none does. */
+export function backtickEnd(s: string, i: number): number {
   for (; i < s.length; i++) {
     if (s[i] === '\\') i++;
     else if (s[i] === '`') return i + 1;
@@ -55,7 +57,43 @@ function backtickEnd(s: string, i: number): number {
   return s.length;
 }
 
-function heredocsEnd(s: string, i: number, docs: readonly { word: string; strip: boolean }[]): number {
+/** A here document's delimiter: `strip` for `<<-`, and `quoted` when any of the word is quoted, so its body is not expanded. */
+export interface Heredoc {
+  word: string;
+  strip: boolean;
+  quoted: boolean;
+}
+
+/** The here document operator (`<<` or `<<-` and its delimiter word) at `i`, and the index just past it. */
+export function heredocOperator(s: string, i: number): { doc: Heredoc; end: number } {
+  let j = i + 2;
+  const strip = s[j] === '-';
+  if (strip) j++;
+  while (s[j] === ' ' || s[j] === '\t') j++;
+  let word = '';
+  let quoted = false;
+  while (j < s.length && !/[\s;&|<>()]/.test(s[j] as string)) {
+    const w = s[j] as string;
+    if (w === "'" || w === '"') {
+      const close = s.indexOf(w, j + 1);
+      const stop = close < 0 ? s.length : close;
+      word += s.slice(j + 1, stop);
+      quoted = true;
+      j = stop + 1;
+    } else if (w === '\\') {
+      word += s[j + 1] ?? '';
+      quoted = true;
+      j += 2;
+    } else {
+      word += w;
+      j++;
+    }
+  }
+  return { doc: { word, strip, quoted }, end: j };
+}
+
+/** The index just past the delimiter line of the last of `docs`, whose bodies start at `i`, or the string's length. */
+export function heredocsEnd(s: string, i: number, docs: readonly Heredoc[]): number {
   for (const doc of docs) {
     while (i < s.length) {
       const nl = s.indexOf('\n', i);
@@ -73,7 +111,7 @@ function splitCommands(s: string): string[] {
   let inner: string[] = [];
   let cur = '';
   let quote: string | undefined;
-  let heredocs: { word: string; strip: boolean }[] = [];
+  let heredocs: Heredoc[] = [];
   const flush = () => {
     let seg = cur.trim();
     if (/^\{(\s|$)/.test(seg)) seg = seg.slice(1).trim();
@@ -117,29 +155,10 @@ function splitCommands(s: string): string[] {
       cur += '<<<';
       i += 2;
     } else if (c === '<' && next === '<') {
-      let j = i + 2;
-      const strip = s[j] === '-';
-      if (strip) j++;
-      while (s[j] === ' ' || s[j] === '\t') j++;
-      let word = '';
-      while (j < s.length && !/[\s;&|<>()]/.test(s[j] as string)) {
-        const w = s[j] as string;
-        if (w === "'" || w === '"') {
-          const close = s.indexOf(w, j + 1);
-          const stop = close < 0 ? s.length : close;
-          word += s.slice(j + 1, stop);
-          j = stop + 1;
-        } else if (w === '\\') {
-          word += s[j + 1] ?? '';
-          j += 2;
-        } else {
-          word += w;
-          j++;
-        }
-      }
-      if (word) heredocs.push({ word, strip });
-      cur += s.slice(i, j);
-      i = j - 1;
+      const { doc, end } = heredocOperator(s, i);
+      if (doc.word) heredocs.push(doc);
+      cur += s.slice(i, end);
+      i = end - 1;
     } else if (c === '\n' && heredocs.length) {
       flush();
       i = heredocsEnd(s, i + 1, heredocs) - 1;

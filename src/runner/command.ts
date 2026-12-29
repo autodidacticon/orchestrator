@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
+import { backtickEnd, type Heredoc, heredocOperator, heredocsEnd, substitutionEnd } from './shell-patterns.js';
 
 export const ALLOWED_TOOLS_SLOT = '{allowedTools}';
 export const MODEL_SLOT = '{model}';
@@ -93,17 +94,33 @@ export function shellWord(word: string): ShellWord {
 /** The characters a word may hold and still stay one word unquoted, as Python's `shlex.quote` leaves them. */
 const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
-type QuoteState = 'unquoted' | 'single' | 'double' | 'comment';
+/** Where a slot stands: `heredoc` is an expanded here document body, `literal` one whose delimiter is quoted. */
+type QuoteState = 'unquoted' | 'single' | 'double' | 'comment' | 'heredoc' | 'literal';
 
 function fillWord(word: string, state: QuoteState): string {
-  if (state === 'single') return word.replace(/'/g, `'\\''`);
-  if (state === 'double') return word.replace(/[\\"$`]/g, '\\$&');
-  return SHELL_SAFE_WORD.test(word) ? word : shQuote(word);
+  switch (state) {
+    case 'single':
+      return word.replace(/'/g, `'\\''`);
+    case 'double':
+      return word.replace(/[\\"$`]/g, '\\$&');
+    case 'heredoc':
+      return word.replace(/[\\$`]/g, '\\$&');
+    case 'literal':
+      return word;
+    case 'unquoted':
+    case 'comment':
+      return SHELL_SAFE_WORD.test(word) ? word : shQuote(word);
+  }
+}
+
+/** A backquoted command loses one backslash before a backslash, a backquote and `$` before its shell reads it. */
+function backquoted(filled: string): string {
+  return filled.replace(/[\\`$]/g, '\\$&');
 }
 
 const SLOT = /\{(\w+)\}/y;
-/** The characters after which a `#` starts a comment, since it begins a word there. */
-const ENDS_A_WORD = new Set([' ', '\t', '\n', ';', '&', '|', '(', ')']);
+/** The characters that end a word, so a `#` after one starts a comment. */
+const ENDS_A_WORD = /[ \t\n;&|()<>]/;
 
 /**
  * Fill a template's `{name}` slots from `vars`; a slot with no value is left as written. Every runner and the remote
@@ -111,40 +128,89 @@ const ENDS_A_WORD = new Set([' ', '\t', '\n', ';', '&', '|', '(', ')']);
  *
  * A string value is pasted as written. A `ShellWord` reaches `/bin/sh` as one word whatever its characters, escaped for
  * the quotes the slot stands in: unquoted it is single-quoted unless every character is shell-safe (so an ordinary path
- * composes exactly as before); inside double quotes a backslash, `"`, `$` and a backtick are escaped; inside single
- * quotes each `'` closes, escapes and reopens the quote. A template may therefore write `{brief}`, `"{brief}"` or
- * `'{brief}'`. The template is read as POSIX sh reads quotes: single and double quotes, backslash escapes and `#`
- * comments. A slot inside a command substitution, a here document or a nested shell's string is escaped for the quotes
- * around it in this template, not for that inner shell.
+ * composes exactly as before); inside double quotes a backslash, `"`, `$` and a backquote are escaped; inside single
+ * quotes each `'` closes, escapes and reopens the quote; in a here document body a backslash, `$` and a backquote are
+ * escaped, or nothing when its delimiter is quoted. A template may therefore write `{brief}`, `"{brief}"` or
+ * `'{brief}'`. The template is read as POSIX sh reads it: quotes, backslash escapes and line continuations, `#`
+ * comments, here documents, and `$(...)` and backquoted commands, whose text starts unquoted for the shell they run in.
+ * A slot inside a string another shell reads, such as `sh -c "..."`, is escaped for this template's quotes only.
  * See specs/toolchain-discovery "Path slots reach the shell as one word".
  */
 export function substitute(template: string, vars: Readonly<Record<string, SlotValue>>): string {
+  return fill(template, vars, 'unquoted', (filled) => filled);
+}
+
+/** `substitute` for `text` read from `start`; `layer` escapes a filled word for the backquotes around `text`. */
+function fill(text: string, vars: Readonly<Record<string, SlotValue>>, start: QuoteState, layer: (filled: string) => string): string {
   let out = '';
-  let state: QuoteState = 'unquoted';
+  let state = start;
+  let wordStart = true;
+  let heredocs: Heredoc[] = [];
   let i = 0;
-  while (i < template.length) {
-    const ch = template[i]!;
+  while (i < text.length) {
+    const ch = text[i]!;
+    const next = text[i + 1];
     if (ch === '{') {
       SLOT.lastIndex = i;
-      const m = SLOT.exec(template);
+      const m = SLOT.exec(text);
       const value = m && Object.hasOwn(vars, m[1]!) ? vars[m[1]!] : undefined;
       if (m && value !== undefined) {
-        out += typeof value === 'string' ? value : fillWord(value.word, state);
+        const filled = typeof value === 'string' ? value : layer(fillWord(value.word, state));
+        if (filled) wordStart = ENDS_A_WORD.test(filled.at(-1)!);
+        out += filled;
         i += m[0].length;
         continue;
       }
     }
-    if (ch === '\\' && (state === 'unquoted' || state === 'double') && i + 1 < template.length && template[i + 1] !== '{') {
-      out += template.slice(i, i + 2);
+    const expands = state === 'unquoted' || state === 'double' || state === 'heredoc';
+    if (expands && ch === '\\' && next !== undefined && next !== '{') {
+      if (next !== '\n') wordStart = false;
+      out += ch + next;
       i += 2;
+      continue;
+    }
+    if (expands && (ch === '`' || (ch === '$' && next === '('))) {
+      const backquote = ch === '`';
+      const open = backquote ? 1 : 2;
+      const end = backquote ? backtickEnd(text, i + 1) : substitutionEnd(text, i + 2);
+      const close = end > i + open && text[end - 1] === (backquote ? '`' : ')') ? end - 1 : end;
+      const inner = backquote ? (filled: string) => layer(backquoted(filled)) : layer;
+      out += text.slice(i, i + open) + fill(text.slice(i + open, close), vars, 'unquoted', inner) + text.slice(close, end);
+      wordStart = false;
+      i = end;
+      continue;
+    }
+    if (state === 'unquoted' && ch === '<' && next === '<' && text[i + 2] !== '<') {
+      const { doc, end } = heredocOperator(text, i);
+      if (doc.word) heredocs.push(doc);
+      out += text.slice(i, end);
+      wordStart = false;
+      i = end;
+      continue;
+    }
+    if (ch === '\n' && heredocs.length && (state === 'unquoted' || state === 'comment')) {
+      out += ch;
+      i++;
+      for (const doc of heredocs) {
+        const end = heredocsEnd(text, i, [doc]);
+        out += fill(text.slice(i, end), vars, doc.quoted ? 'literal' : 'heredoc', layer);
+        i = end;
+      }
+      heredocs = [];
+      state = 'unquoted';
+      wordStart = true;
       continue;
     }
     if (state === 'unquoted') {
       if (ch === "'") state = 'single';
       else if (ch === '"') state = 'double';
-      else if (ch === '#' && (i === 0 || ENDS_A_WORD.has(template[i - 1]!))) state = 'comment';
-    } else if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'comment' && ch === '\n')) {
+      else if (ch === '#' && wordStart) state = 'comment';
+      wordStart = ENDS_A_WORD.test(ch);
+    } else if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"')) {
       state = 'unquoted';
+    } else if (state === 'comment' && ch === '\n') {
+      state = 'unquoted';
+      wordStart = true;
     }
     out += ch;
     i++;
