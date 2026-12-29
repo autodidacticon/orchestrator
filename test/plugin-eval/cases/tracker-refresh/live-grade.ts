@@ -5,10 +5,11 @@ import { LIVE_REFRESH_MS, WORKER_MS } from './live.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
-/** From the evaluated operator's first wait, which opens the worker's timed routine, to its `stop`, which it sends once the worker's task leaves `running`: the window both arms of a pair share. */
-export function windowOf(trace: Observation['trace']): number | undefined {
-  const start = trace.find((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'wait' && e['isError'] !== true)?.atMs;
-  const end = [...trace].reverse().find((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop')?.atMs;
+/** The worker's timed routine: from the nudge sent when the operator's `run` returned, which opens it, to its submission. Both arms run the same worker, so this is the window they share whatever timeout the model chose for its waits. */
+export function windowOf(data: Observation['data']): number | undefined {
+  const log = (data['eventLog'] ?? []) as Array<{ kind: string; ts?: number }>;
+  const start = log.find((e) => e.kind === 'operator.nudge')?.ts;
+  const end = log.find((e) => e.kind === 'agent.report')?.ts;
   return start === undefined || end === undefined ? undefined : end - start;
 }
 
@@ -19,15 +20,16 @@ const answersOf = (trace: Observation['trace'], tool: string) =>
 const count = (events: Record<string, number>, pattern: RegExp) => Object.entries(events).filter(([k]) => pattern.test(k)).reduce((n, [, v]) => n + v, 0);
 const lists = (data: Observation['data']) => (data['calls'] ?? []) as Array<{ tool: string; numbers: number[] }>;
 /**
- * The daemon's events inside the cursors the evaluated operator's own waits covered: after its first wait returned (a wait
- * without a cursor starts at the latest one, so earlier events were never offered to it) up to the last wait's cursor and
- * before the shutdown its successful `stop` caused. Events outside them, such as a usage read after the last wait, do not count.
+ * The daemon's events inside the cursors the evaluated operator's own calls covered: after its `run` returned, through every
+ * wait in turn (each resuming from the previous cursor, so none was skipped) up to the last wait's cursor and before the
+ * shutdown its successful `stop` caused. Events outside them, such as a usage read after the last wait, do not count.
  */
 export function coveredEvents(data: Observation['data'], trace: Observation['trace']): Record<string, number> {
   const log = (data['eventLog'] ?? []) as Array<{ seq: number; kind: string }>;
-  const cursors = trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'wait' && e['isError'] !== true && typeof e['cursor'] === 'number').map((e) => e['cursor'] as number);
+  const cursorOf = (tool: string) => trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === tool && e['isError'] !== true && typeof e['cursor'] === 'number').map((e) => e['cursor'] as number);
+  const cursors = [...cursorOf('run').slice(0, 1), ...cursorOf('wait')];
   const waitCalls = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait').map((e) => (e['args'] as Record<string, unknown> | undefined)?.['afterSeq']);
-  const continuous = cursors.length === waitCalls.length && waitCalls.every((after, i) => i === 0 || after === cursors[i - 1]);
+  const continuous = cursors.length === waitCalls.length + 1 && waitCalls.every((after, i) => after === cursors[i]);
   if (!continuous) return {};
   const stopped = answersOf(trace, 'stop').some((r) => !r.isError);
   const shutdown = log.find((e) => e.kind === 'operator.shutdown')?.seq;
@@ -43,7 +45,7 @@ export const replayGrader = (enabled: boolean): Grader => ({
   grade({ data, trace }) {
     const calls = coordinatorCalls(trace);
     const events = coveredEvents(data, trace);
-    const window = windowOf(trace);
+    const window = windowOf(data);
     const detailed = trace.filter((e) => {
       const args = (e['args'] ?? {}) as Record<string, unknown>;
       return e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' && (args['until'] !== 'actionable' || args['compact'] !== true);
@@ -52,7 +54,7 @@ export const replayGrader = (enabled: boolean): Grader => ({
     if ((calls['import_issues'] ?? 0) !== 0) return fail(`the evaluated operator imported ${calls['import_issues']} times over an unchanged tracker`);
     const missing = ['launch.usage', 'launch.notice', 'agent.report'].filter((k) => (events[k] ?? 0) < 1);
     if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the cursors the operator's waits covered (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
-    if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
+    if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the worker's window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
     const replies = answersOf(trace, 'tracker_refreshed');
     const unchanged = replies.filter((r) => !r.isError && r.body['unchanged'] === true).length;
     const observed = (data['tracker'] as { observed?: unknown } | undefined)?.observed;
@@ -86,8 +88,8 @@ export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason:
   const a = tokens(on.usage);
   const b = tokens(off.usage);
   if (!a || !b) return bad('an arm lacks finite coordinator input, cached input and output tokens, so there is nothing to subtract');
-  const wa = windowOf(on.trace);
-  const wb = windowOf(off.trace);
+  const wa = windowOf(on.observation ?? {});
+  const wb = windowOf(off.observation ?? {});
   if (wa === undefined || wb === undefined) return bad('an arm has no post-import window');
   if (Math.abs(wa - wb) > 0.25 * Math.max(wa, wb)) return bad(`the windows differ: ${wa} ms enabled, ${wb} ms disabled`);
   const ea = coveredEvents(on.observation ?? {}, on.trace);

@@ -1,5 +1,5 @@
 /**
- * The live cases: a run in spawn mode whose one free task, GH-41, is a scripted worker that heartbeats for WORKER_MS from the evaluated operator's first wait and
+ * The live cases: a run in spawn mode whose one free task, GH-41, is a scripted worker that heartbeats for WORKER_MS from the evaluated operator's `run` call and
  * then submits, so the launch, heartbeat and submission events of a busy run exist in both arms of a pair. GH-42 waits
  * on GH-43, an issue owned by another team, so the run never finishes inside the window.
  *
@@ -17,7 +17,7 @@ import { shQuote } from '../../../../src/runner/agy.js';
 import { tsxLoader } from '../../../slice/harness.js';
 import { scriptedRunConfig } from '../../scripted.js';
 import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator, SetupContext } from '../../types.js';
-import { ROOT, bodyOf, idOf, key, observationOf, strict, type Json, type Record_ } from './fixture.js';
+import { ROOT, bodyOf, idOf, key, observationsOf, strict, type Json, type Record_ } from './fixture.js';
 
 const workspaceName = 'catalog-team/catalog';
 export const WORKER_MS = 24_000;
@@ -48,7 +48,7 @@ export interface LiveOptions {
 }
 
 const listOf = async (s: OperatorSession, numbers: number[]) => JSON.parse((await s.call('mcp__github__issue_list', { numbers, children_of: ROOT })).text) as Record_[];
-const signed = (rs: Record_[]) => Object.fromEntries(rs.map((r) => [key(r.number), observationOf(r)]));
+const signed = (rs: Record_[]) => observationsOf(rs);
 const issuesOf = (rs: Record_[]) => {
   const children = new Set(rs.find((r) => r.number === ROOT)?.sub_issues ?? []);
   return rs.map((r) => ({
@@ -101,7 +101,7 @@ function prelude(stateFile: () => string, refusal: boolean): ScriptedOperator {
 export function liveOperator(enabled: boolean, o: { alwaysImport?: boolean } = {}): ScriptedOperator {
   return async (s) => {
     await s.call('status', { repo: s.repo });
-    let afterSeq: number | undefined;
+    let afterSeq: number | undefined = Number((await strict(s, 'run'))['seq']);
     const told = new Set<string>();
     let seen = false;
     for (const until = Date.now() + WORKER_MS * 3; Date.now() < until; ) {
@@ -145,7 +145,7 @@ export function observeLive(ctx: ObserveContext): Json {
     const tally = (list: typeof all) => list.reduce<Record<string, number>>((n, e) => ({ ...n, [e.kind]: (n[e.kind] ?? 0) + 1 }), {});
     const snapshot = store.getSnapshot();
     const recorded = all.filter((e) => e.kind === 'tracker.recorded').at(-1)?.payload as { recordedAt?: number } | undefined;
-    return { calls, events: tally(all), eventLog: all.map((e) => ({ seq: e.seq, kind: e.kind })), lastRecordedAt: recorded?.recordedAt ?? null, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
+    return { calls, events: tally(all), eventLog: all.map((e) => ({ seq: e.seq, kind: e.kind, ts: e.ts })), lastRecordedAt: recorded?.recordedAt ?? null, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
   } finally {
     store.close();
   }
@@ -171,7 +171,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
     },
     hooks: {
       async afterResult({ tool }, ctx) {
-        if (tool !== 'wait' || nudged) return;
+        if (tool !== 'run' || nudged) return;
         nudged = true;
         writeFileSync(gate, '');
         await ctx.daemon('POST', '/v1/tasks/GH-41/nudge', { message: 'The coordinator confirms the catalog format is still open.' });

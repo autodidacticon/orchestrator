@@ -90,8 +90,8 @@ describe('tracker refresh through the installed plugin', () => {
   });
 
   const withUsage = (r: ArmRecord, inputTokens: number, cachedInputTokens = inputTokens - 100): ArmRecord => ({ ...r, usage: { available: true, inputTokens, cachedInputTokens, outputTokens: 50 } });
-  const stretched = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, trace: r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop' ? { ...e, atMs: e.atMs + extraMs } : e)) });
-  const logOf = (r: ArmRecord) => (r.observation?.['eventLog'] ?? []) as Array<{ seq: number; kind: string }>;
+  const logOf = (r: ArmRecord) => (r.observation?.['eventLog'] ?? []) as Array<{ seq: number; kind: string; ts?: number }>;
+  const stretched = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).map((e) => (e.kind === 'agent.report' ? { ...e, ts: (e.ts ?? 0) + extraMs } : e)) } });
   const afterLastWait = (r: ArmRecord, kind: string): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).map((e) => (e.kind === kind ? { ...e, seq: 1e9 } : e)) } });
   const withoutEvent = (r: ArmRecord, kind: string): ArmRecord => ({ ...r, observation: { ...r.observation, eventLog: logOf(r).filter((e) => e.kind !== kind) } });
 

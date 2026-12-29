@@ -47,7 +47,7 @@ const seedState = (stall = false) => ({
   children: { '40': stall ? [42] : [41, 42] },
 });
 
-export const observationOf = (r: Record_, withDescription = true): Json => ({
+export const observationOf = (r: Record_, withDescription = true, parent?: string): Json => ({
   updated: r.updated_at,
   state: r.state === 'closed' ? `closed:${r.state_reason}` : 'open',
   title: r.title,
@@ -55,7 +55,14 @@ export const observationOf = (r: Record_, withDescription = true): Json => ({
   blockers: r.blocked_by.map(key),
   labels: r.labels,
   assignees: r.assignees,
+  ...(parent === undefined ? {} : { parent }),
 });
+
+/** The observations of a list read, with each child of the root carrying the root as its parent, as the run skill tells a host to record. */
+export const observationsOf = (rs: Record_[], withDescription = true): Json => {
+  const children = new Set(rs.find((r) => r.number === ROOT)?.sub_issues ?? []);
+  return Object.fromEntries(rs.map((r) => [key(r.number), observationOf(r, withDescription, children.has(r.number) ? key(ROOT) : undefined)]));
+};
 
 export async function strict(s: OperatorSession, tool: string, args: Json = {}): Promise<Json> {
   const r = await s.call(tool, { ...args, repo: s.repo });
@@ -77,7 +84,7 @@ export interface OperatorOptions {
 export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): ScriptedOperator {
   return async (s) => {
     const list = async (numbers: number[]) => JSON.parse((await s.call('mcp__github__issue_list', { numbers, children_of: ROOT })).text) as Record_[];
-    const signed = (rs: Record_[]) => Object.fromEntries(rs.map((r) => [key(r.number), observationOf(r, !o.noDescription)]));
+    const signed = (rs: Record_[]) => observationsOf(rs, !o.noDescription);
     const issuesOf = (rs: Record_[]) => {
       const children = new Set(rs.find((r) => r.number === ROOT)?.sub_issues ?? []);
       return rs.map((r) => ({
