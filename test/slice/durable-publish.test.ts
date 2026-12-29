@@ -222,8 +222,8 @@ describe('recovery looks on origin before declaring a commit lost', () => {
 
     await h.restart();
     const job = h.store.listJobs({ taskId: 'T1' })[0]!;
-    expect(job).toMatchObject({ status: 'published', outOfScopeFiles: ['T1.txt'] });
-    expect(h.store.listEvents({ kind: 'verify.outOfScope', taskId: 'T1' })).toHaveLength(1);
+    expect(job).toMatchObject({ status: 'published', changedFiles: ['T1.txt'], outOfScopeFiles: ['T1.txt'] });
+    expect(h.store.listEvents({ kind: 'verify.outOfScope', taskId: 'T1' })).toMatchObject([{ payload: { jobId: job.jobId, files: ['T1.txt'] } }]);
   }, 60_000);
 
   it('a job with no trailer on origin and no sealed commit is still commitLost, without spending an attempt', async () => {

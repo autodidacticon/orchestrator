@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { pathsBetween } from '../../src/workspace/git.js';
-import { gitIn, makeRepo, makeSlice, type SliceHarness } from './harness.js';
+import { gitIn, makeRepo, makeSlice, tsxLoader, type SliceHarness } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let h: SliceHarness | undefined;
@@ -31,11 +31,11 @@ const get = async (h: SliceHarness, route: string) => {
 async function waitDigest(h: SliceHarness): Promise<Record<string, unknown>> {
   const home = mkdtempSync(path.join(tmpdir(), 'orch-out-of-scope-mcp-'));
   scratch.push(home);
-  const launcher = path.resolve(here, '../../hosts/codex/bin/orchestrator.mjs');
+  const entry = path.resolve(here, '../../src/operator/mcp.ts');
   const env = { ...(process.env as Record<string, string>), ORCH_HOME: home, ORCH_URL: h.orch.apiBaseUrl!, ORCH_REMOTE: '1' };
   const client = new Client({ name: 'out-of-scope-test', version: '0' });
   try {
-    await client.connect(new StdioClientTransport({ command: 'node', args: [launcher, 'mcp'], env, stderr: 'pipe' }));
+    await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, entry], env, stderr: 'pipe' }));
     const res = await client.callTool({ name: 'wait', arguments: { until: 'any', afterSeq: 0, timeoutMs: 0 } });
     const body = JSON.parse((res as { content: Array<{ text: string }> }).content[0]!.text) as { digest: Record<string, unknown> };
     return body.digest;
