@@ -8,7 +8,7 @@ Under `verifier.mode: remote`, cancelling a `submitted` task SHALL also drop, in
 - **THEN** the job is `dropped` and applied, the daemon's wait for it ends with nothing recorded, the verifier's heartbeat and result with the job's token are answered 401, and the integration branch does not move
 
 #### Scenario: Job with a stored result
-- **WHEN** the daemon runs with `verifier.mode: remote` and a `submitted` task is cancelled while its offered job holds a stored `verified` result
+- **WHEN** the daemon runs with `verifier.mode: remote` and a `submitted` task is cancelled while its offered job holds a stored `verified` result that changes no protected file
 - **THEN** the job is not dropped, it is published, and its outcome is applied without a transition, so the task stays `cancelled`
 
 #### Scenario: Stored result that holds

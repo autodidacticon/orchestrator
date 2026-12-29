@@ -320,7 +320,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool('unblock', { description: 'Return a blocked task to unstarted, optionally with an answer or accepting a remediation candidate.', inputSchema: { ...task, answer: z.string().optional(), acceptCandidate: z.boolean().optional() } }, async (a, c) =>
     guarded(() => c.call('POST', `/v1/tasks/${encodeURIComponent(a.task)}/unblock`, { answer: a.answer, acceptCandidate: a.acceptCandidate ?? false })),
   );
-  tool('accept_held', { description: 'Accept a submitted task whose green job is held because its diff modifies or deletes a file matching verifier.protectedPaths (digest.heldForAccept names the task and the files). The job publishes; when the integration head moved while it was held it is rebased and checked again first.', inputSchema: { ...task } }, async (a, c) =>
+  tool('accept_held', { description: 'Accept a submitted task whose green job is held because its diff modifies or deletes a file matching verifier.protectedPaths (digest.heldForAccept names the task and the files). The job publishes; when the integration head moved while it was held it is rebased and checked again first, and a recheck that gives a different protected change holds it again for another decision.', inputSchema: { ...task } }, async (a, c) =>
     guarded(() => c.call('POST', `/v1/tasks/${encodeURIComponent(a.task)}/accept-held`)),
   );
   tool('reject_held', { description: 'Reject a held job with a reason: the task fails and its next brief carries the reason.', inputSchema: { ...task, reason: z.string() } }, async (a, c) =>
