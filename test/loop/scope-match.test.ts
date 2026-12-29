@@ -111,8 +111,11 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/p/q/x.ts', globstars)).toBe(true);
     expect(inScopeGlob('src/x.ts', globstars)).toBe(true);
     expect(inScopeGlob('src/px.ts', globstars)).toBe(false);
-    const manyFiles = Array.from({ length: 200 }, (_, i) => `src/p${i}/q/x.ts`);
-    expect(manyFiles.filter((f) => inScopeGlob(f, globstars))).toHaveLength(200);
+    const inside = Array.from({ length: 200 }, (_, i) => `src/p${i}/q/x.ts`);
+    const outside = Array.from({ length: 200 }, (_, i) => `lib/p${i}/q/x.ts`);
+    const classifyStarted = Date.now();
+    expect(outOfScope([...inside, ...outside], [globstars])).toEqual(outside);
+    expect(Date.now() - classifyStarted).toBeLessThan(5000);
     const wideTails = `{${'**,'.repeat(20_000)}api}{${Array.from({ length: 20_000 }, (_, i) => `/d${i}`).join(',')}}`;
     expect(inScopeGlob('p/q/d19999', wideTails)).toBe(true);
     expect(inScopeGlob('p/q/e', wideTails)).toBe(false);
