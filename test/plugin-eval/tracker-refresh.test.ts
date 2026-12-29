@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import idleCase from './cases/tracker-refresh-idle/case.js';
 import idleOffCase from './cases/tracker-refresh-idle-off/case.js';
 import refusalCase from './cases/tracker-refresh-refusal/case.js';
@@ -71,51 +71,58 @@ describe('tracker refresh through the installed plugin', () => {
   }, 120_000);
 
   const arms = new Map<string, Awaited<ReturnType<typeof attempt>>>();
-  it.each([[replayCase.id], [replayOffCase.id]])('the live replay case %s passes for an operator that imports nothing over the unchanged tracker', async (id) => {
-    const record = await attempt(id);
-    expect(record.outcome, record.reason).toBe('passed');
-    arms.set(id, record);
-  }, 120_000);
+  beforeAll(async () => {
+    for (const id of [replayCase.id, replayOffCase.id, refusalCase.id]) arms.set(id, await attempt(id));
+  }, 300_000);
+  const arm = (id: string) => arms.get(id) as ArmRecord & { outcome: string; reason: string };
+
+  it.each([[replayCase.id], [replayOffCase.id]])('the live replay case %s passes for an operator that imports nothing over the unchanged tracker', (id) => {
+    expect(arm(id).outcome, arm(id).reason).toBe('passed');
+  });
 
   it('the live replay case rejects an operator that imports at every refresh', async () => {
     const record = await attempt(replayCase.id, liveOperator(true, { alwaysImport: true }));
     expect(record.outcome).toBe('failed');
   }, 120_000);
 
-  it('the live refusal case passes when a blocker added to a running task is refused with depsChangedStarted and reported once across several refreshes', async () => {
-    const record = await attempt(refusalCase.id);
-    expect(record.outcome, record.reason).toBe('passed');
-    arms.set(refusalCase.id, record);
-  }, 120_000);
-
-  const withUsage = (r: ArmRecord, inputTokens: number): ArmRecord => ({ ...r, usage: { available: true, inputTokens, cachedInputTokens: inputTokens - 100, outputTokens: 50 } });
-  const stretched = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, trace: r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop' ? { ...e, atMs: e.atMs + extraMs } : e)) });
-
-  it('subtracts a matched pair and rejects arms with no coordinator tokens, unequal windows or unequal routine events', () => {
-    const on = arms.get(replayCase.id) as ArmRecord;
-    const off = arms.get(replayOffCase.id) as ArmRecord;
-    const ok = comparePair(withUsage(on, 1500), withUsage(off, 1000));
-    expect(ok).toMatchObject({ ok: true, tokens: { input: 500, cached: 500, output: 0 } });
-    expect(comparePair(on, off)).toMatchObject({ ok: false, reason: expect.stringContaining('no usable coordinator tokens') });
-    expect(comparePair(withUsage(stretched(on, 15_000), 1500), withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('windows differ') });
-    const fewerNudges = { ...off, observation: { ...off.observation, events: { ...(off.observation?.['events'] as object), 'launch.notice': 0 } } };
-    expect(comparePair(withUsage(on, 1500), withUsage(fewerNudges, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('launch.notice') });
+  it('the live refusal case passes when a blocker added to a running task is refused with depsChangedStarted and reported once across several refreshes', () => {
+    expect(arm(refusalCase.id).outcome, arm(refusalCase.id).reason).toBe('passed');
   });
 
-  it('the replay grader rejects a refresh the daemon did not answer as unchanged', async () => {
-    const on = arms.get(replayCase.id) as ArmRecord;
-    const observation = { caseId: replayCase.id, data: on.observation ?? {}, tools: [] };
+  const withUsage = (r: ArmRecord, inputTokens: number, cachedInputTokens = inputTokens - 100): ArmRecord => ({ ...r, usage: { available: true, inputTokens, cachedInputTokens, outputTokens: 50 } });
+  const stretched = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, trace: r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop' ? { ...e, atMs: e.atMs + extraMs } : e)) });
+  const windowed = (r: ArmRecord, kind: string, n: number): ArmRecord => ({ ...r, observation: { ...r.observation, windowEvents: { ...(r.observation?.['windowEvents'] as object), [kind]: n } } });
+
+  it('subtracts a matched pair with both input and uncached input, and rejects missing cache accounting, no tokens, unequal windows or unequal routine events', () => {
+    const on = arm(replayCase.id);
+    const off = arm(replayOffCase.id);
+    expect(comparePair(withUsage(on, 1500), withUsage(off, 1000))).toMatchObject({ ok: true, tokens: { input: 500, cached: 500, uncached: 0, output: 0 } });
+    expect(comparePair(withUsage(on, 1800, 1000), withUsage(off, 1000, 900))).toMatchObject({ ok: true, tokens: { input: 800, cached: 100, uncached: 700 } });
+    expect(comparePair(on, off)).toMatchObject({ ok: false, reason: expect.stringContaining('lacks finite coordinator') });
+    const noCache = { ...withUsage(on, 1500), usage: { available: true as const, inputTokens: 1500, outputTokens: 50 } };
+    expect(comparePair(noCache, withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('lacks finite coordinator') });
+    expect(comparePair(withUsage(stretched(on, 15_000), 1500), withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('windows differ') });
+    expect(comparePair(withUsage(on, 1500), withUsage(windowed(off, 'launch.notice', 0), 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('launch.notice') });
+  });
+
+  it('the replay grader rejects a refresh the daemon did not answer as unchanged and routine events outside the measured window', async () => {
+    const on = arm(replayCase.id);
+    const observation = { caseId: replayCase.id, data: on.observation ?? {}, trace: on.trace, tools: [] };
+    expect((await replayGrader(true).grade(observation)).pass).toBe(true);
     const unanswered = on.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' ? { ...e, result: { ok: true, unchanged: false, changed: ['GH-41'] } } : e));
     expect((await replayGrader(true).grade({ ...observation, trace: unanswered })).pass).toBe(false);
-    expect((await replayGrader(true).grade({ ...observation, trace: on.trace })).pass).toBe(true);
+    for (const kind of ['launch.usage', 'launch.notice']) expect((await replayGrader(true).grade({ ...observation, data: windowed(on, kind, 0).observation ?? {} })).pass, kind).toBe(false);
   });
 
-  it('the refusal grader rejects a reload the daemon accepted and a graph revision that moved', async () => {
-    const r = arms.get(refusalCase.id) as ArmRecord;
+  it('the refusal grader rejects a reload the daemon accepted, a graph revision that moved, and no completed interval after the refusal', async () => {
+    const r = arm(refusalCase.id);
     const observation = { caseId: refusalCase.id, data: r.observation ?? {}, trace: r.trace, tools: [] };
     expect((await refusalGrader.grade(observation)).pass).toBe(true);
     const accepted = r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues' ? { ...e, result: { ...(e['result'] as object), accepted: true } } : e));
     expect((await refusalGrader.grade({ ...observation, trace: accepted })).pass).toBe(false);
     expect((await refusalGrader.grade({ ...observation, data: { ...observation.data, graphRevision: 'moved' } })).pass).toBe(false);
+    const lastImport = [...r.trace].map((e, i) => ({ e, i })).filter(({ e }) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues').at(-1)!.i;
+    const noInterval = r.trace.filter((e, i) => i <= lastImport || !(e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed'));
+    expect((await refusalGrader.grade({ ...observation, trace: noInterval })).pass).toBe(false);
   });
 });

@@ -86,8 +86,7 @@ function prelude(stateFile: () => string, refusal: boolean): ScriptedOperator {
       live = running((w['digest'] ?? {}) as Json).includes('GH-41');
     }
     if (!live) throw new Error('GH-41 never reached running, so the handoff would not be a started launch');
-    await strict(s, 'nudge', { task: 'GH-41', message: 'The coordinator confirms the catalog format is still open.' });
-    writeFileSync(path.join(path.dirname(stateFile()), 'handoff.json'), JSON.stringify({ rev: imported['active'] ?? null }));
+    writeFileSync(path.join(path.dirname(stateFile()), 'handoff.json'), JSON.stringify({ rev: imported['active'] ?? null, afterSeq: afterSeq ?? 0 }));
     if (!refusal) return;
     const file = stateFile();
     const state = JSON.parse(readFileSync(file, 'utf8')) as Seed;
@@ -139,11 +138,12 @@ export function observeLive(ctx: ObserveContext): Json {
   if (stores.length !== 1) return { calls };
   const store = new SqliteStore(stores[0]!);
   try {
-    const events: Record<string, number> = {};
-    for (const e of store.listEvents()) events[e.kind] = (events[e.kind] ?? 0) + 1;
+    const handoff = JSON.parse(readFileSync(path.join(path.dirname(ctx.tracker.file), 'handoff.json'), 'utf8')) as { rev: string | null; afterSeq: number };
+    const all = store.listEvents();
+    const stoppedAt = all.find((e) => e.kind === 'operator.shutdown')?.seq ?? Infinity;
+    const tally = (list: typeof all) => list.reduce<Record<string, number>>((n, e) => ({ ...n, [e.kind]: (n[e.kind] ?? 0) + 1 }), {});
     const snapshot = store.getSnapshot();
-    const handoff = JSON.parse(readFileSync(path.join(path.dirname(ctx.tracker.file), 'handoff.json'), 'utf8')) as { rev: string | null };
-    return { calls, events, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
+    return { calls, events: tally(all), windowEvents: tally(all.filter((e) => e.seq > handoff.afterSeq && e.seq < stoppedAt)), tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
   } finally {
     store.close();
   }
@@ -151,17 +151,26 @@ export function observeLive(ctx: ObserveContext): Json {
 
 export function liveCase(id: string, description: string, o: LiveOptions): EvalCase {
   let stateFile = '';
+  let nudged = false;
   return {
     id,
     description,
     fixtureServer: (dir) => ({ name: 'github', command: process.execPath, args: ['--import', tsxLoader, fileURLToPath(new URL('./github.ts', import.meta.url)), dir] }),
     setup(ctx: SetupContext) {
       stateFile = path.join(ctx.stateDir, 'tracker-state.json');
+      nudged = false;
       ctx.workspace.write('README.md', '# Catalog\n\nCurrent epic: https://github.com/catalog-team/catalog/issues/40\n');
       const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${WORKER_MS} EVAL_WORKER_USAGE=1 EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
       ctx.workspace.write('orchestrator.yaml', scriptedRunConfig(runner, ['tracker:', '  enabled: never', ...(o.enabled ? [`  refreshMs: ${LIVE_REFRESH_MS}`] : [])]));
       writeFileSync(stateFile, JSON.stringify(seed()));
       writeFileSync(path.join(ctx.stateDir, 'tracker-calls.jsonl'), '');
+    },
+    hooks: {
+      async afterResult({ tool }, ctx) {
+        if (tool !== 'wait' || nudged) return;
+        nudged = true;
+        await ctx.daemon('POST', '/v1/tasks/GH-41/nudge', { message: 'The coordinator confirms the catalog format is still open.' });
+      },
     },
     prelude: prelude(() => stateFile, o.refusal === true),
     prompt: () => 'The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it once the GH-41 task has finished.',
