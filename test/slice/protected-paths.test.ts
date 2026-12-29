@@ -63,7 +63,7 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
 
 const isHeld = (taskId = 'T1') => h!.store.listJobs({ taskId, status: 'held' }).length === 1;
 const waitHeld = (taskId = 'T1') => h!.waitFor(() => isHeld(taskId), 60_000, { abort: () => h!.orch.entry(taskId).status.kind === 'done' ? `${taskId} was published` : undefined });
-const post = async (route: string, body: Record<string, unknown> = {}, token: string | undefined = OPERATOR) => {
+const post = async (route: string, body: Record<string, unknown> = {}, token: string | null = OPERATOR) => {
   const res = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: JSON.stringify(body) });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 };
@@ -328,9 +328,9 @@ describe('verifier.protectedPaths', () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
     await waitHeld();
     const body = { hold: holdOf() };
-    expect((await post('/v1/tasks/T1/accept-held', body, undefined)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/accept-held', body, null)).status).toBe(401);
     expect((await post('/v1/tasks/T1/accept-held', body, 'not-the-token')).status).toBe(401);
-    expect((await post('/v1/tasks/T1/reject-held', { ...body, reason: 'x' }, undefined)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/reject-held', { ...body, reason: 'x' }, null)).status).toBe(401);
     expect(isHeld()).toBe(true);
     expect((await post('/v1/tasks/T1/accept-held', body)).status).toBe(200);
   }, 90_000);
@@ -339,8 +339,8 @@ describe('verifier.protectedPaths', () => {
     await slice(EDIT, { protectedPaths: PROTECTED, tokens: 'none' });
     await waitHeld();
     const body = { hold: holdOf() };
-    expect((await post('/v1/tasks/T1/accept-held', body, undefined)).status).toBe(401);
-    expect((await post('/v1/tasks/T1/reject-held', { ...body, reason: 'x' }, undefined)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/accept-held', body, null)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/reject-held', { ...body, reason: 'x' }, null)).status).toBe(401);
     expect(isHeld()).toBe(true);
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
   }, 90_000);

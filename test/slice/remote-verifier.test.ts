@@ -261,7 +261,7 @@ describe('slice: remote verification', () => {
     expect(h.orch.entry('T1').status.kind).toBe('submitted');
     expect(gitIn(f.bare, 'rev-parse', 'main')).toBe(head);
 
-    expect(await http(h, '/v1/tasks/T1/accept-held', {})).toMatchObject({ status: 200 });
+    expect(await http(h, '/v1/tasks/T1/accept-held', { hold: jobOf(h).held?.holdId })).toMatchObject({ status: 200 });
     await h.waitFor(() => h.orch.entry('T1').status.kind === 'done', 30_000);
     expect(jobOf(h).offer).toBeUndefined();
     expect(gitIn(f.bare, 'show', '-s', '--format=%(trailers:key=Orchestrator-Task,valueonly)', 'main')).toBe('T1');
@@ -283,7 +283,7 @@ describe('slice: remote verification', () => {
     gitIn(f.dir, 'clone', '-q', f.bare, mover);
     commit(mover, 'moved.txt');
     gitIn(mover, 'push', '-q', 'origin', 'HEAD:main');
-    expect(await http(h, '/v1/tasks/T1/accept-held', {})).toMatchObject({ status: 200 });
+    expect(await http(h, '/v1/tasks/T1/accept-held', { hold: jobOf(h).held?.holdId })).toMatchObject({ status: 200 });
     await h.waitFor(() => offeredFree(h), 30_000);
     const again = await verifyClaim(h, 'v2');
     const second = rebaseAndPush(f, again);
