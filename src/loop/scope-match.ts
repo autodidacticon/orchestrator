@@ -96,6 +96,13 @@ function normalize(glob: string): string | undefined {
   return kept.length ? kept.join('/') : undefined;
 }
 
+/** Where a `**` may end as a whole segment: at the glob's end, or before the `/` characters listed, each a place the glob continues with a `/`. */
+interface Exit {
+  id: number;
+  slashes: readonly number[];
+  end: boolean;
+}
+
 function compile(glob: string): Automaton {
   const eps: number[][] = [];
   const edges: Edge[][] = [];
@@ -106,177 +113,175 @@ function compile(glob: string): Automaton {
   };
   const classes = classesOf(glob);
   const { pairs, groupOf, alts } = bracesOf(glob, classes);
-  const frames: Array<{ entry: number; join: number }> = [];
+  const frames: Array<{ entry: number; entryBound: number | undefined; join: number; joinBound: number | undefined }> = [];
   const start = add();
   let cur = start;
+  /** A state that is reached only at the start of a segment, where a whole-segment `**` may begin; undefined where the glob is mid-segment. */
+  let bound: number | undefined = start;
   const step = (test: (c: string) => boolean): number => {
     const next = add();
     (edges[cur] as Edge[]).push({ test, to: next });
     cur = next;
+    bound = undefined;
     return next;
   };
-  /** An alternative that ends in a shared directory state leads to its group's join once, however many alternatives share it. */
-  const leadTo = (from: number, to: number): void => {
-    const out = eps[from] as number[];
-    if (out[out.length - 1] !== to) out.push(to);
-  };
-  const loop = (test: (c: string) => boolean): void => {
+  const loop = (test: (c: string) => boolean): number => {
     const next = add();
     (eps[cur] as number[]).push(next);
     (edges[next] as Edge[]).push({ test, to: next });
     cur = next;
+    bound = undefined;
+    return next;
+  };
+  /** Adds `to` after the edges of `from` unless it was the last one added, so states that many alternatives share are linked once. */
+  const leadTo = (from: number, to: number): void => {
+    const out = eps[from] as number[];
+    if (out[out.length - 1] !== to) out.push(to);
   };
 
-  const endsWithSlash = (open: number): boolean => {
-    const starts = alts.get(open) as number[];
-    return starts.every((a, k) => {
-      const end = k + 1 < starts.length ? (starts[k + 1] as number) - 1 : (pairs.get(open) as number);
-      return end > a && glob[end - 1] === '/';
-    });
-  };
-  const sharedDirectories = new Map<string, { first: number; end: number }>();
-  const startMemo = new Map<number, boolean>();
-  /** Whether a segment begins at `at`, looking out through the brace groups that begin there. Each answer is kept, so every position is resolved once. */
-  const segmentStart = (at: number): boolean => {
-    const chain: number[] = [];
-    let pos = at;
-    let answer = false;
-    for (;;) {
-      const known = startMemo.get(pos);
-      if (known !== undefined) {
-        answer = known;
-        break;
-      }
-      chain.push(pos);
-      if (pos === 0 || glob[pos - 1] === '/') {
-        answer = true;
-        break;
-      }
-      if (glob[pos - 1] === '}' && groupOf.has(pos - 1)) {
-        answer = endsWithSlash(groupOf.get(pos - 1) as number);
-        break;
-      }
-      if (glob[pos - 1] === '{' && pairs.has(pos - 1)) pos -= 1;
-      else if (glob[pos - 1] === ',' && groupOf.has(pos - 1)) pos = groupOf.get(pos - 1) as number;
-      else break;
-    }
-    for (const c of chain) startMemo.set(c, answer);
-    return answer;
-  };
-
-  /** The `/` that follows a `**` ending its alternative is optional, since `**` may match no directory: that `/` is skipped through a hub state that every such `**` leads to. */
-  const hubsAt = new Map<number, number[]>();
-  const slashHubs = new Map<number, number>();
-  const groupHubs = new Map<number, number | null>();
-  const hubAt = (slashIndex: number): number => {
-    const hub = add();
-    hubsAt.set(slashIndex, [...(hubsAt.get(slashIndex) ?? []), hub]);
-    return hub;
-  };
-  const hubForSlash = (k: number): number => {
-    let hub = slashHubs.get(k);
-    if (hub === undefined) slashHubs.set(k, (hub = hubAt(k)));
-    return hub;
-  };
-  const hubForGroup = (open: number): number | null => {
-    if (groupHubs.has(open)) return groupHubs.get(open) as number | null;
-    const starts = alts.get(open) as number[];
-    const hub = starts.every((a) => glob[a] === '/') ? add() : null;
-    if (hub !== null) for (const a of starts) hubsAt.set(a, [...(hubsAt.get(a) ?? []), hub]);
-    groupHubs.set(open, hub);
-    return hub;
-  };
-  type Boundary = 'end' | 'none' | number;
-  const boundaryMemo = new Map<number, Boundary>();
-  /** What follows a segment that ends at `from`, looking out through the brace groups that close there: the glob's end, a `/` (by its hub), or more of the segment. */
-  const boundaryAt = (from: number): Boundary => {
+  let exitCount = 0;
+  const endExit: Exit = { id: exitCount++, slashes: [], end: true };
+  const slashExits = new Map<number, Exit>();
+  const groupExits = new Map<number, Exit | null>();
+  const exitMemo = new Map<number, Exit | null>();
+  /** What a segment ending at `from` is followed by, looking out through the brace groups that close there; null when more of the segment follows. Each answer is kept, so every position is resolved once. */
+  const exitAt = (from: number): Exit | null => {
     const chain: number[] = [];
     let j = from;
-    let result: Boundary = 'none';
+    let result: Exit | null = null;
     for (;;) {
-      const known = boundaryMemo.get(j);
+      const known = exitMemo.get(j);
       if (known !== undefined) {
         result = known;
         break;
       }
       chain.push(j);
       if (j >= glob.length) {
-        result = 'end';
+        result = endExit;
         break;
       }
       if (glob[j] === '/') {
-        result = hubForSlash(j);
+        let exit = slashExits.get(j);
+        if (!exit) slashExits.set(j, (exit = { id: exitCount++, slashes: [j], end: false }));
+        result = exit;
         break;
       }
       const group = groupOf.get(j);
       if (group !== undefined) j = (pairs.get(group) as number) + 1;
       else {
-        result = pairs.has(j) ? (hubForGroup(j) ?? 'none') : 'none';
+        if (pairs.has(j) && !groupExits.has(j)) {
+          const slashes = (alts.get(j) as number[]).filter((a) => glob[a] === '/');
+          groupExits.set(j, slashes.length ? { id: exitCount++, slashes, end: false } : null);
+        }
+        result = pairs.has(j) ? (groupExits.get(j) as Exit | null) : null;
         break;
       }
     }
-    for (const c of chain) boundaryMemo.set(c, result);
+    for (const c of chain) exitMemo.set(c, result);
     return result;
+  };
+
+  /** What a whole-segment `**` leads to once it ends before a `/`: a hub that skips that `/` when `**` matches no directory, and a state that reaches the `/` after one or more directories. */
+  const skipTo = new Map<number, number[]>();
+  const reachTo = new Map<number, number[]>();
+  const hubs = new Map<Exit, { skip: number; first: number }>();
+  const hubsOf = (exit: Exit): { skip: number; first: number } => {
+    let hub = hubs.get(exit);
+    if (!hub) {
+      const skip = add();
+      const first = add();
+      const inner = add();
+      const separator = add();
+      const reach = add();
+      (edges[first] as Edge[]).push({ test: notSlash, to: inner });
+      (edges[inner] as Edge[]).push({ test: notSlash, to: inner }, { test: slash, to: separator });
+      (edges[separator] as Edge[]).push({ test: notSlash, to: inner });
+      (eps[inner] as number[]).push(reach);
+      for (const k of exit.slashes) {
+        skipTo.set(k, [...(skipTo.get(k) ?? []), skip]);
+        reachTo.set(k, [...(reachTo.get(k) ?? []), reach]);
+      }
+      hubs.set(exit, (hub = { skip, first }));
+    }
+    return hub;
+  };
+  const sharedStars = new Map<number, number>();
+  const wired = new Set<string>();
+  const wire = (from: number, to: number, key: string): void => {
+    if (wired.has(key)) return;
+    wired.add(key);
+    (eps[from] as number[]).push(to);
   };
 
   for (let i = 0; i < glob.length; i++) {
     const ch = glob[i] as string;
     const top = frames[frames.length - 1];
     const cls = classes.get(i);
-    const boundary = ch === '*' && glob[i + 1] === '*' && segmentStart(i) ? boundaryAt(i + 2) : 'none';
     if (cls) {
       step(cls.test);
       i = cls.end - 1;
-    } else if (boundary !== 'none') {
-      if (glob[i + 2] === '/') {
-        const gate = add();
-        const inside = add();
-        (eps[cur] as number[]).push(gate);
-        (eps[gate] as number[]).push(inside);
-        (edges[inside] as Edge[]).push({ test: notSlash, to: inside }, { test: slash, to: gate });
-        cur = gate;
-        i += 2;
-      } else if (boundary === 'end') {
-        loop(anyChar);
-        i += 1;
-      } else {
-        const key = `${boundary}:${top?.join}`;
-        let directories = sharedDirectories.get(key);
-        if (!directories) {
-          const first = add();
-          const inner = add();
-          const separator = add();
-          const end = add();
-          (edges[first] as Edge[]).push({ test: notSlash, to: inner });
-          (edges[inner] as Edge[]).push({ test: notSlash, to: inner }, { test: slash, to: separator });
-          (edges[separator] as Edge[]).push({ test: notSlash, to: inner });
-          (eps[inner] as number[]).push(end);
-          sharedDirectories.set(key, (directories = { first, end }));
+    } else if (ch === '*' && glob[i + 1] === '*') {
+      const exit = exitAt(i + 2);
+      const entry = bound;
+      const lastInAlternative = top !== undefined && groupOf.has(i + 2);
+      if (lastInAlternative) {
+        let shared = sharedStars.get(top.join);
+        if (shared === undefined) {
+          shared = add();
+          (edges[shared] as Edge[]).push({ test: notSlash, to: shared });
+          sharedStars.set(top.join, shared);
         }
-        (eps[cur] as number[]).push(directories.first, boundary);
-        cur = directories.end;
-        i += 1;
+        wire(cur, shared, `${cur}>${shared}`);
+        cur = shared;
+        bound = undefined;
+      } else loop(notSlash);
+      if (entry !== undefined && exit) {
+        if (exit.end) {
+          const rest = add();
+          (edges[rest] as Edge[]).push({ test: anyChar, to: rest });
+          (eps[rest] as number[]).push(cur);
+          wire(entry, rest, `${entry}>end>${cur}`);
+        } else {
+          const hub = hubsOf(exit);
+          wire(entry, hub.skip, `${entry}>skip>${exit.id}`);
+          wire(entry, hub.first, `${entry}>first>${exit.id}`);
+        }
       }
+      i += 1;
     } else if (ch === '*') loop(notSlash);
     else if (ch === '?') step(notSlash);
     else if (pairs.has(i)) {
       const join = add();
-      frames.push({ entry: cur, join });
+      frames.push({ entry: cur, entryBound: bound, join, joinBound: undefined });
       const alt = add();
       (eps[cur] as number[]).push(alt);
       cur = alt;
+      bound = frames[frames.length - 1]?.entryBound;
     } else if (top && ch === '}' && groupOf.has(i)) {
       leadTo(cur, top.join);
+      if (bound !== undefined) {
+        top.joinBound ??= add();
+        leadTo(bound, top.joinBound);
+      }
       cur = top.join;
+      bound = top.joinBound;
       frames.pop();
     } else if (top && ch === ',' && groupOf.has(i)) {
+      leadTo(cur, top.join);
+      if (bound !== undefined) {
+        top.joinBound ??= add();
+        leadTo(bound, top.joinBound);
+      }
       const alt = add();
       (eps[top.entry] as number[]).push(alt);
-      leadTo(cur, top.join);
       cur = alt;
+      bound = top.entryBound;
     } else {
+      const before = cur;
       const next = step((c) => c === ch);
-      for (const hub of hubsAt.get(i) ?? []) (eps[hub] as number[]).push(next);
+      for (const hub of skipTo.get(i) ?? []) (eps[hub] as number[]).push(next);
+      for (const reach of reachTo.get(i) ?? []) (eps[reach] as number[]).push(before);
+      if (ch === '/') bound = next;
     }
   }
   return { eps, edges, start, accept: cur };

@@ -87,6 +87,17 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/api/b.ts', both)).toBe(true);
     expect(inScopeGlob('src/x/d.ts', both)).toBe(false);
     expect(inScopeGlob('src/xb.ts', both)).toBe(false);
+    const mixed = 'src/**{/leaf,.ts}';
+    expect(inScopeGlob('src/leaf', mixed)).toBe(true);
+    expect(inScopeGlob('src/a/b/leaf', mixed)).toBe(true);
+    expect(inScopeGlob('src/x.ts', mixed)).toBe(true);
+    expect(inScopeGlob('src/a/x.ts', mixed)).toBe(false);
+    expect(inScopeGlob('src/xleaf', mixed)).toBe(false);
+    const mixedStart = '{api/,ui}**/leaf';
+    expect(inScopeGlob('api/a/b/leaf', mixedStart)).toBe(true);
+    expect(inScopeGlob('api/leaf', mixedStart)).toBe(true);
+    expect(inScopeGlob('uix/leaf', mixedStart)).toBe(true);
+    expect(inScopeGlob('ui/a/leaf', mixedStart)).toBe(false);
     expect(inScopeGlob('src/a/x.ts', 'src/{a,[}]}/x.ts')).toBe(true);
     expect(inScopeGlob('src/}/x.ts', 'src/{a,[}]}/x.ts')).toBe(true);
     expect(inScopeGlob('src/b/x.ts', 'src/{a,[}]}/x.ts')).toBe(false);
