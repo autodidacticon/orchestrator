@@ -44,6 +44,11 @@ export const trackerSchema = z
     inProgressLabel: z.string().min(1).optional(),
     /** Resolved Linear user id, Jira accountId, or GitHub login. */
     assignee: z.string().trim().min(1).optional(),
+    /** The root and options the run was imported with; a tracker refresh imports again with the same ones. See specs/tracker-sync "Tracker refresh on an interval". */
+    importRoot: z.string().min(1).optional(),
+    importOptions: importOptionsSchema.partial().optional(),
+    /** Issue id to the last-updated value the tracker showed, verbatim, at the last complete read; a refresh imports when any issue differs. */
+    observed: z.record(z.string()).optional(),
   })
   .refine((t) => t.inProgressLabel === undefined || t.kind === 'github', { message: 'inProgressLabel applies to kind github only', path: ['inProgressLabel'] });
 

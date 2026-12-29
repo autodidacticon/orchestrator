@@ -346,6 +346,8 @@ export class OperatorClient {
             'outboxReady',
             'trackerRefreshDue',
             'trackerReadAt',
+            'trackerRefreshMs',
+            'trackerImport',
             'trackerAnswersFromComments',
             'stallRoots',
             'completed',

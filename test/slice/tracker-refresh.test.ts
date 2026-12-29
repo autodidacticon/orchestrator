@@ -39,16 +39,19 @@ describe('tracker refresh', () => {
     expect(await digest()).toMatchObject({ trackerRefreshDue: true, trackerReadAt: 1_000_000 });
   });
 
-  it('wakes an actionable wait when the refresh becomes due', async () => {
+  it('holds an actionable wait with no new event, then wakes it with no event when the refresh becomes due', async () => {
     let now = 1_000_000;
     h = await makeSlice({ graph: 'nodes: []', clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
     setTracker(h.store, { ...tracker, recordedAt: now });
-    const started = Date.now();
-    const pending = api('GET', '/v1/events?wait=5000&wakeOnOutbox=true');
+    const pending = api('GET', `/v1/events?after=${h.store.latestEventSeq()}&wait=8000&wakeOnOutbox=true`).then((r) => ({ at: Date.now(), r }));
+    const held = await Promise.race([pending.then(() => false), new Promise((resolve) => setTimeout(() => resolve(true), 600))]);
+    expect(held, 'the wait is still open before the interval has passed').toBe(true);
+    const advanced = Date.now();
     now += MINUTE;
-    const woke = await pending;
-    expect(Date.now() - started).toBeLessThan(3000);
-    expect(woke.body['digest']).toMatchObject({ trackerRefreshDue: true });
+    const { at, r } = await pending;
+    expect(at - advanced).toBeLessThan(3000);
+    expect(r.body['events']).toEqual([]);
+    expect(r.body['digest']).toMatchObject({ trackerRefreshDue: true });
   });
 
   it('stops reporting the refresh when a session says nothing changed, and reports it again one interval later', async () => {
@@ -63,6 +66,29 @@ describe('tracker refresh', () => {
     expect(h.store.listEvents({ kind: 'graph.imported' })).toEqual([]);
     now += MINUTE;
     expect(await digest()).toMatchObject({ trackerRefreshDue: true, trackerReadAt: 1_000_000 + MINUTE });
+  });
+
+  it('reports trackerRefreshMs while the interval is on, and the recorded tracker with its import root and options once a refresh is due', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const recipe = { ...tracker, importRoot: 'ENG-1', importOptions: { scopeHeading: 'Files' } };
+    expect((await api('PUT', '/v1/graph', { ...blocked(false), tracker: recipe })).body).toMatchObject({ accepted: true });
+    expect(await digest()).toMatchObject({ trackerRefreshMs: MINUTE });
+    expect(await digest()).not.toHaveProperty('trackerImport');
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true, trackerImport: { kind: 'linear', workspace: 'acme', importRoot: 'ENG-1', importOptions: { scopeHeading: 'Files' } } });
+  });
+
+  it('restarts the interval after a failed read without moving the read time', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    setTracker(h.store, { ...tracker, recordedAt: now });
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true });
+    expect((await api('POST', '/v1/tracker/refreshed', { failed: true })).status).toBe(200);
+    expect(await digest()).not.toHaveProperty('trackerRefreshDue');
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true, trackerReadAt: 1_000_000 });
   });
 
   it('releases the dependents of a closed external blocker through an import, with no other action, and restarts the interval', async () => {
@@ -99,4 +125,18 @@ describe('tracker refresh', () => {
     expect(h.orch.graph().rev).toBe(rev);
     expect(await digest()).not.toHaveProperty('trackerRefreshDue');
   }, 60_000);
+
+  it('keeps the observed values a session confirms, leaves them alone on a failed read, and leaves them out of the outbox policy', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    setTracker(h.store, { ...tracker, recordedAt: now });
+    now += MINUTE;
+    await api('POST', '/v1/tracker/refreshed', { observed: { T1: '2026-01-01T00:00:00Z' } });
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: '2026-01-01T00:00:00Z' } } });
+    await api('POST', '/v1/tracker/refreshed', { failed: true, observed: { T1: 'later' } });
+    now += MINUTE;
+    expect(await digest()).toMatchObject({ trackerImport: { observed: { T1: '2026-01-01T00:00:00Z' } } });
+    expect(JSON.stringify((await api('GET', '/v1/outbox')).body)).not.toContain('observed');
+  });
 });

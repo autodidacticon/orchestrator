@@ -54,6 +54,12 @@ export function policyReport(config: Config, store: Store): Record<string, unkno
     refreshMs: t.refreshMs,
     maxAttempts: t.maxAttempts,
     runId: runIdOf(store),
-    tracker: trackerOf(store),
+    tracker: withoutObserved(trackerOf(store)),
   };
+}
+
+function withoutObserved(tracker: ReturnType<typeof trackerOf>): Record<string, unknown> | undefined {
+  if (!tracker) return undefined;
+  const { observed: _observed, ...rest } = tracker;
+  return rest;
 }

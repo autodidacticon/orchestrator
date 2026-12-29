@@ -11,8 +11,12 @@
 - **WHEN** `tracker.refreshMs` is 60000 and 60000 ms have passed since the tracker was read
 - **THEN** the digest has `trackerRefreshDue: true` and the read time, and one millisecond earlier it has neither
 
+#### Scenario: A held wait wakes without an event
+- **WHEN** an actionable wait is held at the current cursor and the interval passes
+- **THEN** it returns with no events and the digest reports the refresh as due
+
 ### Requirement: The last tracker read
-The last tracker read SHALL be the latest of the tracker's recording time, the latest `PUT /v1/graph` that named the tracker (accepted or refused), and the latest `POST /v1/tracker/refreshed`. That route SHALL answer 409 when no tracker is recorded.
+The last tracker read SHALL be the latest of the tracker's recording time, which every `PUT /v1/graph` that names the tracker sets (accepted or refused), and the latest `POST /v1/tracker/refreshed`. That route SHALL answer 409 when no tracker is recorded.
 
 #### Scenario: Nothing changed
 - **WHEN** a session calls `POST /v1/tracker/refreshed` while a refresh is due
@@ -25,3 +29,21 @@ The last tracker read SHALL be the latest of the tracker's recording time, the l
 #### Scenario: Refused reload restarts the interval and names its codes
 - **WHEN** an import adds a dependency to a started task
 - **THEN** the answer has `accepted: false` and `reasonCodes: ["depsChangedStarted"]`, the graph revision is unchanged, and the digest does not report a refresh as due
+
+### Requirement: A failed refresh restarts the interval only
+`POST /v1/tracker/refreshed` with `failed: true` SHALL restart the interval and leave the read time unchanged.
+
+#### Scenario: A failed read restarts the interval only
+- **WHEN** a session calls `POST /v1/tracker/refreshed` with `failed: true` while a refresh is due
+- **THEN** the digest stops reporting it, `trackerReadAt` is unchanged, and it is due again one interval later
+
+### Requirement: The refresh imports with the original recipe
+The recorded tracker SHALL carry the `importRoot`, `importOptions` and `observed`, each issue's last-updated value at the last complete read. `POST /v1/tracker/refreshed` SHALL store an `observed` it is given. The digest SHALL report `trackerRefreshMs` while the interval is on, and `trackerImport`, the recorded tracker, while a refresh is due.
+
+#### Scenario: The refresh imports with the original recipe
+- **WHEN** the run was imported with root `ENG-1` and options, and a refresh is due
+- **THEN** the digest's `trackerImport` carries that `importRoot` and those `importOptions`
+
+#### Scenario: Observed values are kept
+- **WHEN** a session calls `POST /v1/tracker/refreshed` with `observed`
+- **THEN** the next digest's `trackerImport.observed` equals it, and a `failed: true` call leaves it unchanged

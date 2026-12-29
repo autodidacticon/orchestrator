@@ -243,7 +243,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
           if (err instanceof ImportError) return { status: 400, body: { error: err.message, details: err.details } };
           throw err;
         }
-        const r = await c.call('PUT', '/v1/graph', { content: mapped.content, ...(a.tracker ? { tracker: a.tracker } : {}) });
+        const r = await c.call('PUT', '/v1/graph', { content: mapped.content, ...(a.tracker ? { tracker: { ...a.tracker, importRoot: a.root, ...(a.options ? { importOptions: a.options } : {}) } } : {}) });
         return { status: r.status, body: { ...r.body, summary: mapped.summary } };
       }),
   );
@@ -371,10 +371,10 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool(
     'tracker_refreshed',
     {
-      description: 'Tell the daemon a due tracker refresh found no issue newer than the last read, so the wait digest stops reporting trackerRefreshDue until tracker.refreshMs passes again. Call it instead of import_issues when nothing changed.',
-      inputSchema: {},
+      description: 'Tell the daemon a due tracker refresh is over, so the wait digest stops reporting trackerRefreshDue until tracker.refreshMs passes again. Call it instead of import_issues when no issue last-updated value differs from trackerImport.observed, passing observed: the issue id to last-updated value read. With failed: true the tracker could not be read completely: the interval restarts but trackerReadAt does not move.',
+      inputSchema: { failed: z.boolean().optional(), observed: z.record(z.string()).optional() },
     },
-    async (_a, c) => guarded(() => c.call('POST', '/v1/tracker/refreshed', {})),
+    async (a, c) => guarded(() => c.call('POST', '/v1/tracker/refreshed', a.failed === true ? { failed: true } : a.observed ? { observed: a.observed } : {})),
   );
 
   // A receipt is private to this MCP connection and stable across retries of the same offer.

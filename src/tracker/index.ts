@@ -1,2 +1,2 @@
 export { answerAuthorsOf, mayAnswerByComment } from './policy.js';
-export { markTrackerRead, trackerReadAt, trackerRefreshDue } from './refresh.js';
+export { markTrackerAttempt, markTrackerRead, trackerReadAt, trackerRefreshDue } from './refresh.js';

@@ -276,6 +276,10 @@ export interface TrackerRecord {
   inProgressLabel?: string;
   /** Concrete vendor identity responsible for task issues. Enables ownership admission. */
   assignee?: string;
+  importRoot?: string;
+  importOptions?: Record<string, unknown>;
+  /** Issue id to the last-updated value at the last complete read of the tracker. */
+  observed?: Record<string, string>;
   recordedAt: number;
 }
 

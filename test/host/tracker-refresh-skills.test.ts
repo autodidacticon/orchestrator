@@ -19,13 +19,16 @@ describe('run skills refresh the tracker only when it changed', () => {
       const text = readFileSync(path.join(root, file), 'utf8').replace(/\s+/g, ' ');
       const start = text.indexOf('2d. Refresh the tracker');
       expect(start, 'section 2d exists').toBeGreaterThan(-1);
-      const section = text.slice(start, start + 3500);
-      for (const needle of ['`trackerRefreshDue: true`', '`trackerReadAt`', "each issue's id and last-updated time", 'call `tracker_refreshed` and stop', 'do not call `import_issues`', 'with the `tracker` record', '`accepted: false`', '`reasonCodes`', '`depsChangedStarted`', 'tell the user once', 'Report the same set only once', 'Never apply the change yourself', 'make no tracker read']) {
+      const section = text.slice(start, start + 4500);
+      for (const needle of ['`trackerRefreshDue: true`', '`observed`', '`signatures`', '`trackerImport`', '`importRoot`', '`importOptions`', '`status.external`', 'by its own issue id', 'never use one capped list', 'with `failed: true`', 'tell the user once, until a refresh succeeds', 'with `observed` set to `signatures` and stop', 'do not call `import_issues`', '`options` set to `trackerImport.importOptions`', 'then read a fresh digest', '`accepted: false`', '`depsChangedStarted`', 'every set you already reported in this run', 'Never apply the change yourself', 'make no tracker read']) {
         expect(section, needle).toContain(needle);
       }
     });
   }
-  it('the Codex, OpenCode and Antigravity run skills point at section 2d', () => {
+  it('every host keeps monitoring a stalled run that refreshes, and the Codex, OpenCode and Antigravity run skills point at section 2d', () => {
+    for (const file of ['hosts/claude-code/skills/run/SKILL.md', 'hosts/opencode/skills/run/SKILL.md', 'hosts/codex/skills/run/references/interventions.md', 'hosts/agy/skills/orchestrator-run/references/interventions.md']) {
+      expect(readFileSync(path.join(root, file), 'utf8').replace(/\s+/g, ' ')).toContain('keep monitoring with `wait` while you wait');
+    }
     for (const file of ['hosts/codex/skills/run/SKILL.md', 'hosts/opencode/skills/run/SKILL.md', 'hosts/agy/skills/orchestrator-run/SKILL.md']) {
       expect(readFileSync(path.join(root, file), 'utf8').replace(/\s+/g, ' ')).toContain('When `trackerRefreshDue` is true, refresh the tracker (section 2d)');
     }
