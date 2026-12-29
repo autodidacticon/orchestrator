@@ -13,4 +13,8 @@ When a task is retried after its launch failed by a red check (`checkFailed`), a
 
 #### Scenario: Remote launch
 - **WHEN** the retry is a remote launch
-- **THEN** the brief tells the worker to fetch the branch from origin and merge or cherry-pick S
+- **THEN** the brief tells the worker to fetch the branch from origin and merge S or replay the branch's commits
+
+#### Scenario: Exhausted attempts keep the failed work
+- **WHEN** a failure spends the last attempt and the task becomes blocked, and a person then unblocks it
+- **THEN** the retry's brief still carries the failure and `failedWork` of the last failed launch

@@ -353,10 +353,10 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
       lines.push(
         `- Your previous launch \`${k.priorLaunchId}\` failed verification. Its branch \`${k.priorBranch}\` holds the submitted work, sealed at \`${k.sealedSha}\`. ${
           remote
-            ? `Fetch it with \`git fetch origin ${k.priorBranch}\`, then continue by merging or cherry-picking \`${k.sealedSha}\` onto your branch, or inspect it and start over. Fix what the failure above names rather than redoing finished work.`
+            ? `Fetch it with \`git fetch origin ${k.priorBranch}\`, then continue by merging \`${k.sealedSha}\` or replaying every commit of that branch since its base onto your branch, or inspect it and start over.`
             : daemonCommits
-              ? 'Start from that work: inspect it with `git show`/`git diff` and reapply its changes as file edits, then fix what the failure above names rather than redoing finished work; or start over.'
-              : 'Start from that work: merge or cherry-pick that branch onto your base, then fix what the failure above names rather than redoing finished work; or inspect it and start over.'
+              ? 'Start from that work: inspect the full diff of that branch against its base with `git diff`/`git log -p` and reapply its changes as file edits, or start over.'
+              : `Start from that work: merge \`${k.sealedSha}\` or replay every commit of that branch since its base onto your base, or inspect it and start over.`
         }`,
       );
     }

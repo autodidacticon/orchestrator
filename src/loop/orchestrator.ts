@@ -1383,8 +1383,8 @@ export class Orchestrator implements OrchestratorCore {
   fail(id: Id, reason: FailedReason, actor: Actor, trigger: string, failedWork?: AttemptContext['failedWork']): Entry {
     return this.store.transaction(() => {
       const failed = this.transition(id, { kind: 'failed', reason }, actor, trigger);
+      const carry: AttemptContext = { ...(failed.carry ?? {}), priorFailure: reason, verifierOutput: reason.output, ...(failedWork ? { failedWork } : {}) };
       if (failed.attempts < this.config.maxAttempts) {
-        const carry: AttemptContext = { ...(failed.carry ?? {}), priorFailure: reason, verifierOutput: reason.output, ...(failedWork ? { failedWork } : {}) };
         return this.transition(id, { kind: 'unstarted' }, 'orchestrator', 'retry', { carry });
       }
       const blocked: BlockedReason = {
@@ -1393,7 +1393,7 @@ export class Orchestrator implements OrchestratorCore {
       };
       const unblock = reason.detail?.['whatWouldUnblock'];
       const extra = typeof unblock === 'string' && unblock.trim() ? { whatWouldUnblock: unblock } : {};
-      return this.transition(id, { kind: 'blocked', reason: blocked }, 'orchestrator', 'exhausted', undefined, extra);
+      return this.transition(id, { kind: 'blocked', reason: blocked }, 'orchestrator', 'exhausted', { carry }, extra);
     });
   }
 

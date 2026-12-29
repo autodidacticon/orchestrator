@@ -151,6 +151,36 @@ describe('startup on a fresh clone', () => {
   }, 60_000);
 
   it.each([
+    { onOrigin: true, kept: true },
+    { onOrigin: false, kept: false },
+  ])('a remote launch\'s failed work is judged at origin, not in the clone (origin holds branch: $onOrigin)', async ({ onOrigin, kept }) => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'sealed\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'sealed');
+    const sealedSha = gitIn(first.worktree, 'rev-parse', 'HEAD');
+    if (onOrigin) gitIn(first.worktree, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
+    expect((await h.orch.release(first.launchId, 'done with it')).status).toBe(200);
+    h.store.updateLaunch(first.launchId, { access: 'remote' });
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha } } });
+    await h.store.durable();
+
+    freshClone(h, o.origin);
+    await h.restart();
+
+    const failedWork = h.orch.entry('T1').carry?.failedWork;
+    if (kept) expect(failedWork).toEqual({ priorLaunchId: first.launchId, priorBranch: first.branch, sealedSha });
+    else {
+      expect(failedWork).toBeUndefined();
+      expect(h.store.listEvents({ kind: 'recovery.workLost', taskId: 'T1' })).toMatchObject([{ payload: { field: 'failedWork', priorBranch: first.branch, sealedSha } }]);
+    }
+  }, 60_000);
+
+  it.each([
     { relaunch: 'parked' as const, journal: false },
     // A journaled store (as under Postgres) gates the workspace behind a proxy; a relaunch caught in `preparing` is briefed by recovery's own relaunch.
     { relaunch: 'preparing' as const, journal: true },

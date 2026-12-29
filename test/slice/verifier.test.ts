@@ -91,8 +91,10 @@ describe('slice: verifier and publication', () => {
     await h.waitFor(() => h!.store.listLaunches({ taskId: 'T1' }).length === 2);
     const job = h.store.listJobs({ taskId: 'T1' })[0]!;
     expect(job.failureKind).toBe('checkTimeout');
-    const l1 = h.store.listLaunches({ taskId: 'T1' })[0]!;
-    expect(h.orch.entry('T1').carry?.failedWork ?? JSON.parse(readFileSync(path.join(h.store.listLaunches({ taskId: 'T1' })[1]!.worktree, '.orchestrator', 'brief.json'), 'utf8')).context.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha: job.sealedSha });
+    const [l1, l2] = h.store.listLaunches({ taskId: 'T1' });
+    const written = (file: string) => readFileSync(path.join(l2!.worktree, '.orchestrator', file), 'utf8');
+    expect((JSON.parse(written('brief.json')) as { context?: { failedWork?: unknown } }).context?.failedWork).toEqual({ priorLaunchId: l1!.launchId, priorBranch: l1!.branch, sealedSha: job.sealedSha });
+    expect(written('brief.md')).toContain(`branch \`${l1!.branch}\` holds the submitted work, sealed at \`${job.sealedSha}\``);
   });
 
   it('conflict with a sibling retries with context and then lands', async () => {

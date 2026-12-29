@@ -7,7 +7,7 @@ import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
 import { readDestination } from '../runs/destination.js';
 import { startLaunch } from './launch.js';
-import type { Launch, VerifierJob } from '../state/store.js';
+import { accessOf, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
 import { TRAILER_LAUNCH } from '../verify/verifier.js';
 import { findTrailer, git } from '../workspace/git.js';
@@ -414,6 +414,22 @@ function endUnprepared(o: Orchestrator, launch: Launch, cause: UnpreparedCause):
 }
 
 /**
+ * A failed launch's work sits where its launch ran: in the clone for a local launch, on origin for a remote one, which
+ * the daemon's clone never holds. A remote launch's branch is lost only when origin confirms it has no such branch;
+ * an unreadable origin keeps the context. See specs/crash-recovery "Context naming lost work".
+ */
+async function judgeFailedWork(o: Orchestrator, repo: string, work: { priorLaunchId: string; priorBranch: string; sealedSha: string }): Promise<void> {
+  const launch = o.store.getLaunch(work.priorLaunchId);
+  if (launch && accessOf(launch) === 'remote') {
+    const tip = await o.origin?.branchTip(work.priorBranch).catch(() => work.sealedSha);
+    if (tip === undefined && o.origin) o.lostRefs.add(work.priorBranch);
+    else o.lostRefs.delete(work.priorBranch);
+    return;
+  }
+  if (await commitMissing(repo, work.sealedSha)) o.lostRefs.add(work.sealedSha);
+}
+
+/**
  * Find the launch branches and context commits the clone lacks (a fresh clone: launch branches live only in the clone)
  * and rewrite every stored attempt context that names one, recording each rewrite as `recovery.workLost`. The refs found
  * stay in `o.lostRefs`, so a context composed later (a reopen's revision) does not name them either. Only a git
@@ -434,9 +450,10 @@ async function scrubLostRefs(o: Orchestrator): Promise<void> {
   const shas = new Set<string>();
   for (const [, e] of carried) {
     const c = e.carry!;
-    for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha, c.failedWork?.sealedSha]) if (sha) shas.add(sha);
+    for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha]) if (sha) shas.add(sha);
   }
   for (const sha of shas) if (await commitMissing(repo, sha)) o.lostRefs.add(sha);
+  for (const [, e] of carried) if (e.carry!.failedWork) await judgeFailedWork(o, repo, e.carry!.failedWork);
   if (!o.lostRefs.size) return;
   for (const [id, e] of carried) {
     const { carry, lost } = scrubCarry(e.carry, (ref) => o.lostRefs.has(ref));
