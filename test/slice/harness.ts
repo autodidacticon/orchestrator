@@ -10,9 +10,8 @@ import { checkCommandForTask, type Config, type ConfigInput, defaultConfig } fro
 import { FileGraphSource, StaticGraphSource } from '../../src/graph/source.js';
 import { Orchestrator } from '../../src/loop/orchestrator.js';
 import { registerOperatorRoutes } from '../../src/operator/routes.js';
-import { shQuote } from '../../src/runner/agy.js';
+import { DEFAULT_CODEX_COMMAND, shQuote } from '../../src/runner/command.js';
 import { CodexRunner } from '../../src/runner/codex.js';
-import { DEFAULT_CODEX_COMMAND } from '../../src/runner/command.js';
 import { pidAlive, SubprocessRunner } from '../../src/runner/subprocess.js';
 import { JournaledStore, type JournalOptions, type JournalSink, SqliteSink } from '../../src/state/journal.js';
 import { SqliteStore } from '../../src/state/sqlite.js';

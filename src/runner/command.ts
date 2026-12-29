@@ -73,24 +73,95 @@ export function quoteRules(rules: readonly string[]): string {
   return rules.map((r) => `"${r}"`).join(' ');
 }
 
+/** Shell single-quote a string safely for `/bin/sh -c`. */
+export function shQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A slot value the shell must receive as one word, such as a path: `substitute` escapes it for where the slot stands. */
+export interface ShellWord {
+  readonly word: string;
+}
+
+/** A slot's value: a shell fragment pasted as written (an option list, a flag, a validated token), or one word. */
+export type SlotValue = string | ShellWord;
+
+export function shellWord(word: string): ShellWord {
+  return { word };
+}
+
+/** The characters a word may hold and still stay one word unquoted, as Python's `shlex.quote` leaves them. */
+const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+type QuoteState = 'unquoted' | 'single' | 'double' | 'comment';
+
+function fillWord(word: string, state: QuoteState): string {
+  if (state === 'single') return word.replace(/'/g, `'\\''`);
+  if (state === 'double') return word.replace(/[\\"$`]/g, '\\$&');
+  return SHELL_SAFE_WORD.test(word) ? word : shQuote(word);
+}
+
+const SLOT = /\{(\w+)\}/y;
+/** The characters after which a `#` starts a comment, since it begins a word there. */
+const ENDS_A_WORD = new Set([' ', '\t', '\n', ';', '&', '|', '(', ')']);
+
 /**
  * Fill a template's `{name}` slots from `vars`; a slot with no value is left as written. Every runner and the remote
  * worker loop (src/worker/loop.ts) compose their command through this one function. See specs/worker-pool "Agent command".
+ *
+ * A string value is pasted as written. A `ShellWord` reaches `/bin/sh` as one word whatever its characters, escaped for
+ * the quotes the slot stands in: unquoted it is single-quoted unless every character is shell-safe (so an ordinary path
+ * composes exactly as before); inside double quotes a backslash, `"`, `$` and a backtick are escaped; inside single
+ * quotes each `'` closes, escapes and reopens the quote. A template may therefore write `{brief}`, `"{brief}"` or
+ * `'{brief}'`. The template is read as POSIX sh reads quotes: single and double quotes, backslash escapes and `#`
+ * comments. A slot inside a command substitution, a here document or a nested shell's string is escaped for the quotes
+ * around it in this template, not for that inner shell.
+ * See specs/toolchain-discovery "Path slots reach the shell as one word".
  */
-export function substitute(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? (vars[k] as string) : m));
+export function substitute(template: string, vars: Readonly<Record<string, SlotValue>>): string {
+  let out = '';
+  let state: QuoteState = 'unquoted';
+  let i = 0;
+  while (i < template.length) {
+    const ch = template[i]!;
+    if (ch === '{') {
+      SLOT.lastIndex = i;
+      const m = SLOT.exec(template);
+      const value = m && Object.hasOwn(vars, m[1]!) ? vars[m[1]!] : undefined;
+      if (m && value !== undefined) {
+        out += typeof value === 'string' ? value : fillWord(value.word, state);
+        i += m[0].length;
+        continue;
+      }
+    }
+    if (ch === '\\' && (state === 'unquoted' || state === 'double') && i + 1 < template.length && template[i + 1] !== '{') {
+      out += template.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (state === 'unquoted') {
+      if (ch === "'") state = 'single';
+      else if (ch === '"') state = 'double';
+      else if (ch === '#' && (i === 0 || ENDS_A_WORD.has(template[i - 1]!))) state = 'comment';
+    } else if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"') || (state === 'comment' && ch === '\n')) {
+      state = 'unquoted';
+    }
+    out += ch;
+    i++;
+  }
+  return out;
 }
 
-/** The slots every template gets from the launch alone: paths under `.orchestrator/`, ids, model, and effort. */
-export function fixedSlots(launch: Pick<Launch, 'worktree' | 'launchId' | 'taskId' | 'model' | 'effort'>): Record<string, string> {
+/** The slots every template gets from the launch alone: paths under `.orchestrator/` as shell words, ids, model, and effort. */
+export function fixedSlots(launch: Pick<Launch, 'worktree' | 'launchId' | 'taskId' | 'model' | 'effort'>): Record<string, SlotValue> {
   const orchDir = path.join(launch.worktree, '.orchestrator');
   return {
-    brief: path.join(orchDir, 'brief.md'),
-    briefJson: path.join(orchDir, 'brief.json'),
-    worktree: launch.worktree,
+    brief: shellWord(path.join(orchDir, 'brief.md')),
+    briefJson: shellWord(path.join(orchDir, 'brief.json')),
+    worktree: shellWord(launch.worktree),
     launchId: launch.launchId,
     taskId: launch.taskId,
-    mcpConfig: path.join(orchDir, 'mcp.json'),
+    mcpConfig: shellWord(path.join(orchDir, 'mcp.json')),
     // Fixed on the launch at preparation; validated as safe tokens before they got there. See specs/model-selection.
     model: launch.model ?? '',
     effort: launch.effort ?? '',

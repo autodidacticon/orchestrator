@@ -10,7 +10,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
 import type { OpenCodeDataDir, OpenCodePermission } from './selection.js';
-import { DEFAULT_OPENCODE_COMMAND } from './command.js';
+import { DEFAULT_OPENCODE_COMMAND, shellWord } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
 import type { RunnerFailure, SpawnResult, Usage } from './runner.js';
 import { isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
@@ -308,7 +308,7 @@ export function composeOpenCodeCommand(launch: Pick<Launch, 'worktree' | 'launch
   }
   return substitute(template, {
     ...fixedSlots(launch),
-    ...(policy.brief ? { brief: policy.brief } : {}),
+    ...(policy.brief ? { brief: shellWord(policy.brief) } : {}),
     allowedTools: '',
     ...openCodeSlots(launch, policy.settings),
   });

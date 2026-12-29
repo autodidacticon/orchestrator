@@ -1,9 +1,13 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterEach, describe, expect, it } from 'vitest';
-import { ALLOWED_TOOLS_SLOT, DEFAULT_CLAUDE_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND, hasAllowedToolsSlot, hasEffortSlot, hasModelSlot, quoteRules } from '../../src/runner/command.js';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { agyScratchPaths, composeAgyCommand } from '../../src/runner/agy.js';
+import { composeCodexCommand } from '../../src/runner/codex.js';
+import { ALLOWED_TOOLS_SLOT, DEFAULT_CLAUDE_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND, fixedSlots, hasAllowedToolsSlot, hasEffortSlot, hasModelSlot, quoteRules } from '../../src/runner/command.js';
+import { composeOpenCodeCommand } from '../../src/runner/opencode.js';
 import { SubprocessRunner, substitute } from '../../src/runner/subprocess.js';
 import type { Launch } from '../../src/state/store.js';
 import { detectToolchain } from '../../src/toolchain/detect.js';
@@ -102,5 +106,82 @@ describe('runner command composition', () => {
   it('every kind has its own template: only the Claude one carries the allow list', () => {
     expect([DEFAULT_CLAUDE_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND].map(hasAllowedToolsSlot)).toEqual([true, false, false]);
     expect([DEFAULT_CLAUDE_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND].every((t) => hasModelSlot(t) && hasEffortSlot(t))).toBe(true);
+  });
+});
+
+/**
+ * What `/bin/sh -c` hands the command's program: each argument, and what it reads on stdin. A shell function of the
+ * program's name stands in for it, so the words are the shell's own parse of the composed command.
+ */
+function shellArgs(cmd: string, cwd: string): { args: string[]; stdin: string } {
+  const program = /^(?:#[^\n]*\n)*(\S+)/.exec(cmd)![1]!;
+  const out = execFileSync('/bin/sh', ['-c', `${program}() { printf '%s\\000' "$@"; printf 'STDIN='; cat; }\n${cmd}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const parts = out.split('\0');
+  return { args: parts.slice(0, -1), stdin: parts.at(-1)!.replace(/^STDIN=/, '') };
+}
+
+/** The word after `flag` in `args`. */
+const after = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+// See specs/toolchain-discovery "Path slots reach the shell as one word". The defect: a daemon whose data directory lies
+// under a path with a space composed `--mcp-config /Users/someone/My Projects/app/...`, which the shell split, so no
+// launch started its agent.
+describe('path slots reach the shell as one word', () => {
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'orch-slots-')));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const worktree = path.join(dir, 'My Projects', "owner's app", '.orchestrator-run', 'worktrees', 'L1');
+  const orch = path.join(worktree, '.orchestrator');
+  mkdirSync(orch, { recursive: true });
+  writeFileSync(path.join(orch, 'brief.md'), 'the brief');
+  writeFileSync(path.join(orch, 'work-prompt.md'), 'the loop prompt');
+  const launch = { worktree, launchId: 'L1', taskId: 'T1', model: 'some-model', effort: 'high' as const };
+  const agyPaths = agyScratchPaths(worktree, 'L1');
+  mkdirSync(path.dirname(agyPaths.briefFile), { recursive: true });
+  writeFileSync(agyPaths.briefFile, '{"event":"user"}');
+
+  it('the Claude Code template, as the subprocess runner fills it, passes the MCP config and the brief whole', () => {
+    const { args, stdin } = shellArgs(substitute(DEFAULT_CLAUDE_COMMAND, { ...fixedSlots(launch), allowedTools: quoteRules(['Bash(git:*)']) }), worktree);
+    expect(args).toEqual(['-p', '--output-format', 'json', '--mcp-config', path.join(orch, 'mcp.json'), '--strict-mcp-config', '--permission-mode', 'acceptEdits', '--allowedTools', 'Bash(git:*)', '--model', 'some-model', '--effort', 'high', '--no-session-persistence']);
+    expect(stdin).toBe('the brief');
+  });
+
+  it('the Codex template passes the worktree, the last-message file and the brief whole, also with the work loop prompt', () => {
+    const settings = { sandbox: 'workspace-write' as const, ephemeral: true, ignoreUserConfig: true };
+    const shim = { command: 'node', args: ['/opt/orch/dist/agent/mcp-shim.js'] };
+    const spawned = shellArgs(composeCodexCommand(launch, { settings, maxWaitMs: 60_000, shim }), worktree);
+    expect(after(spawned.args, '-C')).toBe(worktree);
+    expect(after(spawned.args, '-o')).toBe(path.join(orch, 'last-message.txt'));
+    expect(spawned.args.at(-1)).toBe('-');
+    expect(spawned.stdin).toBe('the brief');
+    expect(shellArgs(composeCodexCommand(launch, { settings, maxWaitMs: 60_000, shim, brief: path.join(orch, 'work-prompt.md') }), worktree).stdin).toBe('the loop prompt');
+  });
+
+  it('the OpenCode template reads the brief whole, also with the work loop prompt', () => {
+    const spawned = shellArgs(composeOpenCodeCommand(launch, { settings: { pure: true } }), worktree);
+    expect(spawned.args).toEqual(['run', '--format', 'json', '--pure', '--print-logs', '--log-level', 'WARN', '-m', 'some-model', '--variant', 'high']);
+    expect(spawned.stdin).toBe('the brief');
+    expect(shellArgs(composeOpenCodeCommand(launch, { settings: { pure: true }, brief: path.join(orch, 'work-prompt.md') }), worktree).stdin).toBe('the loop prompt');
+  });
+
+  it('the agy template passes its own add-dir, settings and brief slots whole', () => {
+    const settingsJson = JSON.stringify({ permissions: { allow: [`read_file(${worktree}/)`], deny: [] } });
+    const { args, stdin } = shellArgs(composeAgyCommand(launch, { paths: agyPaths, settingsJson }), worktree);
+    expect(after(args, '--add-dir')).toBe(agyPaths.addDir);
+    expect(after(args, '--settings')).toBe(settingsJson);
+    expect(stdin).toBe('{"event":"user"}');
+  });
+
+  it('a template that quotes a slot itself, or joins it to other text, gets the path with no quote added', () => {
+    const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
+    const template = `# the agent's command\nprog {worktree} "{worktree}" '{worktree}' {worktree}/x "{worktree}"/y --dir={worktree} "--brief={briefJson}" \\"{worktree}`;
+    for (const wt of [worktree, odd]) {
+      const json = path.join(wt, '.orchestrator', 'brief.json');
+      expect(shellArgs(substitute(template, fixedSlots({ ...launch, worktree: wt })), dir).args).toEqual([wt, wt, wt, `${wt}/x`, `${wt}/y`, `--dir=${wt}`, `--brief=${json}`, `"${wt}`]);
+    }
+  });
+
+  it('a path of shell-safe characters is filled as written', () => {
+    const plain = { ...launch, worktree: '/srv/orch-run/worktrees/L1' };
+    expect(substitute('prog --mcp-config {mcpConfig} -C "{worktree}" < {brief}', fixedSlots(plain))).toBe('prog --mcp-config /srv/orch-run/worktrees/L1/.orchestrator/mcp.json -C "/srv/orch-run/worktrees/L1" < /srv/orch-run/worktrees/L1/.orchestrator/brief.md');
   });
 });
