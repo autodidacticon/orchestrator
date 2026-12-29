@@ -20,8 +20,8 @@ describe('run skills present a held job and wait for the user', () => {
       const text = skillText(path.join(root, file)).replace(/\s+/g, ' ');
       const start = text.indexOf('**heldForAccept** non-empty');
       expect(start, 'the heldForAccept step exists').toBeGreaterThan(-1);
-      const step = text.slice(start, start + 900);
-      for (const needle of ['`verifier.protectedPaths`', '`files`', 'wait for the user', '`accept_held`', '`reject_held`', "their reason"]) expect(step, needle).toContain(needle);
+      const step = text.slice(start, start + 1100);
+      for (const needle of ['`verifier.protectedPaths`', '`files`', 'wait for the user', "`accept_held` with the task and the entry's `holdId`", "`reject_held` with the task, the entry's `holdId` and their reason", 'held again for another decision when that recheck gives a different protected change']) expect(step, needle).toContain(needle);
     });
   }
 });

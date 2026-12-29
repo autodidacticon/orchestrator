@@ -381,8 +381,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       stderrLogger.warn('could not write config.json', { err: String(err) });
     }
   };
-  // The static operator and worker tokens, supplied from Secrets through the environment. None set: every route is
-  // open, the laptop mode. See specs/operator-control "API authentication".
+  // The static operator and worker tokens, supplied from Secrets through the environment. None set: every route but the
+  // held-job decisions is open, the laptop mode. See specs/operator-control "API authentication".
   const tokens = tokensFromEnv(process.env);
   if (!authEnabled(tokens) && !isLoopbackBind(config.apiBind)) {
     stderrLogger.warn('the API binds a non-loopback address with no ORCH_OPERATOR_TOKEN or ORCH_WORKER_TOKEN: every route is open to whoever reaches it', { bind: config.apiBind });

@@ -3,6 +3,7 @@
  * instead of published. Real git, the real verifier and the daemon's HTTP routes.
  * See specs/integration-pipeline "Protected paths hold a green job".
  */
+import { execFile } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -93,6 +94,11 @@ async function mcpSession(): Promise<{ call: (name: string, args: Record<string,
     call: async (name, args) => JSON.parse(((await client.callTool({ name, arguments: args })) as { content: Array<{ text: string }> }).content[0]!.text) as Record<string, unknown>,
   };
 }
+/** orchestrator-ctl as an operator runs it: a child process with the operator token in its environment, its exit code and output. */
+const ctl = (...argv: string[]) =>
+  new Promise<{ code: number; out: string }>((resolve) => {
+    execFile('node', ['--import', tsxLoader, path.resolve(here, '../../src/operator/cli.ts'), ...argv, '--url', h!.orch.apiBaseUrl!], { env: { ...(process.env as Record<string, string>), ORCH_OPERATOR_TOKEN: OPERATOR } }, (err, stdout) => resolve({ code: err ? ((err as { code?: number }).code ?? 1) : 0, out: stdout }));
+  });
 const mcpCall = async (name: string, args: Record<string, unknown>) => (await mcpSession()).call(name, args);
 
 type Wait = { matched: boolean; seq: number; digest: Record<string, unknown>; events?: Array<{ kind: string }> };
@@ -233,6 +239,9 @@ describe('verifier.protectedPaths', () => {
     await h!.waitFor(() => isHeld() && h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.held!.fingerprint !== first.held!.fingerprint, 60_000);
     expect(await woken).toMatchObject({ matched: true, digest: { heldForAccept: [{ taskId: 'T1', jobId: first.jobId, files: ['test/a.test.ts'] }] }, events: [{ kind: 'verify.held' }] });
     const replacement = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
+    const shown = ((await woken).digest['heldForAccept'] as Array<{ holdId: string }>)[0]!.holdId;
+    expect(shown).toBe(replacement.held!.holdId);
+    expect(shown).not.toBe(first.held!.holdId);
     expect(replacement.held).toMatchObject({ files: ['test/a.test.ts'] });
     expect(replacement.held).not.toHaveProperty('accepted');
     expect(replacement.held!.holdId).not.toBe(first.held!.holdId);
@@ -243,6 +252,12 @@ describe('verifier.protectedPaths', () => {
     expect(checks()).toBe(ran + 1);
     expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     expect(h!.orch.entry('T1').status.kind).toBe('submitted');
+    expect((await ctl('accept-held', 'T1', '--hold', first.held!.holdId)).code).toBe(1);
+    expect((await ctl('reject-held', 'T1', '--hold', first.held!.holdId, '--reason', 'late')).code).toBe(1);
+    expect(isHeld()).toBe(true);
+    expect((await ctl('accept-held', 'T1', '--hold', shown)).code).toBe(0);
+    await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
+    expect(trailers('T1')).toEqual(PUBLISHED);
   }, 90_000);
 
   it('discards a hold that arrives after its task was cancelled, so no decision is offered for it', async () => {
@@ -333,6 +348,21 @@ describe('verifier.protectedPaths', () => {
     expect((await post('/v1/tasks/T1/reject-held', { ...body, reason: 'x' }, null)).status).toBe(401);
     expect(isHeld()).toBe(true);
     expect((await post('/v1/tasks/T1/accept-held', body)).status).toBe(200);
+  }, 90_000);
+
+  it('keeps requiring the operator token for a persisted hold after the protected-path list is emptied', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED });
+    await waitHeld();
+    const hold = holdOf();
+    (h!.orch.config.verifier.protectedPaths as string[]).length = 0;
+    await h!.restart({ freshStore: true });
+    expect(h!.orch.config.verifier.protectedPaths).toEqual([]);
+    expect(isHeld()).toBe(true);
+    expect((await post('/v1/tasks/T1/accept-held', { hold }, null)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/reject-held', { hold, reason: 'x' }, null)).status).toBe(401);
+    expect((await post('/v1/tasks/T1/accept-held', { hold }, 'not-the-token')).status).toBe(401);
+    expect(isHeld()).toBe(true);
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
   }, 90_000);
 
   it('refuses every decision while the list is set and the daemon has no operator token at all', async () => {

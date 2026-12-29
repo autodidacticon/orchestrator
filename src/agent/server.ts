@@ -29,7 +29,7 @@ export class ApiServer {
   /** Accepted `Host` values on a loopback bind; undefined when the bind is not loopback (no `Host` check). */
   private acceptedHosts: HostEntry[] | undefined;
 
-  /** The static operator and worker tokens; none configured leaves every route open (laptop mode). */
+  /** The static operator and worker tokens; none configured leaves every route open (laptop mode) except the held-job decisions, which need the operator token. */
   private readonly tokens: ApiTokens;
 
   constructor(

@@ -2,7 +2,7 @@
  * The API's route classes and their credentials (M6). The daemon reads two static tokens from its environment,
  * supplied from Secrets: `ORCH_OPERATOR_TOKEN` for operator routes and `ORCH_WORKER_TOKEN` for worker routes. Each is
  * sent as `Authorization: Bearer <token>`. Agent routes keep their per-launch bearer and the health probes stay open.
- * With neither token set (laptop mode) every route is open, as before; with either set, auth is on and a class whose
+ * With neither token set (laptop mode) every route is open, as before, except the `credentialed` ones (the held-job decisions); with either set, auth is on and a class whose
  * token is unset refuses every request. See specs/operator-control "API authentication".
  */
 import { createHash, timingSafeEqual } from 'node:crypto';
