@@ -17,6 +17,7 @@
 import { existsSync, mkdtempSync, readFileSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { defaultConfig } from '../../../src/config.js';
 import { parseExecutionProfile } from '../../../src/runner/equivalence.js';
@@ -27,7 +28,7 @@ import { runWorkerLoop, type WorkerSettings } from '../../../src/worker/loop.js'
 import { gitIn, makeRepo, makeSlice, type SliceHarness } from '../../slice/harness.js';
 import { dropRun, freshRunId, pgAvailable, stopTestPostgres, testDatabase } from '../../state/pg-db.js';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
 const ALL = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const CODEX = parseExecutionProfile({ protocol: 1, runner: 'codex', inventory: ['gpt-6.2-astra', 'gpt-6.2-sol'].map((model) => ({ runner: 'codex', author: 'openai', model, effortControl: { kind: 'levels', levels: ALL } })) });
 const CLAUDE = parseExecutionProfile({ protocol: 1, runner: 'claude-code', inventory: [{ runner: 'claude-code', author: 'anthropic', model: 'claude-opus-5-5', effortControl: { kind: 'levels', levels: ALL.slice(0, 5) } }] });

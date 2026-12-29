@@ -5,6 +5,7 @@
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseProfileField } from '../../../src/launch/negotiation.js';
 import { makeSlice, type SliceHarness } from '../../slice/harness.js';
@@ -123,7 +124,7 @@ describe('model-selection and pull-runner: retained claim scenarios with the pol
 describe('P1 runner:claude-code: the import skills say an ordinary runner label is portable only under the enabled pull policy', () => {
   it.each(['claude-code', 'codex', 'opencode', 'agy'])('%s import skill', (host) => {
     const folder = host === 'agy' ? 'orchestrator-import' : 'import';
-    const text = readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), `../../../hosts/${host}/skills/${folder}/SKILL.md`), 'utf8').replace(/\s+/g, ' ');
+    const text = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), `../../../hosts/${host}/skills/${folder}/SKILL.md`), 'utf8').replace(/\s+/g, ' ');
     expect(text).toContain('Use it when the runner or model is a hard requirement (a required tool, a provider restriction, compliance)');
     expect(text).toContain('a plain `runner:` label is a preference that pull-mode provider equivalence may translate once the operator enables it (it is off by default)');
   });
@@ -148,7 +149,7 @@ describe('model-selection profile sources', () => {
 });
 
 describe('pull-runner bound profile immutability: route or quantization changes', () => {
-  const doc = readFileSync(path.resolve(path.dirname(new URL(import.meta.url).pathname), '../../../docs/provider-profile-equivalence.md'), 'utf8');
+  const doc = readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../docs/provider-profile-equivalence.md'), 'utf8');
   const block = /<!-- example: profile-opencode -->\s*```json\n([\s\S]*?)\n```/.exec(doc)![1]!;
   const base = JSON.parse(block) as Json;
   const digest = (p: Json) => {

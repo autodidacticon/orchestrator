@@ -8,6 +8,7 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { daemonCommand, health, startDaemon, stopDaemon } from '../../src/runs/lifecycle.js';
@@ -17,7 +18,7 @@ import { adminClient, dropRun, freshSchema, pgAvailable, pgSource, stopTestPostg
 import { gitIn, makeRepo, tsxLoader } from './harness.js';
 
 const execFileP = promisify(execFile);
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '../..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const PASSWORD = 'pw-Zq9-s3cret';
 
 let dirs: string[] = [];
