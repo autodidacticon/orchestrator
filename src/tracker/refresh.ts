@@ -4,7 +4,7 @@ import { type Store, trackerOf } from '../state/store.js';
 
 const READ_AT = 'trackerReadAt';
 
-/** The latest time a session sent the tracker root through an import or reported that nothing had changed; a recorded tracker's own time before either. */
+/** The latest of the tracker's recording time, which every import that names the tracker sets (accepted or refused), and the last report that nothing had changed. */
 export function trackerReadAt(store: Store): number | undefined {
   const tracker = trackerOf(store);
   if (!tracker) return undefined;

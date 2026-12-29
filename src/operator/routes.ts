@@ -22,7 +22,7 @@ import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
 import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
-import { importAsTrackerRead, refreshFacts, refreshIsDue, refusal, registerTrackerRefreshRoute } from './tracker-refresh.js';
+import { refreshFacts, refreshIsDue, refusal, registerTrackerRefreshRoute } from './tracker-refresh.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
 import { selectionSchema, destinationFacts, selectDestination, readDestination, modeForDestination } from '../runs/destination.js';
 import { nativeSessionSchema } from '../runs/session.js';
@@ -592,7 +592,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     }
     graphWritePending = true;
     try {
-      return await importAsTrackerRead(orch, body['tracker'] !== undefined, () => writeGraphAndReload(orch, content));
+      return await writeGraphAndReload(orch, content);
     } finally {
       graphWritePending = false;
     }
