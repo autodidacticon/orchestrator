@@ -171,12 +171,18 @@ function compile(glob: string): Automaton {
       else {
         if (pairs.has(j) && !groupExits.has(j)) {
           const slashes: number[] = [];
+          let reachesEnd = false;
           const pending = [...(alts.get(j) as number[])];
           for (let a = pending.pop(); a !== undefined; a = pending.pop()) {
             if (glob[a] === '/') slashes.push(a);
             else if (pairs.has(a)) for (const inner of alts.get(a) as number[]) pending.push(inner);
+            else if (glob[a] === ',' || glob[a] === '}') {
+              const after = exitAt((pairs.get(groupOf.get(a) as number) as number) + 1);
+              if (after?.end) reachesEnd = true;
+              else if (after) for (const k of after.slashes) slashes.push(k);
+            }
           }
-          groupExits.set(j, slashes.length ? { id: exitCount++, slashes, end: false } : null);
+          groupExits.set(j, slashes.length || reachesEnd ? { id: exitCount++, slashes, end: reachesEnd } : null);
         }
         result = pairs.has(j) ? (groupExits.get(j) as Exit | null) : null;
         break;
