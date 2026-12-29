@@ -113,6 +113,14 @@ function fillWord(word: string, state: QuoteState): string {
   }
 }
 
+/** `text` with each slot's value as written, as a here document's delimiter needs: the shell matches it as text. */
+function asWritten(text: string, vars: Readonly<Record<string, SlotValue>>): string {
+  return text.replace(/\{(\w+)\}/g, (slot, name: string) => {
+    const value = Object.hasOwn(vars, name) ? vars[name] : undefined;
+    return value === undefined ? slot : typeof value === 'string' ? value : value.word;
+  });
+}
+
 /** A backquoted command loses one backslash before a backslash, a backquote and `$` before its shell reads it. */
 function backquoted(filled: string): string {
   return filled.replace(/[\\`$]/g, '\\$&');
@@ -130,10 +138,12 @@ const ENDS_A_WORD = /[ \t\n;&|()<>]/;
  * the quotes the slot stands in: unquoted it is single-quoted unless every character is shell-safe (so an ordinary path
  * composes exactly as before); inside double quotes a backslash, `"`, `$` and a backquote are escaped; inside single
  * quotes each `'` closes, escapes and reopens the quote; in a here document body a backslash, `$` and a backquote are
- * escaped, or nothing when its delimiter is quoted. A template may therefore write `{brief}`, `"{brief}"` or
+ * escaped, or nothing when its delimiter is quoted; in a here document's delimiter, which the shell matches as text, the
+ * value is pasted as written on both of its lines. A template may therefore write `{brief}`, `"{brief}"` or
  * `'{brief}'`. The template is read as POSIX sh reads it: quotes, backslash escapes and line continuations, `#`
- * comments, here documents, and `$(...)` and backquoted commands, whose text starts unquoted for the shell they run in.
- * A slot inside a string another shell reads, such as `sh -c "..."`, is escaped for this template's quotes only.
+ * comments, here documents, and `$(...)` and backquoted commands, whose text starts unquoted for the shell they run in
+ * and whose end `substitutionEnd` finds past case patterns, comments and here document bodies. A slot inside a string
+ * another shell reads, such as `sh -c "..."`, is escaped for this template's quotes only.
  * See specs/toolchain-discovery "Path slots reach the shell as one word".
  */
 export function substitute(template: string, vars: Readonly<Record<string, SlotValue>>): string {
@@ -180,10 +190,10 @@ function fill(text: string, vars: Readonly<Record<string, SlotValue>>, start: Qu
       i = end;
       continue;
     }
-    if (state === 'unquoted' && ch === '<' && next === '<' && text[i + 2] !== '<') {
+    if (state === 'unquoted' && ch === '<' && next === '<') {
       const { doc, end } = heredocOperator(text, i);
-      if (doc.word) heredocs.push(doc);
-      out += text.slice(i, end);
+      if (doc) heredocs.push(doc);
+      out += asWritten(text.slice(i, end), vars);
       wordStart = false;
       i = end;
       continue;
@@ -193,7 +203,10 @@ function fill(text: string, vars: Readonly<Record<string, SlotValue>>, start: Qu
       i++;
       for (const doc of heredocs) {
         const end = heredocsEnd(text, i, [doc]);
-        out += fill(text.slice(i, end), vars, doc.quoted ? 'literal' : 'heredoc', layer);
+        const lastLine = Math.max(i, text.lastIndexOf('\n', end - 2) + 1);
+        const line = text.slice(lastLine, end).replace(/\n$/, '');
+        const bodyEnd = (doc.strip ? line.replace(/^\t+/, '') : line) === doc.word ? lastLine : end;
+        out += fill(text.slice(i, bodyEnd), vars, doc.quoted ? 'literal' : 'heredoc', layer) + asWritten(text.slice(bodyEnd, end), vars);
         i = end;
       }
       heredocs = [];

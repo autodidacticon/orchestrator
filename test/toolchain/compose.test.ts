@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { agyScratchPaths, composeAgyCommand } from '../../src/runner/agy.js';
 import { composeCodexCommand } from '../../src/runner/codex.js';
-import { ALLOWED_TOOLS_SLOT, DEFAULT_CLAUDE_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND, fixedSlots, hasAllowedToolsSlot, hasEffortSlot, hasModelSlot, quoteRules } from '../../src/runner/command.js';
+import { ALLOWED_TOOLS_SLOT, DEFAULT_CLAUDE_COMMAND, DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND, fixedSlots, hasAllowedToolsSlot, hasEffortSlot, hasModelSlot, quoteRules, shellWord } from '../../src/runner/command.js';
 import { composeOpenCodeCommand } from '../../src/runner/opencode.js';
 import { SubprocessRunner, substitute } from '../../src/runner/subprocess.js';
 import type { Launch } from '../../src/state/store.js';
@@ -113,9 +113,9 @@ describe('runner command composition', () => {
  * What `/bin/sh -c` hands the command's program: each argument, and what it reads on stdin. A shell function of the
  * program's name stands in for it, so the words are the shell's own parse of the composed command.
  */
-function shellArgs(cmd: string, cwd: string): { args: string[]; stdin: string } {
+function shellArgs(cmd: string, cwd: string, shell = '/bin/sh'): { args: string[]; stdin: string } {
   const program = /^(?:#[^\n]*\n)*(\S+)/.exec(cmd)![1]!;
-  const out = execFileSync('/bin/sh', ['-c', `${program}() { printf '%s\\000' "$@"; printf 'STDIN='; cat; }\n${cmd}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const out = execFileSync(shell, ['-c', `${program}() { printf '%s\\000' "$@"; printf 'STDIN='; cat; }\n${cmd}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const parts = out.split('\0');
   return { args: parts.slice(0, -1), stdin: parts.at(-1)!.replace(/^STDIN=/, '') };
 }
@@ -201,6 +201,29 @@ describe('path slots reach the shell as one word', () => {
       const slots = { ...fixedSlots({ ...launch, worktree: wt }), none: '' };
       expect(shellArgs(substitute(template, slots), dir)).toEqual({ args: ['--label=run #1', ' #2', '--tag=a#b', 'the brief', 'the brief', wt], stdin: `${wt} costs $1\n` });
       expect(shellArgs(substitute(quotedDelimiter, slots), dir)).toEqual({ args: [wt], stdin: `${wt} costs $1\n` });
+    }
+  });
+
+  // EXTERNAL: macOS /bin/sh (bash 3.2) itself ends `$(` at a case pattern's `)`, so this runs under dash, the Debian and Ubuntu /bin/sh.
+  it.skipIf(!existsSync('/bin/dash'))('a slot in a here document delimiter, or after a command substitution holding a case pattern, a comment, a here document or a case argument, gets the quotes the shell reads there', () => {
+    const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
+    const template = [
+      "prog <<'{taskId}' >&2",
+      'it\'s "{worktree}"',
+      '{taskId}',
+      'prog <<{tag} >&2',
+      '{tag}',
+      "prog <<'' >&2",
+      'say "it\'s',
+      '',
+      `prog {worktree} "$(case run in run) printf '%s' "{brief}";; esac)" "$(printf %s "{worktree}" # a ) say "hi`,
+      ')" "$(cat <<EOF',
+      '{worktree}) "q',
+      'EOF',
+      ')" "$(printf %s case)" "{worktree}"',
+    ].join('\n');
+    for (const wt of [worktree, odd]) {
+      expect(shellArgs(substitute(template, { ...fixedSlots({ ...launch, worktree: wt }), tag: shellWord('end$1') }), dir, '/bin/dash').args).toEqual([wt, path.join(wt, '.orchestrator', 'brief.md'), wt, `${wt}) "q`, 'case', wt]);
     }
   });
 

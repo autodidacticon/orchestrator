@@ -32,18 +32,62 @@ export function checkCommandPatterns(checkCommand: string | undefined): string[]
   return out;
 }
 
-/** The index just past the `)` that closes a `$(` whose text starts at `i`, or the string's length when none does. */
+/** Reserved words after which the next word is still in command position, so `case` there opens a case. */
+const BEFORE_A_COMMAND = new Set(['!', '{', 'do', 'elif', 'else', 'if', 'then', 'until', 'while']);
+const RESERVED_WORD = /(?:case|esac|!|\{|do|elif|else|if|then|until|while)(?=[\s;&|()<>]|$)/y;
+
+function reservedWordAt(s: string, i: number): string | undefined {
+  RESERVED_WORD.lastIndex = i;
+  return RESERVED_WORD.exec(s)?.[0];
+}
+
+/**
+ * The index just past the `)` that closes a `$(` whose text starts at `i`, or the string's length when none does. As the
+ * shell does, it skips quotes, `#` comments and here document bodies, and reads a `)` ending a case pattern as part of it.
+ */
 export function substitutionEnd(s: string, i: number): number {
   let depth = 1;
+  const caseDepths: number[] = [];
   let quote: string | undefined;
+  let wordStart = true;
+  let commandStart = true;
+  let heredocs: Heredoc[] = [];
   for (; i < s.length; i++) {
-    const c = s[i];
-    if (c === '\\' && quote !== "'") i++;
-    else if (quote) {
+    const c = s[i] as string;
+    const reserved = !quote && wordStart ? reservedWordAt(s, i) : undefined;
+    if (c === '\\' && quote !== "'") {
+      if (!quote && s[i + 1] !== '\n') wordStart = commandStart = false;
+      i++;
+    } else if (quote) {
       if (c === quote) quote = undefined;
-    } else if (c === '"' || c === "'" || c === '`') quote = c;
-    else if (c === '(') depth++;
-    else if (c === ')' && --depth === 0) return i + 1;
+    } else if (c === '#' && wordStart) {
+      const nl = s.indexOf('\n', i);
+      i = (nl < 0 ? s.length : nl) - 1;
+    } else if (c === '<' && s[i + 1] === '<') {
+      const { doc, end } = heredocOperator(s, i);
+      if (doc) heredocs.push(doc);
+      i = end - 1;
+      wordStart = commandStart = false;
+    } else if (c === '\n' && heredocs.length) {
+      i = heredocsEnd(s, i + 1, heredocs) - 1;
+      heredocs = [];
+      wordStart = commandStart = true;
+    } else if (c === ')' && caseDepths.at(-1) === depth) {
+      wordStart = commandStart = true;
+    } else if (c === ')' && --depth === 0) {
+      return i + 1;
+    } else if (reserved) {
+      if (reserved === 'case' && commandStart) caseDepths.push(depth);
+      else if (reserved === 'esac' && caseDepths.at(-1) === depth) caseDepths.pop();
+      commandStart = commandStart && BEFORE_A_COMMAND.has(reserved);
+      wordStart = false;
+      i += reserved.length - 1;
+    } else {
+      if (c === '"' || c === "'" || c === '`') quote = c;
+      else if (c === '(') depth++;
+      wordStart = /[\s;&|()<>]/.test(c);
+      commandStart = /[\n;&|()]/.test(c) || (wordStart && commandStart);
+    }
   }
   return s.length;
 }
@@ -64,8 +108,11 @@ export interface Heredoc {
   quoted: boolean;
 }
 
-/** The here document operator (`<<` or `<<-` and its delimiter word) at `i`, and the index just past it. */
-export function heredocOperator(s: string, i: number): { doc: Heredoc; end: number } {
+/**
+ * The here document operator (`<<` or `<<-` and its delimiter word) at `i`, and the index just past it. `doc` is absent
+ * when no delimiter follows, as in `<<<`; an empty quoted one, as in `<<''`, ends the body at the first empty line.
+ */
+export function heredocOperator(s: string, i: number): { doc?: Heredoc; end: number } {
   let j = i + 2;
   const strip = s[j] === '-';
   if (strip) j++;
@@ -89,7 +136,7 @@ export function heredocOperator(s: string, i: number): { doc: Heredoc; end: numb
       j++;
     }
   }
-  return { doc: { word, strip, quoted }, end: j };
+  return word || quoted ? { doc: { word, strip, quoted }, end: j } : { end: j };
 }
 
 /** The index just past the delimiter line of the last of `docs`, whose bodies start at `i`, or the string's length. */
@@ -156,7 +203,7 @@ function splitCommands(s: string): string[] {
       i += 2;
     } else if (c === '<' && next === '<') {
       const { doc, end } = heredocOperator(s, i);
-      if (doc.word) heredocs.push(doc);
+      if (doc) heredocs.push(doc);
       cur += s.slice(i, end);
       i = end - 1;
     } else if (c === '\n' && heredocs.length) {
