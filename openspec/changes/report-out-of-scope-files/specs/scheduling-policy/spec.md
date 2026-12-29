@@ -27,6 +27,6 @@ A file path relative to the repository root SHALL match a scope glob when the wh
 - **WHEN** the scope is `.`
 - **THEN** every file matches
 
-#### Scenario: Too many brace alternatives
-- **WHEN** a glob holds more than 128 brace alternatives
-- **THEN** every file matches it, so it produces no report
+#### Scenario: Many brace groups
+- **WHEN** a glob holds thirty consecutive `{a,b}` groups
+- **THEN** a file matches exactly when its path begins with thirty letters, each `a` or `b`, and the answer comes at once, without expanding the alternatives

@@ -34,7 +34,7 @@ const recorder = () => ({
 function publish(jobId: string, taskId: string, files: string[]): void {
   const job: VerifierJob = { jobId, taskId, launchId: `L-${jobId}`, sealedSha: 's', baseSha: 'b', status: 'queued', applied: false, createdAt: ++clock, updatedAt: clock };
   store.createJob(job);
-  publishJob(recorder(), job, { publishedSha: `p-${jobId}` }, files);
+  publishJob(recorder(), job, { publishedSha: `p-${jobId}`, changedFiles: files });
 }
 
 describe('out-of-scope report', () => {

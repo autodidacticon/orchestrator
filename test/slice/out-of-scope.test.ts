@@ -6,11 +6,14 @@
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { OperatorClient } from '../../src/operator/index.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { pathsBetween } from '../../src/workspace/git.js';
 import { gitIn, makeRepo, makeSlice, type SliceHarness } from './harness.js';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 let h: SliceHarness | undefined;
 const scratch: string[] = [];
 afterEach(async () => {
@@ -24,12 +27,21 @@ const get = async (h: SliceHarness, route: string) => {
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 };
 
-/** The ordinary MCP wait, pointed at the slice's daemon, with the digest as a client reads it. */
+/** The MCP wait tool, run over stdio against the slice's daemon as a remote one, with the digest as a client reads it. */
 async function waitDigest(h: SliceHarness): Promise<Record<string, unknown>> {
-  const client = new OperatorClient({ env: {} });
-  (client as unknown as { url: () => Promise<string> }).url = async () => h.orch.apiBaseUrl!;
-  const r = await client.at(undefined).wait({ afterSeq: 0, timeoutMs: 0 });
-  return r.body['digest'] as Record<string, unknown>;
+  const home = mkdtempSync(path.join(tmpdir(), 'orch-out-of-scope-mcp-'));
+  scratch.push(home);
+  const launcher = path.resolve(here, '../../hosts/codex/bin/orchestrator.mjs');
+  const env = { ...(process.env as Record<string, string>), ORCH_HOME: home, ORCH_URL: h.orch.apiBaseUrl!, ORCH_REMOTE: '1' };
+  const client = new Client({ name: 'out-of-scope-test', version: '0' });
+  try {
+    await client.connect(new StdioClientTransport({ command: 'node', args: [launcher, 'mcp'], env, stderr: 'pipe' }));
+    const res = await client.callTool({ name: 'wait', arguments: { until: 'any', afterSeq: 0, timeoutMs: 0 } });
+    const body = JSON.parse((res as { content: Array<{ text: string }> }).content[0]!.text) as { digest: Record<string, unknown> };
+    return body.digest;
+  } finally {
+    await client.close().catch(() => undefined);
+  }
 }
 
 /** A slice directory that the slice's own cleanup removes, holding the work for launch 1 of T1. */
@@ -85,7 +97,7 @@ describe('out-of-scope files at publication', () => {
     expect(h.store.listJobs({ taskId: 'T1', status: 'published' })[0]?.outOfScopeFiles).toEqual(['src/ui/sp ace "q".ts', 'src/ui/é.ts']);
   }, 90_000);
 
-  it('a graph with no out-of-scope task reports an empty list, before and after a graph loads', async () => {
+  it('a graph with no out-of-scope task reports an empty list in status and the wait digest once its graph is loaded', async () => {
     h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit }', realVerifier: true });
     await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 30_000);
     expect((await get(h, '/v1/status')).body['outOfScope']).toEqual([]);

@@ -50,7 +50,7 @@ async function landedOnOrigin(o: Orchestrator, jobs: readonly VerifierJob[]): Pr
 async function recordLanded(o: Orchestrator, job: VerifierJob, sha: string): Promise<void> {
   // The files the commit changed, for the baseMoved notice sent when the publication is applied.
   const changedFiles = await pathsOfCommit(o.config.repoPath, sha);
-  publishJob(o, job, { publishedSha: sha, verifiedSha: job.verifiedSha ?? sha, changedFiles, ...NO_CLAIM, updatedAt: o.now() }, changedFiles);
+  publishJob(o, job, { publishedSha: sha, verifiedSha: job.verifiedSha ?? sha, changedFiles, ...NO_CLAIM, updatedAt: o.now() });
   o.log.info('recovery: launch trailer found on origin; job published there', { taskId: job.taskId, jobId: job.jobId, from: job.status, publishedSha: sha });
 }
 
@@ -295,8 +295,8 @@ async function recoverNow(o: Orchestrator): Promise<void> {
       originUnreachable: lookup.kind === 'unreachable',
     });
     if (resolved === 'published') {
-      const landedFiles = job.squashSha ? await pathsOfCommit(o.config.repoPath, job.squashSha) : [];
-      publishJob(o, job, { publishedSha: job.squashSha, verifiedSha: job.verifiedSha, ...NO_CLAIM, updatedAt: o.now() }, landedFiles);
+      const changedFiles = job.squashSha ? await pathsOfCommit(o.config.repoPath, job.squashSha) : job.changedFiles;
+      publishJob(o, job, { publishedSha: job.squashSha, verifiedSha: job.verifiedSha, changedFiles, ...NO_CLAIM, updatedAt: o.now() });
     } else {
       store.updateJob(job.jobId, { status: 'queued', ...NO_CLAIM, updatedAt: o.now() });
     }

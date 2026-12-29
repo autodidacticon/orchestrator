@@ -8,7 +8,7 @@ A task's declared `scope` defers overlapping candidates at admission, and the br
 - One `verify.outOfScope` event is written per job that has such files.
 - `status.outOfScope`, the wait digest's `outOfScope` and the review index's per-task `outOfScopeFiles` name those files.
 - The changed files are listed by NUL-delimited Git output, with both paths of a rename, and every path that publishes a job supplies them, including a commit already on origin.
-- Matching is bounded: a glob with more than 128 brace alternatives matches every file.
+- Matching is exact and bounded: a glob compiles to a small automaton, with no expansion of brace alternatives and no recursion, so no glob delays or fails a publication.
 - A job that recovery publishes from its launch trailer records the same list.
 - scheduling-policy states how a file is matched against a scope glob (`**`, a literal path, a brace pattern); the overlap rule's static-prefix comparison does not answer that.
 
@@ -18,4 +18,4 @@ Not proposed: holding or failing a job for an out-of-scope file, and widening a 
 
 - Capabilities: `scheduling-policy` (ADDED `Scope glob matching`), `integration-pipeline` (ADDED `Out-of-scope files`), `operator-control` (ADDED `Status report: out-of-scope files`, `Review bundle: index entry out-of-scope files`), `operator-mcp` (ADDED `Wait digest: outOfScope`).
 - Code: `src/loop/{scope-match,scope-report,schedule,orchestrator}.ts`, `src/verify/verifier.ts`, `src/workspace/git.ts`, `src/launch/recovery.ts`, `src/operator/{routes,review,mcp-server}.ts`, `src/state/store.ts`, and the review skills of each host.
-- Tests: `test/loop/scope-match.test.ts`, `test/slice/out-of-scope.test.ts`, `test/slice/durable-publish.test.ts`, `test/slice/origin.test.ts`.
+- Tests: `test/loop/scope-match.test.ts`, `test/slice/out-of-scope.test.ts`, `test/slice/durable-publish.test.ts`, `test/slice/origin-failures.test.ts`.

@@ -18,15 +18,18 @@ import { classifyFetchFailure, classifyPushFailure, Origin, OriginFetchError } f
 import { gitIn, makeRepo, makeSlice, single, type SliceHarness } from './harness.js';
 
 let h: SliceHarness | undefined;
+const fixtureDirs: string[] = [];
 afterEach(async () => {
   setCrashHook(undefined);
   delete process.env['ORCH_CRASH_AT'];
   await h?.cleanup();
   h = undefined;
+  for (const dir of fixtureDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 function fixture(): { dir: string; repo: string; bare: string } {
   const dir = mkdtempSync(path.join(tmpdir(), 'orch-origin-fail-'));
+  fixtureDirs.push(dir);
   const repo = makeRepo(dir);
   const bare = path.join(dir, 'origin.git');
   gitIn(dir, 'clone', '-q', '--bare', repo, bare);

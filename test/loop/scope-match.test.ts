@@ -59,13 +59,27 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/a.ts', './')).toBe(true);
   });
 
-  it('answers at once for a glob built to make a matcher stall', () => {
+  it('matches nested braces and slashes inside braces exactly', () => {
+    expect(inScopeGlob('src/a/x.ts', 'src/{a,b/{c,d}}/x.ts')).toBe(true);
+    expect(inScopeGlob('src/b/d/x.ts', 'src/{a,b/{c,d}}/x.ts')).toBe(true);
+    expect(inScopeGlob('src/b/e/x.ts', 'src/{a,b/{c,d}}/x.ts')).toBe(false);
+    expect(inScopeGlob('src/x.ts', 'src/{a,}/x.ts')).toBe(false);
+    expect(inScopeGlob('src/{x.ts', 'src/{x.ts')).toBe(true);
+  });
+
+  it('answers exactly and at once for globs built to make a matcher stall or overflow its stack', () => {
     const started = Date.now();
-    const stars = `${'a*'.repeat(40)}b`;
-    expect(inScopeGlob(`${'a'.repeat(200)}.ts`, stars)).toBe(false);
+    expect(inScopeGlob(`${'a'.repeat(200)}.ts`, `${'a*'.repeat(40)}b`)).toBe(false);
     expect(inScopeGlob('a/'.repeat(60) + 'x.ts', '**/**/**/**/**/**/**/**/y.ts')).toBe(false);
     const manyBraces = '{a,b}'.repeat(30);
-    expect(inScopeGlob('anything/at/all.ts', manyBraces)).toBe(true);
-    expect(Date.now() - started).toBeLessThan(1000);
+    expect(inScopeGlob('anything/at/all.ts', manyBraces)).toBe(false);
+    expect(inScopeGlob('ab'.repeat(15), manyBraces)).toBe(true);
+    const deep = `${'{a,'.repeat(5000)}z${'}'.repeat(5000)}`;
+    expect(inScopeGlob('z', deep)).toBe(true);
+    expect(inScopeGlob('q', deep)).toBe(false);
+    expect(inScopeGlob('src/y.ts', `${'**/'.repeat(5000)}x.ts`)).toBe(false);
+    expect(inScopeGlob('src/x.ts', `${'**/'.repeat(5000)}x.ts`)).toBe(true);
+    expect(inScopeGlob('x.ts', `${'**/'.repeat(5000)}x.ts`)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 });

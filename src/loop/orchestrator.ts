@@ -4393,7 +4393,7 @@ export class Orchestrator implements OrchestratorCore {
       return;
     }
     if (outcome.kind === 'published') {
-      publishJob(this, job, { publishedSha: outcome.publishedSha, verifiedSha: outcome.verifiedSha, changedFiles: outcome.changedFiles, ...NO_CLAIM, updatedAt: this.now() }, outcome.changedFiles);
+      publishJob(this, job, { publishedSha: outcome.publishedSha, verifiedSha: outcome.verifiedSha, changedFiles: outcome.changedFiles, ...NO_CLAIM, updatedAt: this.now() });
     } else if (outcome.kind === 'requeue') {
       // A refused or unreachable push waits a backoff; refusals up to git.pushRefusalLimit, then the task is blocked. See specs/integration-pipeline "Push failures are classified".
       // The refusal count, the event and the row are one write: a crash in between never charges a refusal twice for one result.
