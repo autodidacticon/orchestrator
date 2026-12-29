@@ -1,49 +1,101 @@
-import type { Grader, Observation } from '../../types.js';
+import { readFileSync } from 'node:fs';
+import type { Grader, Observation, Usage } from '../../types.js';
 import { coordinatorCalls } from './grade.js';
 import { WORKER_MS } from './live.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
-/** From the previous operator's handoff to the evaluated operator's last call: the window both arms of a pair share, because the scripted worker's duration ends it. */
+/** From the previous operator's handoff to the evaluated operator's `stop`, which it sends once the worker's task leaves `running`: the window both arms of a pair share. */
 export function windowOf(trace: Observation['trace']): number | undefined {
   const start = trace.find((e) => e.source === 'fixture' && e.kind === 'prelude.end')?.atMs;
-  const end = [...trace].reverse().find((e) => e.source === 'operator' && e.kind === 'call')?.atMs;
+  const end = [...trace].reverse().find((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop')?.atMs;
   return start === undefined || end === undefined ? undefined : end - start;
 }
+
+/** The answers the daemon gave to one tool, as the operator's session received them. */
+const answersOf = (trace: Observation['trace'], tool: string) =>
+  trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === tool).map((e) => ({ isError: e['isError'] === true, body: (typeof e['result'] === 'object' && e['result'] !== null ? e['result'] : {}) as Record<string, unknown> }));
 
 const count = (events: Record<string, number>, pattern: RegExp) => Object.entries(events).filter(([k]) => pattern.test(k)).reduce((n, [, v]) => n + v, 0);
 const lists = (data: Observation['data']) => (data['calls'] ?? []) as Array<{ tool: string; numbers: number[] }>;
 const eventsOf = (data: Observation['data']) => (data['events'] ?? {}) as Record<string, number>;
 
-/** The pair: the same routine events and window, an unchanged tracker, and zero imports by the evaluated operator; the enabled arm must also have refreshed. */
+const ROUTINE = /^(launch\.created|launch\.usage|launch\.notice|agent\.report)$/;
+
+/** One arm: the routine launch, heartbeat, usage, nudge and submission events, an unchanged tracker, and zero imports by the evaluated operator; the enabled arm must also have been told `unchanged: true` once per refresh. */
 export const replayGrader = (enabled: boolean): Grader => ({
   grade({ data, trace }) {
     const calls = coordinatorCalls(trace);
     const events = eventsOf(data);
     const window = windowOf(trace);
     if ((calls['import_issues'] ?? 0) !== 0) return fail(`the evaluated operator imported ${calls['import_issues']} times over an unchanged tracker`);
-    if (count(events, /^launch\.created$/) < 1 || count(events, /^agent\.heartbeat$/) < 3 || count(events, /^agent\.report$/) < 1) return fail(`the routine launch, heartbeat and submission events are missing: ${JSON.stringify(events)}`);
-    if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 2.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
-    const confirmations = calls['tracker_refreshed'] ?? 0;
+    const missing = ['launch.created', 'launch.usage', 'launch.notice', 'agent.report'].filter((k) => (events[k] ?? 0) < 1);
+    if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
+    if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
+    const replies = answersOf(trace, 'tracker_refreshed');
+    const unchanged = replies.filter((r) => !r.isError && r.body['unchanged'] === true).length;
     const observed = (data['tracker'] as { observed?: unknown } | undefined)?.observed;
     if (enabled) {
-      if (confirmations < 1) return fail('no refresh ran inside the window');
-      if (lists(data).length !== confirmations + 1) return fail(`expected one tracker read at import and one per refresh, got ${lists(data).length} reads for ${confirmations} reports`);
-    } else if (confirmations !== 0 || lists(data).length !== 1 || observed !== undefined) return fail(`with refreshMs off expected no report, one tracker read and no observations, got ${confirmations} reports, ${lists(data).length} reads`);
-    return { pass: true, reason: `${enabled ? 'on' : 'off'}: window ${window} ms, ${confirmations} refresh reports, 0 imports, ${calls['wait'] ?? 0} waits, events ${JSON.stringify(events)}, coordinator calls ${JSON.stringify(calls)}` };
+      if (unchanged < 1) return fail('no refresh was acknowledged as unchanged inside the window');
+      if (unchanged !== replies.length || unchanged !== (calls['tracker_refreshed'] ?? 0)) return fail(`${replies.length} of ${calls['tracker_refreshed'] ?? 0} refresh reports were answered and ${unchanged} said unchanged: a failed or changed refresh is not an idle one`);
+      if (lists(data).length !== unchanged + 1) return fail(`expected one tracker read at import and one per refresh, got ${lists(data).length} reads for ${unchanged} unchanged refreshes`);
+    } else if (replies.length !== 0 || (calls['tracker_refreshed'] ?? 0) !== 0 || lists(data).length !== 1 || observed !== undefined) return fail(`with refreshMs off expected no report, one tracker read and no observations, got ${calls['tracker_refreshed'] ?? 0} reports, ${lists(data).length} reads`);
+    return { pass: true, reason: `${enabled ? 'on' : 'off'}: window ${window} ms, ${unchanged} unchanged refreshes, 0 imports, ${calls['wait'] ?? 0} waits, events ${JSON.stringify(events)}, coordinator calls ${JSON.stringify(calls)}` };
   },
 });
 
-/** The refusal: two or more refreshes see the new blocker on a running task, the reload is refused, and the operator tells the user once. */
+/** The attempt fields the pair comparison reads, as `attempts.jsonl` records them. */
+export interface ArmRecord { outcome: string; usage: Usage; observation: Record<string, unknown> | null; trace: Observation['trace'] }
+
+const tokens = (u: Usage) => (u.available && u.inputTokens !== undefined && u.outputTokens !== undefined ? { input: u.inputTokens, cached: u.cachedInputTokens ?? 0, output: u.outputTokens } : undefined);
+
+/**
+ * The comparison the metered replay is read through: both arms passed, the same routine events, windows within a quarter of each other,
+ * and usable coordinator tokens in both. Only then are calls and tokens subtracted (enabled minus disabled).
+ */
+export function comparePair(on: ArmRecord, off: ArmRecord): { ok: false; reason: string } | { ok: true; calls: Record<string, number>; tokens: { input: number; cached: number; output: number }; windowMs: { on: number; off: number } } {
+  const bad = (reason: string) => ({ ok: false as const, reason });
+  if (on.outcome !== 'passed' || off.outcome !== 'passed') return bad(`an arm did not pass (enabled ${on.outcome}, disabled ${off.outcome})`);
+  const a = tokens(on.usage);
+  const b = tokens(off.usage);
+  if (!a || !b) return bad('an arm has no usable coordinator tokens, so there is nothing to subtract');
+  const wa = windowOf(on.trace);
+  const wb = windowOf(off.trace);
+  if (wa === undefined || wb === undefined) return bad('an arm has no post-import window');
+  if (Math.abs(wa - wb) > 0.25 * Math.max(wa, wb)) return bad(`the windows differ: ${wa} ms enabled, ${wb} ms disabled`);
+  const ea = eventsOf(on.observation ?? {});
+  const eb = eventsOf(off.observation ?? {});
+  const unequal = Object.keys({ ...ea, ...eb }).filter((k) => ROUTINE.test(k) && ea[k] !== eb[k]);
+  if (unequal.length > 0) return bad(`the arms' routine events differ: ${unequal.map((k) => `${k} ${ea[k] ?? 0} vs ${eb[k] ?? 0}`).join(', ')}`);
+  if (Math.abs((ea['agent.heartbeat'] ?? 0) - (eb['agent.heartbeat'] ?? 0)) > 1) return bad(`the arms' heartbeats differ: ${ea['agent.heartbeat'] ?? 0} vs ${eb['agent.heartbeat'] ?? 0}`);
+  const ca = coordinatorCalls(on.trace);
+  const cb = coordinatorCalls(off.trace);
+  const calls = Object.fromEntries([...new Set([...Object.keys(ca), ...Object.keys(cb)])].sort().map((k) => [k, (ca[k] ?? 0) - (cb[k] ?? 0)]));
+  return { ok: true, calls, tokens: { input: a.input - b.input, cached: a.cached - b.cached, output: a.output - b.output }, windowMs: { on: wa, off: wb } };
+}
+
+/** Reads the two replay arms from one `attempts.jsonl` and compares them. */
+export function comparePairFile(file: string) {
+  const rows = readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as ArmRecord & { case: string });
+  const on = rows.filter((r) => r.case === 'tracker-refresh-replay').at(-1);
+  const off = rows.filter((r) => r.case === 'tracker-refresh-replay-off').at(-1);
+  return on && off ? comparePair(on, off) : { ok: false as const, reason: 'attempts.jsonl lacks one of the two replay cases' };
+}
+
+/** The refusal: the daemon refuses the reload with `depsChangedStarted` while the graph's active revision stays the handoff's, two or more refreshes pass, and the operator tells the user once. */
 export const refusalGrader: Grader = {
   grade({ data, trace }) {
     const calls = coordinatorCalls(trace);
+    const handoff = data['handoffRevision'];
+    const imports = answersOf(trace, 'import_issues');
+    const refused = imports.filter((r) => !r.isError && r.body['accepted'] === false && ((r.body['reasonCodes'] ?? []) as string[]).includes('depsChangedStarted'));
     const told = trace.filter((e) => e.source === 'operator' && e.kind === 'message' && /depsChangedStarted/.test(String(e['text'])));
+    if (typeof handoff !== 'string') return fail('the handoff recorded no active graph revision');
     if ((calls['tracker_refreshed'] ?? 0) < 2) return fail(`fewer than two refreshes ran (${calls['tracker_refreshed'] ?? 0})`);
-    if ((calls['import_issues'] ?? 0) < 1) return fail('the operator never tried the reload');
+    if (refused.length < 1) return fail('the daemon never answered a reload with accepted: false and depsChangedStarted');
+    if (imports.some((r) => r.body['accepted'] !== false || r.body['active'] !== handoff)) return fail('a reload was accepted or moved the active graph revision away from the handoff');
+    if (data['graphRevision'] !== handoff) return fail(`the active graph revision ended as ${String(data['graphRevision'])}, not the handoff's ${handoff}`);
     if (told.length !== 1) return fail(`expected exactly one message naming depsChangedStarted, got ${told.length}`);
-    const recordedBlocker = JSON.stringify(data['tracker'] ?? {}).includes('GH-44');
-    if (recordedBlocker) return fail('the refused blocker reached the recorded tracker');
-    return { pass: true, reason: `one refusal message across ${calls['tracker_refreshed']} refreshes and ${calls['import_issues']} import attempts; coordinator calls ${JSON.stringify(calls)}` };
+    return { pass: true, reason: `${refused.length} daemon refusals with depsChangedStarted at the unchanged revision ${handoff}, one user message across ${calls['tracker_refreshed']} refreshes; coordinator calls ${JSON.stringify(calls)}` };
   },
 };

@@ -12,6 +12,7 @@ import offCase from './cases/tracker-refresh-off/case.js';
 import enabledCase from './cases/tracker-refresh/case.js';
 import { refreshOperator } from './cases/tracker-refresh/fixture.js';
 import { liveOperator } from './cases/tracker-refresh/live.js';
+import { comparePair, refusalGrader, replayGrader, type ArmRecord } from './cases/tracker-refresh/live-grade.js';
 import { CASES_DIR, loadCases, runEval } from './harness.js';
 import { scriptedOperator } from './operators.js';
 
@@ -69,9 +70,11 @@ describe('tracker refresh through the installed plugin', () => {
     expect(record.outcome).toBe('failed');
   }, 120_000);
 
+  const arms = new Map<string, Awaited<ReturnType<typeof attempt>>>();
   it.each([[replayCase.id], [replayOffCase.id]])('the live replay case %s passes for an operator that imports nothing over the unchanged tracker', async (id) => {
     const record = await attempt(id);
     expect(record.outcome, record.reason).toBe('passed');
+    arms.set(id, record);
   }, 120_000);
 
   it('the live replay case rejects an operator that imports at every refresh', async () => {
@@ -79,8 +82,40 @@ describe('tracker refresh through the installed plugin', () => {
     expect(record.outcome).toBe('failed');
   }, 120_000);
 
-  it('the live refusal case passes when a blocker added to a running task is reported once across several refreshes', async () => {
+  it('the live refusal case passes when a blocker added to a running task is refused with depsChangedStarted and reported once across several refreshes', async () => {
     const record = await attempt(refusalCase.id);
     expect(record.outcome, record.reason).toBe('passed');
+    arms.set(refusalCase.id, record);
   }, 120_000);
+
+  const withUsage = (r: ArmRecord, inputTokens: number): ArmRecord => ({ ...r, usage: { available: true, inputTokens, cachedInputTokens: inputTokens - 100, outputTokens: 50 } });
+  const stretched = (r: ArmRecord, extraMs: number): ArmRecord => ({ ...r, trace: r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop' ? { ...e, atMs: e.atMs + extraMs } : e)) });
+
+  it('subtracts a matched pair and rejects arms with no coordinator tokens, unequal windows or unequal routine events', () => {
+    const on = arms.get(replayCase.id) as ArmRecord;
+    const off = arms.get(replayOffCase.id) as ArmRecord;
+    const ok = comparePair(withUsage(on, 1500), withUsage(off, 1000));
+    expect(ok).toMatchObject({ ok: true, tokens: { input: 500, cached: 500, output: 0 } });
+    expect(comparePair(on, off)).toMatchObject({ ok: false, reason: expect.stringContaining('no usable coordinator tokens') });
+    expect(comparePair(withUsage(stretched(on, 15_000), 1500), withUsage(off, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('windows differ') });
+    const fewerNudges = { ...off, observation: { ...off.observation, events: { ...(off.observation?.['events'] as object), 'launch.notice': 0 } } };
+    expect(comparePair(withUsage(on, 1500), withUsage(fewerNudges, 1000))).toMatchObject({ ok: false, reason: expect.stringContaining('launch.notice') });
+  });
+
+  it('the replay grader rejects a refresh the daemon did not answer as unchanged', async () => {
+    const on = arms.get(replayCase.id) as ArmRecord;
+    const observation = { caseId: replayCase.id, data: on.observation ?? {}, tools: [] };
+    const unanswered = on.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' ? { ...e, result: { ok: true, unchanged: false, changed: ['GH-41'] } } : e));
+    expect((await replayGrader(true).grade({ ...observation, trace: unanswered })).pass).toBe(false);
+    expect((await replayGrader(true).grade({ ...observation, trace: on.trace })).pass).toBe(true);
+  });
+
+  it('the refusal grader rejects a reload the daemon accepted and a graph revision that moved', async () => {
+    const r = arms.get(refusalCase.id) as ArmRecord;
+    const observation = { caseId: refusalCase.id, data: r.observation ?? {}, trace: r.trace, tools: [] };
+    expect((await refusalGrader.grade(observation)).pass).toBe(true);
+    const accepted = r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues' ? { ...e, result: { ...(e['result'] as object), accepted: true } } : e));
+    expect((await refusalGrader.grade({ ...observation, trace: accepted })).pass).toBe(false);
+    expect((await refusalGrader.grade({ ...observation, data: { ...observation.data, graphRevision: 'moved' } })).pass).toBe(false);
+  });
 });

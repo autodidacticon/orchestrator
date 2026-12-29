@@ -158,6 +158,7 @@ async function main(): Promise<void> {
       }
       writeAndCommit();
       await api('report', submitBody());
+      if (process.env['EVAL_WORKER_USAGE']) console.log(JSON.stringify({ type: 'result', total_cost_usd: 0.01, duration_ms: Number(param ?? 1000), num_turns: 1, usage: { input_tokens: 1200, output_tokens: 300 } }));
       break;
     }
     case 'submitDirtyThenFix': {

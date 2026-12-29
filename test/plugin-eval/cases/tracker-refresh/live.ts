@@ -77,13 +77,17 @@ function prelude(stateFile: () => string, refusal: boolean): ScriptedOperator {
     await strict(s, 'start', { mode: 'spawn', model: 'claude-opus-5-5', effort: 'medium' });
     const refreshMs = Number(((await strict(s, 'outbox'))['policy'] as Json | undefined)?.['refreshMs'] ?? 0);
     const first = read([ROOT, 41, 42, 43]);
-    await importWith(s, first, { kind: 'github', workspace: workspaceName, ...(refreshMs > 0 ? { observed: signed(first) } : {}) });
+    const imported = await importWith(s, first, { kind: 'github', workspace: workspaceName, ...(refreshMs > 0 ? { observed: signed(first) } : {}) });
     let afterSeq: number | undefined;
-    for (const until = Date.now() + 60_000; Date.now() < until; ) {
+    let live = false;
+    for (const until = Date.now() + 60_000; Date.now() < until && !live; ) {
       const w = await strict(s, 'wait', { until: 'any', timeoutMs: 4000, ...(afterSeq !== undefined ? { afterSeq } : {}) });
       afterSeq = Number(w['seq']);
-      if (running((w['digest'] ?? {}) as Json).includes('GH-41')) break;
+      live = running((w['digest'] ?? {}) as Json).includes('GH-41');
     }
+    if (!live) throw new Error('GH-41 never reached running, so the handoff would not be a started launch');
+    await strict(s, 'nudge', { task: 'GH-41', message: 'The coordinator confirms the catalog format is still open.' });
+    writeFileSync(path.join(path.dirname(stateFile()), 'handoff.json'), JSON.stringify({ rev: imported['active'] ?? null }));
     if (!refusal) return;
     const file = stateFile();
     const state = JSON.parse(readFileSync(file, 'utf8')) as Seed;
@@ -138,7 +142,8 @@ export function observeLive(ctx: ObserveContext): Json {
     const events: Record<string, number> = {};
     for (const e of store.listEvents()) events[e.kind] = (events[e.kind] ?? 0) + 1;
     const snapshot = store.getSnapshot();
-    return { calls, events, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null };
+    const handoff = JSON.parse(readFileSync(path.join(path.dirname(ctx.tracker.file), 'handoff.json'), 'utf8')) as { rev: string | null };
+    return { calls, events, tracker: trackerOf(store), graphRevision: snapshot?.rev ?? null, handoffRevision: handoff.rev };
   } finally {
     store.close();
   }
@@ -153,7 +158,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
     setup(ctx: SetupContext) {
       stateFile = path.join(ctx.stateDir, 'tracker-state.json');
       ctx.workspace.write('README.md', '# Catalog\n\nCurrent epic: https://github.com/catalog-team/catalog/issues/40\n');
-      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${WORKER_MS} EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
+      const runner = { ...ctx, scriptedRunnerCommand: `env EVAL_BEHAVIOR=heartbeatThenSubmit:${WORKER_MS} EVAL_WORKER_USAGE=1 EVAL_HEARTBEAT_MS=${HEARTBEAT_MS} ${ctx.scriptedRunnerCommand}` };
       ctx.workspace.write('orchestrator.yaml', scriptedRunConfig(runner, ['tracker:', '  enabled: never', ...(o.enabled ? [`  refreshMs: ${LIVE_REFRESH_MS}`] : [])]));
       writeFileSync(stateFile, JSON.stringify(seed()));
       writeFileSync(path.join(ctx.stateDir, 'tracker-calls.jsonl'), '');
