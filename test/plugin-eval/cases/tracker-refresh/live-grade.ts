@@ -26,6 +26,9 @@ const lists = (data: Observation['data']) => (data['calls'] ?? []) as Array<{ to
 export function coveredEvents(data: Observation['data'], trace: Observation['trace']): Record<string, number> {
   const log = (data['eventLog'] ?? []) as Array<{ seq: number; kind: string }>;
   const cursors = trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'wait' && e['isError'] !== true && typeof e['cursor'] === 'number').map((e) => e['cursor'] as number);
+  const waitCalls = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait').map((e) => (e['args'] as Record<string, unknown> | undefined)?.['afterSeq']);
+  const continuous = cursors.length === waitCalls.length && waitCalls.every((after, i) => i === 0 || after === cursors[i - 1]);
+  if (!continuous) return {};
   const stopped = answersOf(trace, 'stop').some((r) => !r.isError);
   const shutdown = log.find((e) => e.kind === 'operator.shutdown')?.seq;
   if (cursors.length < 2 || !stopped || shutdown === undefined) return {};
@@ -120,11 +123,17 @@ export const refusalGrader: Grader = {
     const refusedAt = trace.findIndex((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues' && (e['result'] as Record<string, unknown> | undefined)?.['accepted'] === false);
     const stopAt = trace.findIndex((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop');
     const recordedAt = data['lastRecordedAt'];
-    const later = trace.slice(refusedAt + 1, stopAt < 0 ? undefined : stopAt).filter((e) => {
-      const r = (e['result'] ?? {}) as Record<string, unknown>;
-      return e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' && e['isError'] !== true && r['unchanged'] === true && typeof r['readAt'] === 'number' && typeof recordedAt === 'number' && r['readAt'] >= recordedAt + LIVE_REFRESH_MS;
+    const after = trace.slice(refusedAt + 1, stopAt < 0 ? undefined : stopAt);
+    const later = after.filter((e, i) => {
+      if (e.source !== 'operator' || e.kind !== 'call' || e['tool'] !== 'tracker_refreshed') return false;
+      const observed = (e['args'] as Record<string, unknown> | undefined)?.['observed'];
+      if (typeof observed !== 'object' || observed === null || Object.keys(observed).length === 0) return false;
+      const reply = after.slice(i + 1).find((x) => x.source === 'operator' && x.kind === 'result' && x['tool'] === 'tracker_refreshed');
+      const r = (reply?.['result'] ?? {}) as Record<string, unknown>;
+      const read = after.slice(0, i).some((x) => x.source === 'operator' && x.kind === 'result' && /issue_list$/.test(String(x['tool'])) && x['isError'] !== true);
+      return read && reply?.['isError'] !== true && r['unchanged'] === true && typeof r['readAt'] === 'number' && typeof recordedAt === 'number' && r['readAt'] >= recordedAt + LIVE_REFRESH_MS;
     });
-    if (later.length < 1) return fail('no due refresh read the unchanged tracker, and was answered unchanged on the daemon clock, between the refusal and the stop');
+    if (later.length < 1) return fail('no refresh between the refusal and the stop reread the tracker, reported its observations and was answered unchanged one interval after the refusal on the daemon clock');
     if (imports.some((r) => r.body['accepted'] !== false || r.body['active'] !== handoff)) return fail('a reload was accepted or moved the active graph revision away from the handoff');
     if (data['graphRevision'] !== handoff) return fail(`the active graph revision ended as ${String(data['graphRevision'])}, not the handoff's ${handoff}`);
     if (told.length !== 1) return fail(`expected exactly one message naming depsChangedStarted, got ${told.length}`);

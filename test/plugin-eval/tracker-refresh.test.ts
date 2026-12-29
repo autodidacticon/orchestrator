@@ -113,6 +113,17 @@ describe('tracker refresh through the installed plugin', () => {
     expect((await replayGrader(true).grade(observation)).pass).toBe(true);
     const unanswered = on.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' ? { ...e, result: { ok: true, unchanged: false, changed: ['GH-41'] } } : e));
     expect((await replayGrader(true).grade({ ...observation, trace: unanswered })).pass).toBe(false);
+    let skipped = false;
+    const jumped = on.trace.map((e) => {
+      const args = e['args'] as Record<string, unknown> | undefined;
+      if (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' && args?.['afterSeq'] !== undefined && !skipped) {
+        skipped = true;
+        const { afterSeq: _a, ...rest } = args;
+        return { ...e, args: rest };
+      }
+      return e;
+    });
+    expect((await replayGrader(true).grade({ ...observation, trace: jumped })).pass, 'a wait that dropped its cursor').toBe(false);
     for (const kind of ['launch.usage', 'launch.notice']) {
       expect((await replayGrader(true).grade({ ...observation, data: withoutEvent(on, kind).observation ?? {} })).pass, `${kind} missing`).toBe(false);
       expect((await replayGrader(true).grade({ ...observation, data: afterLastWait(on, kind).observation ?? {} })).pass, `${kind} after the last wait`).toBe(false);
@@ -129,6 +140,8 @@ describe('tracker refresh through the installed plugin', () => {
     const followUps = (patch: (r: Record<string, unknown>) => Record<string, unknown>) => r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed' ? { ...e, result: patch(e['result'] as Record<string, unknown>) } : e));
     expect((await refusalGrader.grade({ ...observation, trace: followUps(({ unchanged: _u, readAt: _r, ...failed }) => failed) })).pass, 'a failed report').toBe(false);
     expect((await refusalGrader.grade({ ...observation, trace: followUps((x) => ({ ...x, readAt: (observation.data['lastRecordedAt'] as number) + 1 })) })).pass, 'a premature report').toBe(false);
+    const bare = r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'tracker_refreshed' ? { ...e, args: {} } : e));
+    expect((await refusalGrader.grade({ ...observation, trace: bare })).pass, 'a bare acknowledgement').toBe(false);
     const lastImport = [...r.trace].map((e, i) => ({ e, i })).filter(({ e }) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues').at(-1)!.i;
     const noInterval = r.trace.filter((e, i) => i <= lastImport || !(e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed'));
     expect((await refusalGrader.grade({ ...observation, trace: noInterval })).pass).toBe(false);
