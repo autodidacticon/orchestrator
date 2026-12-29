@@ -4,6 +4,7 @@
  * See specs/host-integration "Work loop by runner kind" and "Work loop ends a hung agent".
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createWriteStream, readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -127,6 +128,7 @@ export async function runWork(opts, mods) {
   };
   const warned = new Set();
   const executed = new Set();
+  const spawned = new Set();
   const releasedKeep = new Map();
   let previewMissing = false;
 
@@ -156,11 +158,11 @@ export async function runWork(opts, mods) {
     return { state: 'unknown' };
   }
 
-  async function release(c, reason, keep, limit, unstarted) {
+  async function release(c, reason, keep, limit, unstarted, attempt) {
     let r;
     try {
       releasedKeep.set(c.launchId, keep);
-      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}) });
+      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}), ...(attempt ? { attempt } : {}) });
     } catch (err) {
       r = { status: 0, body: { reason: String(err) } };
     }
@@ -171,12 +173,12 @@ export async function runWork(opts, mods) {
   async function work(workerId, c) {
     const named = c.binding?.target?.runner ?? c.runner;
     if (named !== undefined && named !== kind) {
-      await release(c, `the claim is for runner ${named}; this loop runs ${kind}`, true);
+      await release(c, `the claim is for runner ${named}; this loop runs ${kind}`, true, undefined, true);
       return 'startFailed';
     }
     const blk = adapter.block(c);
     if (!blk) {
-      await release(c, `the daemon sent no ${kind} settings with the claim (an older daemon)`, false);
+      await release(c, `the daemon sent no ${kind} settings with the claim (an older daemon)`, false, undefined, true);
       return 'startFailed';
     }
     const warning = translationWarning(c.binding);
@@ -199,11 +201,12 @@ export async function runWork(opts, mods) {
       await adapter.cleanup?.(launch);
       const why = err?.message ?? String(err);
       log(`${workerId}: ${c.taskId} refused before ${adapter.label} started: ${why}`);
-      await release(c, `${kind} was not started: ${why}`, false);
+      await release(c, `${kind} was not started: ${why}`, false, undefined, true);
       return 'refused';
     }
     // INVARIANT: the pool is rechecked here, after all setup and directly before the process exists; an older daemon that does not answer the receipt leaves the claim as the authorization.
-    const gate = startVerdict(await http('POST', `/v1/launches/${c.launchId}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${c.token}` }).catch(() => undefined));
+    const attempt = randomUUID();
+    const gate = startVerdict(await http('POST', `/v1/launches/${c.launchId}/dispatch-receipt`, { operation: 'begin', attempt }, { authorization: `Bearer ${c.token}` }).catch(() => undefined));
     if (gate !== 'start') {
       await adapter.cleanup?.(launch);
       if (gate === 'hold') {
@@ -215,7 +218,7 @@ export async function runWork(opts, mods) {
         return 'repeated';
       }
       log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; handing the launch back`);
-      await release(c, `${kind} was not started: the daemon did not confirm that the launch may start`, false, undefined, true);
+      await release(c, `${kind} was not started: the daemon did not confirm that the launch may start`, false, undefined, true, attempt);
       return 'unconfirmed';
     }
     const logFile = path.join(orchDir, `${kind}-work.log`);
@@ -229,6 +232,7 @@ export async function runWork(opts, mods) {
     const exit = await new Promise((resolve) => {
       let child;
       try {
+        spawned.add(c.launchId);
         child = spawn('/bin/sh', ['-c', `${cmd}\n# orch-launch:${c.launchId}`], { cwd: c.worktree, env: launchProcessEnv(blk, extraEnv), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (err) {
         spawnError = err;
@@ -282,8 +286,8 @@ export async function runWork(opts, mods) {
           let state;
           try {
             const s = await http('GET', '/v1/status');
-            state = s.status === 200 && usableStatus(s.body) ? launchState(s.body, workerId, c) : 'running';
-            if (s.status === 200 && usableStatus(s.body)) {
+            state = s.status === 200 && usableStatus(s.body, workerId, c) ? launchState(s.body, workerId, c) : 'running';
+            if (s.status === 200 && usableStatus(s.body, workerId, c)) {
               const limit = silenceLimitMs(opts.maxSilenceMs, c, s.body, maxSilenceMs);
               if (limit !== maxSilenceMs) log(`${workerId}: ${c.taskId} silence limit ${maxSilenceMs}ms -> ${limit}ms (the daemon's health.stuckFailAfterMs)`);
               maxSilenceMs = limit;
@@ -432,7 +436,7 @@ export async function runWork(opts, mods) {
     let result;
     if (executed.has(body.launchId)) {
       log(`${workerId}: ${body.taskId} launch ${body.launchId.slice(0, 8)} was already run by this loop; not running it again`);
-      await release(body, `the ${kind} work loop already ran launch ${body.launchId} and could not confirm its end`, releasedKeep.get(body.launchId) ?? true);
+      await release(body, `the ${kind} work loop already ran launch ${body.launchId} and could not confirm its end`, releasedKeep.get(body.launchId) ?? true, undefined, !spawned.has(body.launchId));
       result = 'repeated';
     } else {
       executed.add(body.launchId);

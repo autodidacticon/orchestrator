@@ -3,6 +3,7 @@
  * See specs/worker-pool and specs/worker-runners "Unannounced shim startup classification".
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { allowedEnv, sshEnv, withoutStore } from '../runs/childEnv.js';
@@ -277,7 +278,7 @@ async function workClaimed(
   } catch (e) {
     log('checkout-failed', claim, e instanceof Error ? e.message : String(e));
     await stopHeartbeat();
-    await release(call, s, claim, `the worker could not prepare its clone: ${e instanceof Error ? e.message : String(e)}`, t);
+    await release(call, s, claim, `the worker could not prepare its clone: ${e instanceof Error ? e.message : String(e)}`, t, undefined, true);
     return ending();
   }
   log('checkout', claim, `${clone} on ${claim.branch} at ${startOf(claim)}`);
@@ -295,17 +296,18 @@ async function workClaimed(
         log('route-refused', claim, e.detail);
         t.onRouteRefused?.();
         await stopHeartbeat();
-        await release(call, s, claim, e.message, t);
+        await release(call, s, claim, e.message, t, undefined, true);
         return ending();
       }
     }
     // INVARIANT: the pool is rechecked after the clone and every other setup step, directly before the agent starts; an older daemon that does not answer leaves the claim as the authorization.
-    const gate = startVerdict(await call('POST', `/v1/launches/${claim.launchId}/dispatch-receipt`, { operation: 'begin' }, claim.token).catch(() => undefined));
+    const attempt = randomUUID();
+    const gate = startVerdict(await call('POST', `/v1/launches/${claim.launchId}/dispatch-receipt`, { operation: 'begin', attempt }, claim.token).catch(() => undefined));
     if (gate !== 'start') {
       const said = { hold: 'its pool ran out after the claim; the launch went back uncharged', bound: 'a start was already authorized for this launch; leaving it to its owner', unconfirmed: 'the first-start check got no answer that allows a start; the launch is handed back' };
       log(gate === 'hold' ? 'held' : 'start-' + gate, claim, said[gate]);
       await stopHeartbeat();
-      if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t, undefined, true);
+      if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t, undefined, true, attempt);
       return ending();
     }
     log('agent-start', claim);
@@ -363,7 +365,7 @@ async function workClaimed(
   let read = false;
   try {
     const st = await call('GET', '/v1/status');
-    if (st.status === 200 && launchStatusUsable(st.body, claim.taskId)) {
+    if (st.status === 200 && launchStatusUsable(st.body, claim, s.workerId)) {
       statusBody = st.body;
       state = launchState(st.body, s.workerId, claim);
       read = true;
@@ -464,7 +466,7 @@ async function handBackLaunch(s: WorkerLaunchConfig, call: ApiCall, claim: Remot
 
 export async function releaseUnstarted(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, t: LaunchTools): Promise<number> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason: POD_TERMINATING }, { launch: claim.token });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason: POD_TERMINATING, unstarted: true }, { launch: claim.token });
     if (r.status === 200) {
       t.log('released', claim, `${POD_TERMINATING} -> ${r.status} ${String(r.body['outcome'] ?? '')}`);
       return 0;
@@ -592,9 +594,9 @@ export function startVerdict(res: ApiResult | undefined): 'start' | 'hold' | 'bo
   return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : action === 'reconcile' || action === 'observe' ? 'bound' : 'unconfirmed';
 }
 
-export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }, unstarted?: boolean): Promise<void> {
+export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }, unstarted?: boolean, attempt?: string): Promise<void> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}) }, { launch: claim.token });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}), ...(attempt ? { attempt } : {}) }, { launch: claim.token });
     t.log('released', claim, `${reason} -> ${r.status} ${String(r.body['outcome'] ?? r.body['reason'] ?? '')}`);
   } catch (e) {
     t.log('release-failed', claim, e instanceof Error ? e.message : String(e));

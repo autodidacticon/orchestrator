@@ -64,7 +64,8 @@ import { applyFingerprint, recordSignal } from '../health/progress.js';
 import { agentIntegerError, announceLaunchShimReady, diagnoseLaunchExit, heartbeatFingerprintError, noteShimContact, workerShimFields } from './shim-ready.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
-import { exactSelection, resolveProfile, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
+import { buildAliasRegistry } from '../runner/coding-v1.js';
+import { captureSource, exactSelection, matchRule, resolveProfile, routeKey, routeOf, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
 import type { ExecutionProfile, ResolutionResult } from '../runner/equivalence.js';
 import {
   activeBinding,
@@ -1527,7 +1528,16 @@ export class Orchestrator implements OrchestratorCore {
       (entry.status.kind === 'running' || entry.status.kind === 'waiting');
   }
 
-  dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown, verifiedChild = false): ApiResponse {
+  /** Whether a first start was authorized and not handed back by the consumer that holds that grant (its own attempt id, before any child was bound). */
+  private startAuthorizedFor(launchId: Id, attempt: unknown): boolean {
+    const raw = this.store.getKv('dispatch.spawn.' + launchId);
+    if (!raw) return false;
+    const receipt = JSON.parse(raw) as { workerRef?: string; attempt?: string };
+    const mine = attemptOf(attempt);
+    return !(mine !== undefined && mine === receipt.attempt && !receipt.workerRef);
+  }
+
+  dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown, verifiedChild = false, attempt?: unknown): ApiResponse {
     const ended = this.store.getLaunch(launchId);
     if (operation === 'begin' && ended?.status === 'ended' && ended.endReason === 'poolExhausted' && secretEquals(token, ended.token)) {
       return { status: 200, body: { launchId, action: 'hold' } };
@@ -1541,12 +1551,14 @@ export class Orchestrator implements OrchestratorCore {
     const key = 'dispatch.spawn.' + launchId;
     return this.store.transaction(() => {
       const raw = this.store.getKv(key);
-      const receipt = raw ? JSON.parse(raw) as { workerRef?: string } : undefined;
+      const receipt = raw ? JSON.parse(raw) as { workerRef?: string; attempt?: string } : undefined;
+      const mine = attemptOf(attempt);
       if (receipt?.workerRef) {
         if (operation === 'confirm' && receipt.workerRef !== workerRef) return { status: 409, body: { error: 'A different worker is already bound.' } };
         return { status: 200, body: { launchId, action: 'observe', workerRef: receipt.workerRef } };
       }
-      if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: 'reconcile' } };
+      // INVARIANT: only the consumer that was granted the start, named by its own attempt id, is told to spawn again; any other begin reconciles.
+      if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: mine !== undefined && mine === receipt.attempt ? 'spawn' : 'reconcile' } };
       // INVARIANT: a begin with no receipt issues a new spawn instruction; a pool exhausted since the claim settles the launch uncharged and withholds it, and the receipts above keep serving starts already authorized.
       if (operation === 'begin' && this.releaseHeldLaunch(launch, true)) { this.pendingRemovals.add(launchId); return { status: 200, body: { launchId, action: 'hold' } }; }
       if (operation === 'confirm' && !receipt) return { status: 409, body: { error: 'Begin the spawn before confirming it.' } };
@@ -1554,7 +1566,7 @@ export class Orchestrator implements OrchestratorCore {
         const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string, verifiedChild);
         if (bound.status !== 200) return bound;
       }
-      this.store.setKv(key, JSON.stringify(operation === 'begin' ? {} : { workerRef }));
+      this.store.setKv(key, JSON.stringify(operation === 'begin' ? (mine !== undefined ? { attempt: mine } : {}) : { workerRef }));
       this.store.appendEvent({ kind: operation === 'begin' ? 'dispatch.spawning' : 'dispatch.confirmed', taskId: launch.taskId, launchId, payload: {} }, this.now());
       return { status: 200, body: { launchId, action: operation === 'begin' ? 'spawn' : 'observe', ...(operation === 'confirm' ? { workerRef } : {}) } };
     });
@@ -2985,22 +2997,48 @@ export class Orchestrator implements OrchestratorCore {
   private heldOnEveryRoute(taskId: Id, source: { runner: string; model: string | undefined }, holds: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
     const first = (r: { runner: string; model: string | undefined }) => this.limitHold(r.runner as RunnerKind, r.model, holds);
     if (!this.parksPortable()) return first(source);
-    if (this.store.getKv('dispatch.profile')) return first(this.destinationTarget(taskId) ?? source);
+    if (this.advertisedProfile()) return first(this.destinationTarget(taskId) ?? source);
     const held = first(source);
     if (!held || (this.payloadOf(this.requireNode(taskId)) as { profilePolicy?: unknown }).profilePolicy === 'exact') return held;
     const policy = this.effective().profileEquivalence.value;
-    // INVARIANT: with no replica inventory, a target runner's models come from the rules that translate this source, else the policy's target cells, else any model of the runner.
-    const modelsOf = (runner: string): Array<string | undefined> => {
-      const ruled = policy.rules.filter((r) => (!r.source.runner || r.source.runner === source.runner) && r.source.model === source.model && r.target.runner === runner).map((r) => r.target.model);
-      const cells = ruled.length ? ruled : policy.targets.filter((c) => c.runner === runner).map((c) => c.model);
-      return cells.length ? cells : [undefined];
-    };
-    const open = policy.allowedTargets.some((t) => modelsOf(t.runner).some((m) => (m === undefined ? runnerHold(this.config, t.runner as RunnerKind, holds) : this.limitHold(t.runner as RunnerKind, m, holds)) === undefined));
+    const routes = this.knownRoutes(taskId, source);
+    const open = routes.some((rt) => rt.models.some((m) => (m === undefined ? runnerHold(this.config, rt.runner as RunnerKind, holds) : this.limitHold(rt.runner as RunnerKind, m, holds)) === undefined));
     return open ? undefined : held;
   }
 
+  /** INVARIANT: a remote pool is served by replicas that advertise no destination, so a retained local advertisement never stands for it. */
+  private advertisedProfile(): string | undefined {
+    if (this.config.runner.access === 'remote' && readDestination(this.store)?.value === 'remote-pool') return undefined;
+    return this.store.getKv('dispatch.profile') ?? undefined;
+  }
+
+  /**
+   * INVARIANT: with no replica inventory, the routes a portable task could run on are the ones the resolver's own rules
+   * leave open: allowed routes its access and commit policy admit, the one rule that matches its source most
+   * specifically on each (an ambiguous match is no route), else the policy's target cells; only a model the policy does
+   * not name stays unknown. A source the resolver cannot translate has no route but its own.
+   */
+  private knownRoutes(taskId: Id, source: { runner: string; model: string | undefined }): Array<{ runner: string; models: Array<string | undefined> }> {
+    const policy = this.effective().profileEquivalence.value;
+    const registry = buildAliasRegistry(policy.aliases);
+    const cap = registry.ok ? captureSource(this.payloadOf(this.requireNode(taskId)), this.effective().kind.value, this.sourceDefaults(), registry.value) : undefined;
+    const identity = cap?.identity;
+    if (!registry.ok || !cap || cap.unresolved || cap.missing.length > 0 || !identity) return [{ runner: source.runner, models: [source.model] }];
+    const out: Array<{ runner: string; models: Array<string | undefined> }> = [];
+    for (const t of policy.allowedTargets) {
+      const route = routeOf(t);
+      if (executionConstraintRefusal({ launchAccess: this.config.runner.access, target: { runner: t.runner, commitPolicy: this.commitPolicyFor(t.runner as RunnerKind) }, ...this.opencodeCommandFact() })) continue;
+      const ruled = matchRule(policy.rules, cap, identity, route, registry.value);
+      if (!ruled.ok) continue;
+      const cells = policy.targets.filter((c) => routeKey(routeOf(c)) === routeKey(route)).map((c) => c.model);
+      const models: Array<string | undefined> = ruled.rule ? [ruled.rule.target.model] : cells.length ? cells : [undefined];
+      out.push({ runner: t.runner, models });
+    }
+    return out;
+  }
+
   private destinationTarget(taskId: Id): { runner: string; model: string | undefined } | undefined {
-    const raw = this.store.getKv('dispatch.profile');
+    const raw = this.advertisedProfile();
     if (!raw || !this.parksPortable()) return undefined;
     const profile = (JSON.parse(raw) as { executionProfile?: ExecutionProfile }).executionProfile;
     if (!profile) return undefined;
@@ -3010,8 +3048,8 @@ export class Orchestrator implements OrchestratorCore {
 
   /** Test the advertised worker capability before a launch occupies a preparation slot. */
   destinationAccepts(taskId: Id): boolean {
-    const raw = this.store.getKv('dispatch.profile');
-    if (!raw || (this.config.runner.access === 'remote' && readDestination(this.store)?.value === 'remote-pool')) return true;
+    const raw = this.advertisedProfile();
+    if (!raw) return true;
     const { runner, executionProfile: profile } = JSON.parse(raw) as { runner?: RunnerKind | RunnerKind[]; executionProfile?: ExecutionProfile };
     const selected = this.selectionFor(taskId);
     const kinds = runner === undefined ? undefined : Array.isArray(runner) ? runner : [runner];
@@ -3027,14 +3065,18 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /** The resolver's answer for one task (on the launch `bindingKey`) and a negotiating worker, under the policy in force. */
-  private resolveForWorker(bindingKey: string, taskId: Id, profile: ExecutionProfile, facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string }): ResolutionResult {
-    const eff = this.effective();
+  private sourceDefaults(): Record<RunnerKind, SourceDefault> {
     const hold = this.confirmProfile();
     // A leaf is confirmed exactly as the profile hold confirms it in pull mode: set by the operator, or the hold is off.
     const leaf = (kind: RunnerKind, d: { model: string; effort: Effort }): SourceDefault => {
       const f = this.kindFacts(kind);
       return { model: d.model, effort: d.effort, modelConfirmed: !hold || f.modelSource !== 'default', effortConfirmed: !hold || f.effortSource !== 'default' };
     };
+    return sourceDefaultsOf(this.effective().config, leaf);
+  }
+
+  private resolveForWorker(bindingKey: string, taskId: Id, profile: ExecutionProfile, facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string }): ResolutionResult {
+    const eff = this.effective();
     return resolveProfile({
       mode: this.effectiveMode(),
       policy: facts.policy,
@@ -3042,7 +3084,7 @@ export class Orchestrator implements OrchestratorCore {
       matrixDigest: facts.matrixDigest,
       task: this.payloadOf(this.requireNode(taskId)),
       runKind: eff.kind.value,
-      defaults: sourceDefaultsOf(eff.config, leaf),
+      defaults: this.sourceDefaults(),
       worker: profile,
       bindingKey,
     });
@@ -3144,14 +3186,14 @@ export class Orchestrator implements OrchestratorCore {
     const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
     const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
     const addExactCandidate = (l: Launch): void => {
+      if (pool && profile && !exactInventoryMatch(profile, { runner: runnerOf(l), model: l.model, effort: l.effort })) {
+        incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'profile-mismatch', detail: 'The exact task profile is absent from this worker inventory.' });
+        return;
+      }
       const cooling = this.launchHold(l, undefined, true);
       if (cooling) {
         heldExact.add(l.taskId);
         incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}` });
-        return;
-      }
-      if (pool && profile && !exactInventoryMatch(profile, { runner: runnerOf(l), model: l.model, effort: l.effort })) {
-        incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'profile-mismatch', detail: 'The exact task profile is absent from this worker inventory.' });
         return;
       }
       eligible.push({
@@ -3202,10 +3244,17 @@ export class Orchestrator implements OrchestratorCore {
       ? 0
       : negotiation.available
       ? pendingTasks.filter((id) => {
-          const bound = bindingOf(this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile!, (k) => this.commitPolicyFor(k));
+          const resolved = this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' });
+          const bound = bindingOf(resolved, profile!, (k) => this.commitPolicyFor(k));
           // Task 3.6: a target the run's access rules out is not work coming for this worker. No launch exists yet,
           // so the run's access stands for the launch's.
-          return bound !== undefined && !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target, ...this.opencodeCommandFact() });
+          if (!bound) {
+            if (heldExact.has(id)) return true;
+            if (resolved.outcome !== 'exact') return false;
+            const source = this.selectionFor(id);
+            return exactKinds.includes(source.runner as RunnerKind) && this.routeHold(id) !== undefined && (!pool || exactInventoryMatch(profile!, { runner: source.runner as RunnerKind, model: source.model, effort: undefined }));
+          }
+          return !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target, ...this.opencodeCommandFact() });
         }).length
       : exactKinds.reduce((n, k) => n + facts.preparingByKind[k], 0);
     const workingKinds = negotiation.available ? [profile!.runner] : exactKinds;
@@ -3917,10 +3966,14 @@ export class Orchestrator implements OrchestratorCore {
    * releases are under the bound: then the work is preserved on the branch and the
    * task returns to unstarted with an `interrupted` context. See specs/pull-runner "Release".
    */
-  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean } = {}): Promise<ApiResponse> {
+  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean; attempt?: unknown } = {}): Promise<ApiResponse> {
     const launch = this.store.getLaunch(launchId);
     // INVARIANT: a pre-start handback never ends a launch whose first-start receipt exists; a lost reply or a repeat claim does not prove the authorized start is idle.
-    if (opts.unstarted && this.store.getKv('dispatch.spawn.' + launchId)) return { status: 409, body: { ok: false, code: 'startAuthorized', reason: `a start was already authorized for launch ${launchId}` } };
+    const startRefused = (): ApiResponse | undefined => opts.unstarted && this.startAuthorizedFor(launchId, opts.attempt)
+      ? { status: 409, body: { ok: false, code: 'startAuthorized', reason: `a start was already authorized for launch ${launchId}` } }
+      : undefined;
+    const authorizedBefore = startRefused();
+    if (authorizedBefore) return authorizedBefore;
     if (!launch || launch.status !== 'live' || !launch.worker) {
       return { status: 409, body: { ok: false, reason: `launch ${launchId} is not a live claimed launch` } };
     }
@@ -3935,6 +3988,8 @@ export class Orchestrator implements OrchestratorCore {
     } catch {
       fingerprint = undefined;
     }
+    const authorizedDuring = startRefused();
+    if (authorizedDuring) return authorizedDuring;
     const touched = fingerprint !== undefined && launch.fingerprint !== undefined && fingerprint !== launch.fingerprint;
     const called = launch.lastSignal !== undefined && launch.lastSignal !== 'claimed' && launch.lastSignal !== 'spawned';
     const progressed = touched || called;
@@ -3954,6 +4009,8 @@ export class Orchestrator implements OrchestratorCore {
     } else if (wantsKeep) {
       keepError = `kept releases exhausted (${interruptions} of ${bound})`;
     }
+    const authorizedAfter = startRefused();
+    if (authorizedAfter) return authorizedAfter;
     const currentEntry = this.entry(launch.taskId);
     if (this.store.getLaunch(launchId)?.status !== 'live' || currentEntry.lease?.launchId !== launchId ||
         currentEntry.status.kind !== entry.status.kind) {
@@ -4003,7 +4060,7 @@ export class Orchestrator implements OrchestratorCore {
    * A keep without `headSha` cannot be kept and is released without keep, with `keepError` naming the field.
    * See specs/pull-runner "Release".
    */
-  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean }): Promise<ApiResponse> {
+  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean; attempt?: unknown }): Promise<ApiResponse> {
     const launchId = launch.launchId;
     const head = optionalFullSha(opts.headSha, 'headSha');
     if (!head.ok) return { status: 400, body: { error: head.error, field: head.field } };
@@ -4035,6 +4092,7 @@ export class Orchestrator implements OrchestratorCore {
     } else if (wantsKeep) {
       keepError = `kept releases exhausted (${interruptions} of ${bound})`;
     }
+    if (opts.unstarted && this.startAuthorizedFor(launchId, opts.attempt)) return { status: 409, body: { ok: false, code: 'startAuthorized', reason: `a start was already authorized for launch ${launchId}` } };
     const kept = preserved !== undefined;
     const interrupted: InterruptedContext | undefined = kept
       ? { priorLaunchId: launchId, priorBranch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}), reason: opts.reasonCode ?? reason, interruptions: interruptions + 1 }
@@ -4790,3 +4848,5 @@ function discrepancyField(d: UsageDiscrepancy[]): { usageDiscrepancies?: UsageDi
 function hasUsage(u: Pick<Usage, 'costUsd' | 'turns' | 'durationMs' | 'tokens'>): boolean {
   return u.costUsd !== undefined || u.turns !== undefined || u.durationMs !== undefined || u.tokens !== undefined;
 }
+
+const attemptOf = (v: unknown): string | undefined => (typeof v === 'string' && /^[A-Za-z0-9._:-]{8,100}$/.test(v) ? v : undefined);

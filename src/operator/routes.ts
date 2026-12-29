@@ -445,12 +445,12 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     const headSha = body['headSha'];
     const wipCommit = body['wipCommit'];
     orch.store.appendEvent({ kind: 'operator.release', launchId: id as string, payload: { reason, keep, ...(headSha !== undefined ? { headSha } : {}), ...(wipCommit !== undefined ? { wipCommit } : {}) } }, orch.now());
-    return orch.release(id as string, reason, { keep, headSha, wipCommit, limit: body['limit'], unstarted: body['unstarted'] === true });
+    return orch.release(id as string, reason, { keep, headSha, wipCommit, limit: body['limit'], unstarted: body['unstarted'] === true, attempt: body['attempt'] });
   }, 'worker');
   // The work loop renews a claimed launch's lease while its agent process lives; authenticated by the launch token like an agent call,
   // but not a progress signal. See specs/pull-runner "Lease renewal by the work loop".
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/dispatch-receipt$/, async (req, body, [id]) =>
-    orch.dispatchReceipt(id!, bearerOf(req), body.operation, body.workerRef), 'agent');
+    orch.dispatchReceipt(id!, bearerOf(req), body.operation, body.workerRef, false, body.attempt), 'agent');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/renew$/, async (req, _body, [id]) => {
     const h = req.headers.authorization ?? '';
     return orch.renewClaim(id as string, h.startsWith('Bearer ') ? h.slice(7).trim() : '');

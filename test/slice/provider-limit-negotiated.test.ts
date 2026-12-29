@@ -124,4 +124,40 @@ describe('a task whose negotiated destination is a held pool', () => {
     expect(preview.body['verdict']).toBe('standby');
     expect(preview.body['counts']).toMatchObject({ claimable: 0, preparing: 1 });
   });
+
+  it('a negotiating worker stays on standby for an exact-only task whose source pool is held, before and after the sweep', async () => {
+    h = await makeSlice({ graph: G.replace('behavior: hang', 'behavior: hang, profilePolicy: exact'), config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } });
+    const source = h.orch.selectionFor('T1').runner;
+    const profile = { protocol: 1, runner: source, inventory: [{ runner: source, author: 'anthropic', model: 'claude-opus-5-5', effortControl: { kind: 'levels', levels: ['low', 'medium', 'high'] } }] };
+    await h.orch.tick();
+    markExhausted(h.store, { name: source, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    const before = await http(h, '/v1/claims/preview', { workerId: 'w-exact', executionProfile: profile });
+    expect(before.body['verdict']).toBe('standby');
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: ['claimable', 'preparing', 'launching', 'live'] })).toEqual([]);
+    const after = await http(h, '/v1/claims/preview', { workerId: 'w-exact', executionProfile: profile });
+    expect(after.body['verdict']).toBe('standby');
+  });
+
+  it('an advertisement retained from a local run never stands for a remote pool in admission or reporting', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', access: 'remote', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } as never });
+    h.store.setKv('run.destination', JSON.stringify({ value: 'remote-pool', source: 'file' }));
+    h.store.setKv('dispatch.profile', JSON.stringify({ runner: 'codex', executionProfile: { ...PROFILE, features: { effortOmission: false }, digest: 'a'.repeat(64) } }));
+    const source = h.orch.selectionFor('T1').runner;
+    const other = source === 'codex' ? 'claude-code' : 'codex';
+    markExhausted(h.store, { name: 'codex', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    if (source === 'codex') markExhausted(h.store, { name: 'claude-code', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    else expect(other).toBe('codex');
+    expect(h.orch.routeHold('T1')).toBeUndefined();
+  });
+
+  it('a route the run\'s access and commit policy rule out never keeps a held task admitted', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', access: 'remote', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } as never });
+    const source = h.orch.selectionFor('T1').runner;
+    const other = source === 'codex' ? 'claude-code' : 'codex';
+    markExhausted(h.store, { name: source, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    const daemonCommits = h.orch.commitPolicyFor(other) === 'daemon';
+    expect(daemonCommits).toBe(true);
+    expect(h.orch.routeHold('T1')).toMatchObject({ name: source });
+  });
 });

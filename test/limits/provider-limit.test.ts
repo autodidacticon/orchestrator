@@ -179,6 +179,9 @@ describe('typed and long diagnostics', () => {
   it('OpenCode: a terminal error from the tool layer that names a rate limit is no provider limit', () => {
     expect(classifyOpenCodeFailure('{"type":"error","error":{"name":"UnknownError","data":{"message":"tool output said rate limit","ref":"r1"}}}\nERROR r1 tool output said rate limit')).not.toMatchObject({ reason: 'providerLimit' });
   });
+  it('OpenCode: a startup line that merely says quota exceeded, with no provider error, is no limit', () => {
+    expect(classifyOpenCodeFailure('ERROR plugin startup: metrics API quota exceeded')).not.toMatchObject({ reason: 'providerLimit' });
+  });
   it('agy: a reset past the displayed clip is still the hold', () => {
     const log = JSON.stringify({ event: 'error', message: `RESOURCE_EXHAUSTED: quota exceeded ${'x'.repeat(400)} retry after 30 seconds` });
     expect(classifyAgyFailure(log)).toMatchObject({ reason: 'providerLimit', resetAfterMs: 30_000 });

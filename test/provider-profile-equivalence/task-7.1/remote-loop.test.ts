@@ -75,6 +75,7 @@ interface Outcome {
   calls: Invocation[];
   releases: Array<Record<string, unknown>>;
   releaseHeaders: Array<string | null>;
+  begins: Array<Record<string, unknown>>;
   clone: string;
   /** Every pause the loop took, in ms. */
   sleeps: number[];
@@ -126,6 +127,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
   };
   const releases: Array<Record<string, unknown>> = [];
   const releaseHeaders: Array<string | null> = [];
+  const begins: Array<Record<string, unknown>> = [];
   let claims = 0;
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
     const route = String(url).replace('http://daemon.test', '').split('?')[0]!;
@@ -150,6 +152,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
     if (route === '/v1/status' && s.emptyStatus) return json(200, { workers: [], byStatus: {} });
     if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1' }] });
     if (route.endsWith('/dispatch-receipt')) {
+      begins.push(body);
       if (s.receipt === 'lost') throw new TypeError('fetch failed');
       return s.receipt ? json(s.receipt.status, s.receipt.body) : json(200, { ok: true, action: 'spawn' });
     }
@@ -184,7 +187,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
   const sleep = (ms: number) => (sleeps.push(ms), new Promise<void>((r) => setTimeout(r, 1)));
   const code = await runWorkerLoop(settings, { fetch: fetchFn, sleep, out: (l) => out.push(l), err: (t) => void (err += t), claimKey: 'remote-claim-key-0123456789' });
   const clone = out.find((l) => / checkout /.test(l)) ? (err.match(/checkout: (\S+) on /)?.[1] ?? '') : '';
-  return { code, out, err, calls: invocations(log), releases, releaseHeaders, clone, sleeps };
+  return { code, out, err, calls: invocations(log), releases, releaseHeaders, begins, clone, sleeps };
 }
 
 describe('orchestrator-worker (runWorkerLoop): a bound OpenCode route is enforced in the clone before the agent starts', () => {
@@ -253,6 +256,8 @@ describe('orchestrator-worker (runWorkerLoop): the first-start receipt after set
       expect(reasons.includes('the daemon did not confirm that the launch may start')).toBe(releases);
       if (!starts && !releases) expect(reasons).toEqual([]);
       if (releases) expect(o.releaseHeaders).toEqual(['launch-token']);
+      if (releases) expect(o.releases[0]).toMatchObject({ unstarted: true, attempt: o.begins[0]!['attempt'] });
+      if (releases) expect(String(o.begins[0]!['attempt'])).toMatch(/^[A-Za-z0-9._:-]{8,100}$/);
     }, 60_000);
   }
 });

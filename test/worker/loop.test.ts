@@ -636,3 +636,20 @@ describe('profile negotiation (provider-profile-equivalence 4.2)', async () => {
     expect(bodies[1]).toEqual({ workerId: 'w-1', access: 'remote', runner: 'codex' });
   });
 });
+
+describe('launchStatusUsable: only consistent ownership fields can say a launch ended', async () => {
+  const { launchStatusUsable } = await import('../../src/worker/loop.js');
+  const claim = { launchId: 'L1', taskId: 'T1' };
+  const by = (over: Record<string, string[]>) => ({ running: [], waiting: [], submitted: [], done: [], ...over });
+  it('accepts a status that lists the task and the launch consistently', () => {
+    expect(launchStatusUsable({ workers: [{ id: 'w-1', launchId: 'L1' }], byStatus: by({ running: ['T1'] }) }, claim, 'w-1')).toBe(true);
+    expect(launchStatusUsable({ workers: [], byStatus: by({ submitted: ['T1'] }) }, claim, 'w-1')).toBe(true);
+  });
+  it('rejects our worker listed without a launch, and our launch held while its task is in no live status', () => {
+    expect(launchStatusUsable({ workers: [{ id: 'w-1' }], byStatus: by({ running: ['T1'] }) }, claim, 'w-1')).toBe(false);
+    expect(launchStatusUsable({ workers: [{ id: 'w-1', launchId: 'L1' }], byStatus: { ...by({}), blocked: ['T1'] } }, claim, 'w-1')).toBe(false);
+  });
+  it('rejects an empty status that lists the task nowhere', () => {
+    expect(launchStatusUsable({ workers: [], byStatus: {} }, claim, 'w-1')).toBe(false);
+  });
+});

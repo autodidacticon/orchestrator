@@ -23,6 +23,7 @@ import {
   composeAgentCommand,
   heartbeatEveryMs,
   launchState,
+  launchStatusUsable,
   type LoopHeartbeat,
   MAX_PENDING_REPEATS,
   type NegotiatedBinding,
@@ -49,6 +50,7 @@ export {
   DEFAULT_RETRY_WINDOW_MS,
   heartbeatEveryMs,
   launchState,
+  launchStatusUsable,
   MAX_PENDING_REPEATS,
   planFromPreview,
   startOf,
@@ -358,7 +360,7 @@ export async function runWorkerLoop(s: WorkerSettings, deps: WorkerDeps = {}): P
         if (mismatch) {
           log('claimed', claim);
           log('profile-mismatch', claim, mismatch);
-          await release(ownerCall, s, claim, `the worker cannot execute the bound profile: ${mismatch}`, tools);
+          await release(ownerCall, s, claim, `the worker cannot execute the bound profile: ${mismatch}`, tools, undefined, true);
           if (!(await term.race(sleep(backoff.delay()))).ok) return 0;
           continue;
         }

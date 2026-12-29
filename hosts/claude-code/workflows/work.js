@@ -249,7 +249,7 @@ async function loop(i) {
       const mismatch = runner !== 'claude-code' ? `the binding names runner ${runner}` : !inventoryModels.includes(model) ? `the binding names model ${model}, which is not in executionProfile.inventory` : c.model && c.model !== model ? `the claim names model ${c.model} but its binding ${model}` : ''
       if (mismatch) {
         log(`${workerId}: ${c.taskId} not worked: ${mismatch}; releasing it`)
-        await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}" and reason "the worker cannot execute the bound profile: ${mismatch}". Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
+        await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}" and reason "the worker cannot execute the bound profile: ${mismatch}" and unstarted true. Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
         continue
       }
       // One line per translation warning, before the worker starts; a repeated claim of the same binding logs nothing.
@@ -258,7 +258,8 @@ async function loop(i) {
         log(`${workerId}: profile warning ${c.warningId} for ${c.taskId}: ${c.warningMessage || 'profile translated'} (runs ${runner}/${model}/${c.effort || 'no effort'})`)
       }
     }
-    const gate = startVerdict(await agent(`Call the orchestrator operator MCP tool dispatch_receipt (load it with ToolSearch if needed) with launchId "${c.launchId}", token "${c.token}" and operation "begin". Return { status, action }: the answer's HTTP status and its action field (status 0 when the call failed). Do nothing else.`, { label: `begin ${workerId} ${c.taskId}`, phase: 'Claim', schema: RECEIPT_SCHEMA, model: claimModel, effort: claimEffort }))
+    const attempt = `a${Date.now().toString(36)}${Math.random().toString(36).slice(2, 12)}`
+    const gate = startVerdict(await agent(`Call the orchestrator operator MCP tool dispatch_receipt (load it with ToolSearch if needed) with launchId "${c.launchId}", token "${c.token}", operation "begin" and attempt "${attempt}". Return { status, action }: the answer's HTTP status and its action field (status 0 when the call failed). Do nothing else.`, { label: `begin ${workerId} ${c.taskId}`, phase: 'Claim', schema: RECEIPT_SCHEMA, model: claimModel, effort: claimEffort }))
     if (gate === 'bound') {
       log(`${workerId}: ${c.taskId} a start was already authorized for this launch; leaving it to its owner`)
       continue
@@ -269,7 +270,7 @@ async function loop(i) {
     }
     if (gate === 'unconfirmed') {
       log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; releasing it`)
-      await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}", reason "the daemon did not confirm that the launch may start" and unstarted true. Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
+      await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}", reason "the daemon did not confirm that the launch may start", unstarted true and attempt "${attempt}". Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
       continue
     }
     log(`${workerId}: working ${c.taskId}`)

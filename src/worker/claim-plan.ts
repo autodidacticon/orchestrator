@@ -262,11 +262,15 @@ export function composeAgentCommand(template: string, claim: Pick<RemoteClaim, '
 }
 
 /** Whether a status body can show who owns this launch: well-formed fields, with the task listed under some status. An empty or partial body cannot. */
-export function launchStatusUsable(status: Record<string, unknown>, taskId: string): boolean {
+export function launchStatusUsable(status: Record<string, unknown>, claim: Pick<RemoteClaim, 'launchId' | 'taskId'>, workerId: string): boolean {
   const by = status['byStatus'];
   if (!Array.isArray(status['workers']) || typeof by !== 'object' || by === null) return false;
   const lists = Object.values(by as Record<string, unknown>);
-  return lists.every(Array.isArray) && lists.some((l) => (l as unknown[]).includes(taskId));
+  if (!lists.every(Array.isArray) || !lists.some((l) => (l as unknown[]).includes(claim.taskId))) return false;
+  const live = ['running', 'waiting', 'submitted', 'done'].some((k) => ((by as Record<string, unknown[] | undefined>)[k] ?? []).includes(claim.taskId));
+  const workers = status['workers'] as Array<Record<string, unknown>>;
+  // INVARIANT: contradictory ownership fields read as unknown, never as an ended launch: a worker entry of ours with no launch, or our launch held while its task is in no live status.
+  return workers.every((w) => (w['id'] !== workerId || typeof w['launchId'] === 'string') && (w['launchId'] !== claim.launchId || live));
 }
 
 /** Where the daemon has a launch after its agent exited: reported, still held by this worker, or ended. */

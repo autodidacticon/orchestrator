@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { markExhausted } from '../../src/limits/index.js';
 import { makeSlice, type SliceHarness } from './harness.js';
 
@@ -85,5 +85,46 @@ describe('a first start withheld by a held pool', () => {
     const done = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true }, { 'x-orch-launch-token': String(claim.body['token']) });
     expect(done.status).toBe(200);
     expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+  });
+
+  it('lets only the consumer that was granted the start repeat or return it, after its reply was lost', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    const launchId = String(claim.body['launchId']);
+    h.store.setKv(`dispatch.owner.${launchId}`, 'w1');
+    const proof = { 'x-orch-launch-token': String(claim.body['token']) };
+    const auth = { authorization: `Bearer ${claim.body['token']}` };
+    const first = await post(`/v1/launches/${launchId}/dispatch-receipt`, { operation: 'begin', attempt: 'attempt-one-0001' }, auth);
+    expect(first.body['action']).toBe('spawn');
+    const again = await post(`/v1/launches/${launchId}/dispatch-receipt`, { operation: 'begin', attempt: 'attempt-one-0001' }, auth);
+    expect(again.body['action']).toBe('spawn');
+    const other = await post(`/v1/launches/${launchId}/dispatch-receipt`, { operation: 'begin', attempt: 'attempt-two-0002' }, auth);
+    expect(other.body['action']).toBe('reconcile');
+    const stranger = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true, attempt: 'attempt-two-0002' }, proof);
+    expect(stranger.status).toBe(409);
+    expect(h.orch.entry('T1').status.kind).toBe('running');
+    const returned = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true, attempt: 'attempt-one-0001' }, proof);
+    expect(returned.status).toBe(200);
+    expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+  });
+
+  it('refuses a handback in the middle of the settlement when a first start is granted meanwhile', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    const launchId = String(claim.body['launchId']);
+    h.store.setKv(`dispatch.owner.${launchId}`, 'w1');
+    const real = h.workspace.fingerprint.bind(h.workspace);
+    vi.spyOn(h.workspace, 'fingerprint').mockImplementation(async (l) => {
+      const reading = await real(l);
+      h!.orch.dispatchReceipt(launchId, String(claim.body['token']), 'begin', undefined);
+      return reading;
+    });
+    const released = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true }, { 'x-orch-launch-token': String(claim.body['token']) });
+    expect(released.status).toBe(409);
+    expect(released.body['code']).toBe('startAuthorized');
+    expect(h.orch.entry('T1').status.kind).toBe('running');
+    vi.restoreAllMocks();
   });
 });

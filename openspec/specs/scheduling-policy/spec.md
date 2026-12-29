@@ -171,6 +171,10 @@ Every path that starts or hands out a launch SHALL decide the hold on the pool i
 - **WHEN** a release marked `unstarted` arrives for a launch whose first-start receipt exists
 - **THEN** the daemon refuses it with `startAuthorized` and the launch stays live
 
+#### Scenario: A lost first-start reply
+- **WHEN** the consumer that was granted a first start repeats its begin or hands the grant back, naming the attempt id it sent with the first begin
+- **THEN** the repeat is told to spawn again and the handback returns the unused grant uncharged, while a begin or handback with another attempt id changes nothing
+
 #### Scenario: A preview names the hold
 - **WHEN** a worker previews claims while the pool of a parked launch's target is exhausted
 - **THEN** the launch is listed as incompatible with reason `poolExhausted`, as a claim would refuse it

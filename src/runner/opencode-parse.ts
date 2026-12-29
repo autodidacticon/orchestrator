@@ -108,7 +108,7 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
   }
   // INVARIANT: only the error that ends the run, with no completed step after it, is a provider limit; a recovered 429 is not.
   const refLine = terminal?.provider && terminal.ref ? errorLines.find((l) => l.includes(terminal?.ref as string)) : undefined;
-  const limited = [terminal?.provider ? terminal.message : undefined, refLine, events === 0 ? errorLines[errorLines.length - 1] : undefined].find((t) => t !== undefined && LIMIT.test(t));
+  const limited = [terminal?.provider ? terminal.message : undefined, refLine].find((t) => t !== undefined && LIMIT.test(t));
   if (limited) return providerLimitOf(logError(limited), limited);
   if (terminal?.rateLimited) return providerLimitOf(terminal.message ?? 'HTTP 429');
   if (events === 0) {
