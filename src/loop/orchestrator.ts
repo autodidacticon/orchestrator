@@ -3046,6 +3046,7 @@ export class Orchestrator implements OrchestratorCore {
         if (effort?.ok === false) continue;
         const omitted = effort?.ok === true && effort.action === 'omit';
         if (omitted && executionConstraintRefusal({ launchAccess: this.config.runner.access, target: { runner: t.runner, commitPolicy: this.commitPolicyFor(t.runner as RunnerKind), effortAction: 'omit' }, ...this.opencodeCommandFact() })) continue;
+        if (omitted && policy.endpointPolicies.find((e) => e.id === route.endpointPolicy)?.requiredControls.includes('reasoning')) continue;
         models.push(target.value.model);
       }
       if (models.length === 0) continue;
