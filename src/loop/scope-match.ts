@@ -100,6 +100,8 @@ function normalize(glob: string): string | undefined {
 interface Exit {
   id: number;
   slashes: readonly number[];
+  /** Positions just after a brace group that an empty alternative of this exit falls through to; resolved iteratively so chains of groups cost no stack. */
+  follow: readonly number[];
   end: boolean;
 }
 
@@ -140,7 +142,7 @@ function compile(glob: string): Automaton {
   };
 
   let exitCount = 0;
-  const endExit: Exit = { id: exitCount++, slashes: [], end: true };
+  const endExit: Exit = { id: exitCount++, slashes: [], follow: [], end: true };
   const slashExits = new Map<number, Exit>();
   const groupExits = new Map<number, Exit | null>();
   const exitMemo = new Map<number, Exit | null>();
@@ -162,7 +164,7 @@ function compile(glob: string): Automaton {
       }
       if (glob[j] === '/') {
         let exit = slashExits.get(j);
-        if (!exit) slashExits.set(j, (exit = { id: exitCount++, slashes: [j], end: false }));
+        if (!exit) slashExits.set(j, (exit = { id: exitCount++, slashes: [j], follow: [], end: false }));
         result = exit;
         break;
       }
@@ -171,18 +173,14 @@ function compile(glob: string): Automaton {
       else {
         if (pairs.has(j) && !groupExits.has(j)) {
           const slashes: number[] = [];
-          let reachesEnd = false;
+          const follow = new Set<number>();
           const pending = [...(alts.get(j) as number[])];
           for (let a = pending.pop(); a !== undefined; a = pending.pop()) {
             if (glob[a] === '/') slashes.push(a);
             else if (pairs.has(a)) for (const inner of alts.get(a) as number[]) pending.push(inner);
-            else if (glob[a] === ',' || glob[a] === '}') {
-              const after = exitAt((pairs.get(groupOf.get(a) as number) as number) + 1);
-              if (after?.end) reachesEnd = true;
-              else if (after) for (const k of after.slashes) slashes.push(k);
-            }
+            else if (glob[a] === ',' || glob[a] === '}') follow.add((pairs.get(groupOf.get(a) as number) as number) + 1);
           }
-          groupExits.set(j, slashes.length || reachesEnd ? { id: exitCount++, slashes, end: reachesEnd } : null);
+          groupExits.set(j, slashes.length || follow.size ? { id: exitCount++, slashes, follow: [...follow], end: false } : null);
         }
         result = pairs.has(j) ? (groupExits.get(j) as Exit | null) : null;
         break;
@@ -190,6 +188,30 @@ function compile(glob: string): Automaton {
     }
     for (const c of chain) exitMemo.set(c, result);
     return result;
+  };
+
+  const resolved = new Map<Exit, Exit | null>();
+  /** Gathers an exit's own slashes and those of every exit it falls through to, each exit visited once. */
+  const resolveExit = (exit: Exit): Exit | null => {
+    if (resolved.has(exit)) return resolved.get(exit) as Exit | null;
+    const seen = new Set<Exit>([exit]);
+    const slashes = new Set<number>();
+    let end = false;
+    const pending = [exit];
+    for (let e = pending.pop(); e !== undefined; e = pending.pop()) {
+      if (e.end) end = true;
+      for (const k of e.slashes) slashes.add(k);
+      for (const position of e.follow) {
+        const next = exitAt(position);
+        if (next && !seen.has(next)) {
+          seen.add(next);
+          pending.push(next);
+        }
+      }
+    }
+    const out = slashes.size || end ? { id: exitCount++, slashes: [...slashes], follow: [], end } : null;
+    resolved.set(exit, out);
+    return out;
   };
 
   /** What a whole-segment `**` leads to once it ends before a `/`: a hub that skips that `/` when `**` matches no directory, and a state that reaches the `/` after one or more directories. */
@@ -232,7 +254,8 @@ function compile(glob: string): Automaton {
       step(cls.test);
       i = cls.end - 1;
     } else if (ch === '*' && glob[i + 1] === '*') {
-      const exit = exitAt(i + 2);
+      const found = exitAt(i + 2);
+      const exit = found && resolveExit(found);
       const entry = bound;
       const lastInAlternative = top !== undefined && groupOf.has(i + 2);
       if (lastInAlternative) {

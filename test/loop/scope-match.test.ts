@@ -104,6 +104,10 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/a/b/leaf', empty)).toBe(true);
     expect(inScopeGlob('src/asuffix/leaf', empty)).toBe(true);
     expect(inScopeGlob('src/a/leaf2', empty)).toBe(false);
+    const chain = `src/**${'{,}'.repeat(20_000)}/leaf`;
+    expect(inScopeGlob('src/a/b/leaf', chain)).toBe(true);
+    expect(inScopeGlob('src/leaf', chain)).toBe(true);
+    expect(inScopeGlob('src/a/leaf2', chain)).toBe(false);
     const mixedStart = '{api/,ui}**/leaf';
     expect(inScopeGlob('api/a/b/leaf', mixedStart)).toBe(true);
     expect(inScopeGlob('api/leaf', mixedStart)).toBe(true);
