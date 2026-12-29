@@ -434,7 +434,7 @@ async function scrubLostRefs(o: Orchestrator): Promise<void> {
   const shas = new Set<string>();
   for (const [, e] of carried) {
     const c = e.carry!;
-    for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha]) if (sha) shas.add(sha);
+    for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha, c.failedWork?.sealedSha]) if (sha) shas.add(sha);
   }
   for (const sha of shas) if (await commitMissing(repo, sha)) o.lostRefs.add(sha);
   if (!o.lostRefs.size) return;

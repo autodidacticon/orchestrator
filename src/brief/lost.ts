@@ -9,6 +9,7 @@ import type { AttemptContext } from '../state/status.js';
 export type LostPart =
   | { field: 'interrupted'; priorLaunchId: string; priorBranch: string; headSha: string; wipCommit?: string; reason: string }
   | { field: 'conflict'; previousBranch: string }
+  | { field: 'failedWork'; priorLaunchId: string; priorBranch: string; sealedSha: string }
   | { field: 'revision'; priorLaunchId: string; priorBranch?: string; priorPublishedSha?: string };
 
 /**
@@ -25,6 +26,12 @@ export function scrubCarry(carry: AttemptContext | undefined, isLost: (ref: stri
     const { interrupted: _dropped, ...rest } = next;
     next = { ...rest, lostWork: { priorLaunchId: k.priorLaunchId, reason: k.reason } };
     lost.push({ field: 'interrupted', priorLaunchId: k.priorLaunchId, priorBranch: k.priorBranch, headSha: k.headSha, ...(k.wipCommit ? { wipCommit: k.wipCommit } : {}), reason: k.reason });
+  }
+  const w = next.failedWork;
+  if (w && (isLost(w.priorBranch) || isLost(w.sealedSha))) {
+    const { failedWork: _dropped, ...rest } = next;
+    next = rest;
+    lost.push({ field: 'failedWork', ...w });
   }
   const c = next.conflict;
   if (c?.previousBranch && isLost(c.previousBranch)) {

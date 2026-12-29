@@ -94,6 +94,47 @@ describe('interrupted context', () => {
   });
 });
 
+// See specs/agent-protocol "Failed work in the brief" (issue #168).
+describe('failed work context', () => {
+  const launch = { launchId: 'L2', taskId: 'T2', attempt: 2, launchNo: 2, status: 'live', token: 't', branch: 'task/T2/l2', worktree: '/w', baseSha: 'base2', graphRev: 'r', createdAt: 1 } as const;
+  const failedWork = { priorLaunchId: 'L1', priorBranch: 'task/T2/l1', sealedSha: 'S1' };
+  const brief = (runner: Record<string, unknown> | undefined, access?: 'remote') =>
+    composeBrief(
+      {
+        launch: { ...launch, ...(access ? { access } : {}) } as unknown as Parameters<typeof composeBrief>[0]['launch'],
+        node: { id: 'T2', kind: 'task', payload: { title: 'x', description: 'd', acceptanceCriteria: ['a'] }, deps: [] },
+        depReports: [],
+        carry: { priorFailure: { kind: 'checkFailed' }, verifierOutput: 'FAIL test_x', failedWork },
+        runner,
+        apiBaseUrl: 'http://127.0.0.1:1',
+        retryWindowMs: 1000,
+        checkCommand: 'true',
+        integrationBranch: 'main',
+      } as unknown as Parameters<typeof composeBrief>[0],
+      { fallbackPath: '/x' },
+    );
+
+  it('names the failed branch and sealed commit under the agent commit policy', () => {
+    const { markdown, json } = brief({ kind: 'claude-code', commitPolicy: 'agent' });
+    expect(markdown).toContain('Its branch `task/T2/l1` holds the submitted work, sealed at `S1`');
+    expect(markdown).toContain('merge or cherry-pick that branch onto your base');
+    expect(json.context).toMatchObject({ failedWork });
+  });
+
+  it('names it as an inspect-and-reapply start under the daemon commit policy', () => {
+    const { markdown } = brief({ kind: 'claude-code', commitPolicy: 'daemon' });
+    expect(markdown).toContain('Its branch `task/T2/l1` holds the submitted work, sealed at `S1`');
+    expect(markdown).toContain('reapply its changes as file edits');
+    expect(markdown).not.toContain('merge or cherry-pick');
+  });
+
+  it('tells a remote worker to fetch the branch from origin', () => {
+    const { markdown } = brief({ kind: 'claude-code', commitPolicy: 'agent' }, 'remote');
+    expect(markdown).toContain('git fetch origin task/T2/l1');
+    expect(markdown).toContain('cherry-picking `S1`');
+  });
+});
+
 // See specs/agent-protocol "Check command and tool rules in the brief".
 describe('check command and tool rules', () => {
   const launch = { launchId: 'L1', taskId: 'T1', attempt: 1, launchNo: 1, status: 'live', token: 't', branch: 'task/T1/l1', worktree: '/w', baseSha: 'base1', graphRev: 'r', createdAt: 1 } as const;

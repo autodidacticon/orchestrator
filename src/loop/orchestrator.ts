@@ -20,7 +20,7 @@ import * as q from '../graph/query.js';
 import type { GraphSource } from '../graph/source.js';
 import type { AgentRunner, RunnerFailure, TokenUsage, Usage } from '../runner/runner.js';
 import {
-  type AttemptContext,
+  type AttemptContext, failedWorkOf,
   type BlockedReason,
   defaultEntry,
   type Entry,
@@ -1380,11 +1380,11 @@ export class Orchestrator implements OrchestratorCore {
    * Fail a task (from running or submitted), then retry or exhaust in the same
    * transaction. See task-lifecycle "Retry and exhaustion".
    */
-  fail(id: Id, reason: FailedReason, actor: Actor, trigger: string): Entry {
+  fail(id: Id, reason: FailedReason, actor: Actor, trigger: string, failedWork?: AttemptContext['failedWork']): Entry {
     return this.store.transaction(() => {
       const failed = this.transition(id, { kind: 'failed', reason }, actor, trigger);
       if (failed.attempts < this.config.maxAttempts) {
-        const carry: AttemptContext = { ...(failed.carry ?? {}), priorFailure: reason, verifierOutput: reason.output };
+        const carry: AttemptContext = { ...(failed.carry ?? {}), priorFailure: reason, verifierOutput: reason.output, ...(failedWork ? { failedWork } : {}) };
         return this.transition(id, { kind: 'unstarted' }, 'orchestrator', 'retry', { carry });
       }
       const blocked: BlockedReason = {
@@ -2127,7 +2127,7 @@ export class Orchestrator implements OrchestratorCore {
     });
     if (!check.ok) {
       const detail = check.reason === 'missingAcceptanceEvidence' ? { uncovered: check.uncovered } : undefined;
-      this.fail(launch.taskId, { kind: check.reason, message: check.message, detail }, 'verifier', 'verificationFailed');
+      this.fail(launch.taskId, { kind: check.reason, message: check.message, detail }, 'verifier', 'verificationFailed', failedWorkOf(check.reason, launch, sealedSha));
       return { status: 200, body: { accepted: false, outcome: 'failed', reason: check.reason, ...(detail ?? {}) } };
     }
     const job: VerifierJob = {
