@@ -367,9 +367,16 @@ In recovery on start:
 - **WHEN** a running task's process died while the daemon was down after writing its report to the fallback file
 - **THEN** recovery applies the report from the file as the launch's report, and the launch is ended with reason `recovered-dead`
 
+### Requirement: Recovery relaunch waits for a held pool
+Recovery SHALL start the same-attempt relaunch of an uncertain `preparing` or `launching` launch only after every dead live launch is recorded, and a launch whose pool is held SHALL return its task to `unstarted` instead.
+
+#### Scenario: A pool is exhausted during recovery
+- **WHEN** one launch died on a provider limit while the daemon was down and another was left `launching` on the same pool
+- **THEN** the second task is `unstarted` after recovery and launches after the pool's reset time
+
 ### Requirement: Recovery of a dead launch without a fallback file
 In recovery on start:
-- a launch in `live` whose process is dead with no fallback file, while its task is `running`, SHALL be failed through the same path as a death the tick observes (task-lifecycle "Retry and exhaustion"): it is recorded as a `launch.failed` event, and the task ends as `failed` with `attempts` increased unless the runner diagnoses `startupContended` within the `health.contendedRetries` allowance, in which case the task returns to `unstarted` with `attempts` unchanged.
+- a launch in `live` whose process is dead with no fallback file, while its task is `running`, SHALL fail as an observed death does (task-lifecycle "Retry and exhaustion"): a `launch.failed` event is recorded and the task ends `failed`, `attempts` increased, unless the runner diagnoses `startupContended` within `health.contendedRetries`, or `providerLimit` (task-lifecycle "Uncharged providerLimit deaths"); then the task returns to `unstarted`, `attempts` unchanged.
 
 #### Scenario: Dead launch ended at restart
 - **WHEN** a running task's launch died while the daemon was down and left no fallback file

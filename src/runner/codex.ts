@@ -12,8 +12,8 @@ import type { Launch } from '../state/store.js';
 import type { CodexSandbox } from './selection.js';
 import { DEFAULT_CODEX_COMMAND } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
+import { LIMIT, type LimitFailure, providerLimitOf } from '../limits/index.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
-import { withProviderLimit } from '../limits/provider-limit.js';
 import { formatEnvFile, isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
 export { DEFAULT_CODEX_COMMAND };
@@ -170,7 +170,7 @@ export class CodexRunner extends SubprocessRunner {
   /** Why the launch ended without a report, from the same log; see `classifyCodexFailure`. */
   async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
     const text = await readFile(logPath(this.cxOpts.logDir, launch.launchId), 'utf8').catch(() => undefined);
-    return text === undefined ? undefined : withProviderLimit(text, classifyCodexFailure(text));
+    return text === undefined ? undefined : classifyCodexFailure(text);
   }
 }
 
@@ -215,7 +215,7 @@ function lineOf(text: string, re?: RegExp): string {
  *   when no turn ever started.
  * `detail` is the message or log line that shows it. See specs/task-lifecycle "Health failure reasons".
  */
-export function classifyCodexFailure(text: string): { reason: CodexFailureReason; detail?: string } | undefined {
+export function classifyCodexFailure(text: string): { reason: CodexFailureReason; detail?: string } | LimitFailure | undefined {
   const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
   const errors: string[] = [];
   const stderr: string[] = [];
@@ -269,12 +269,13 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
       }
     }
   }
-  const named = (texts: string[]): { reason: CodexFailureReason; detail: string } | undefined => {
+  const named = (texts: string[]): { reason: CodexFailureReason; detail: string } | LimitFailure | undefined => {
     for (const [reason, re] of [['mcpStartupFailed', MCP_STARTUP], ['unknownFlag', UNKNOWN_FLAG], ['authFailed', AUTH_FAILED], ['unknownModel', UNKNOWN_MODEL]] as const) {
       const hit = texts.find((t) => re.test(t));
       if (hit) return { reason, detail: lineOf(hit, re) };
     }
-    return undefined;
+    const limit = texts.find((t) => LIMIT.test(t));
+    return limit ? providerLimitOf(lineOf(limit, LIMIT)) : undefined;
   };
   const fromErrors = named(errors);
   if (fromErrors) return fromErrors;

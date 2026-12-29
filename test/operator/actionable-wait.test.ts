@@ -123,3 +123,15 @@ it('keeps the answer-author list in a compact actionable wait while a question i
   expect((await client.wait('repo', { afterSeq: 4, until: 'actionable', compact: true })).body['digest'])
     .toEqual({ blocked: ['T2'], trackerAnswersFromComments: true });
 });
+
+// See specs/operator-mcp "Wait digest: limitPools".
+it('the compact actionable wait keeps limitPools beside the other digest facts', async () => {
+  const client = new OperatorClient({ env: {} });
+  const pools = [{ name: 'claude-code', resetAt: 1_700_000_000_000, held: 2 }];
+  vi.spyOn(client, 'call').mockImplementation(async (_repo, _method, route) => {
+    if (route === '/v1/status') return { status: 200, body: { latestSeq: 0 } };
+    return { status: 200, body: { events: [], seq: 0, digest: { finished: false, limitPools: pools, openQuestions: [] } } };
+  });
+  const r = await client.wait(undefined, { compact: true, until: 'actionable', timeoutMs: 1 });
+  expect(r.body['digest']).toEqual({ limitPools: pools });
+});

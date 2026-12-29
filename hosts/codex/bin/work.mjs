@@ -155,11 +155,11 @@ export async function runWork(opts, mods) {
     return { state: 'unknown' };
   }
 
-  async function release(c, reason, keep) {
+  async function release(c, reason, keep, limit) {
     let r;
     try {
       releasedKeep.set(c.launchId, keep);
-      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep });
+      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep, ...(limit ? { limit } : {}) });
     } catch (err) {
       r = { status: 0, body: { reason: String(err) } };
     }
@@ -320,7 +320,8 @@ export async function runWork(opts, mods) {
         : rawFailure;
     log(`${workerId}: ${c.taskId} ${kind} exited (code ${exit.code}${exit.signal ? `, ${exit.signal}` : ''})${terminated ? ` terminated: ${terminated.why}` : failure ? ` ${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : ''}${own === 'held' ? '; no report' : own === 'unknown' ? '; ownership unknown' : ''}`);
     const settle = async (reason, keep, heldResult, goneResult) => {
-      const r = await release(c, reason, keep);
+      const limit = failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined;
+      const r = await release(c, reason, keep, limit);
       if (own === 'held' || r.status === 200) return heldResult;
       if (r.status === 409 && RELEASE_GONE_REASON.test(String(r.body?.reason ?? ''))) return goneResult;
       log(`${workerId}: ${c.taskId} launch ${c.launchId.slice(0, 8)} is unconfirmed: neither status nor the release could confirm who holds it; counted as a failure`);

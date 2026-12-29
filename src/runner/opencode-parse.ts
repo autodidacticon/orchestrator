@@ -3,6 +3,7 @@
  * See specs/worker-runners "OpenCode usage parsing" and specs/task-lifecycle "Health failure reasons".
  */
 import { createReadStream } from 'node:fs';
+import { LIMIT, type LimitFailure, providerLimitOf } from '../limits/index.js';
 import type { TokenUsage, Usage } from './runner.js';
 
 export const OPENCODE_MCP_ID = 'orchestrator';
@@ -46,7 +47,7 @@ function logError(line: string): string {
  * Why an OpenCode launch ended without a report, from its combined stdout JSONL and stderr log tail.
  * See specs/task-lifecycle "Health failure reasons".
  */
-export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailureReason; detail?: string } | undefined {
+export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailureReason; detail?: string } | LimitFailure | undefined {
   const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
   const stderr: string[] = [];
   const errors: Array<{ message?: string; ref?: string }> = [];
@@ -99,6 +100,8 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
     const message = messages.find((m) => re.test(m));
     if (message) return { reason, detail: message };
   }
+  const limited = errorLines.find((l) => LIMIT.test(l)) ?? messages.find((m) => LIMIT.test(m));
+  if (limited) return providerLimitOf(logError(limited));
   if (events === 0) {
     const locked = stderr.find((l) => DB_LOCKED.test(l));
     if (locked) return { reason: 'startupContended', detail: locked };

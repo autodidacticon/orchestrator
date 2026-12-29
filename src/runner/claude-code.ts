@@ -7,8 +7,8 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
 import { logPath, SubprocessRunner, type SubprocessRunnerOptions } from './subprocess.js';
+import { LIMIT, type LimitFailure, providerLimitOf } from '../limits/index.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
-import { withProviderLimit } from '../limits/provider-limit.js';
 import { isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
 export { DEFAULT_CLAUDE_COMMAND } from './command.js';
@@ -55,7 +55,7 @@ export class ClaudeCodeRunner extends SubprocessRunner {
   /** Why the launch ended without a report, when Claude's output names an auth, model, flag, or MCP error. */
   async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
     const text = await readFile(logPath(this.ccOpts.logDir, launch.launchId), 'utf8').catch(() => undefined);
-    return text === undefined ? undefined : withProviderLimit(text, classifyClaudeFailure(text));
+    return text === undefined ? undefined : classifyClaudeFailure(text);
   }
 }
 
@@ -67,7 +67,7 @@ const CLAUDE_AUTH_FAILED = /\b401\b|unauthori[sz]ed|not logged in|claude login|i
 const CLAUDE_MCP_STARTUP = /mcp server\b.*\b(failed to start|failed to connect|failed to initiali[sz]e)/i;
 const CLAUDE_PERMISSION_DENIED = /\bpermission denied\b|tool\b.*\bis not allowed\b/i;
 
-export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReason; detail?: string } | undefined {
+export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReason; detail?: string } | LimitFailure | undefined {
   const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
   const lines = tail
     .split('\n')
@@ -97,7 +97,8 @@ export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReas
     const hit = candidates.find((c) => re.test(c));
     if (hit) return { reason, detail: hit.split('\n')[0]?.trim() ?? hit };
   }
-  return undefined;
+  const limit = candidates.find((c) => LIMIT.test(c));
+  return limit ? providerLimitOf(limit.split('\n').find((l) => LIMIT.test(l)) ?? limit) : undefined;
 }
 
 /**

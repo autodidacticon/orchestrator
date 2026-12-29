@@ -142,6 +142,8 @@ async function recoverNow(o: Orchestrator): Promise<void> {
   // the clone lacks is rewritten, and lost kept work recorded. See specs/crash-recovery "Context naming lost work".
   const judged = await scrubLostRefs(o);
 
+  // INVARIANT: same-attempt relaunches wait until every live death below is recorded: one of them may exhaust the pool a relaunch needs.
+  const relaunch: Launch[] = [];
   for (const launch of store.listLaunches({ status: ['preparing', 'launching'] })) {
     const entry = o.entry(launch.taskId);
     const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
@@ -171,7 +173,7 @@ async function recoverNow(o: Orchestrator): Promise<void> {
     store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, o.now());
     await runner.killByLaunchId(launch.launchId);
     await workspace.remove(launch);
-    if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true });
+    if (owns) relaunch.push(launch);
   }
 
   // Negotiated bindings (provider-profile-equivalence 3.4) settle from their durable records before parked launches are
@@ -268,6 +270,14 @@ async function recoverNow(o: Orchestrator): Promise<void> {
     }
     o.endLaunch(launch, 'recovered-dead', runnerFailure ? { runnerFailure } : {});
     if (o.entry(launch.taskId).status.kind !== 'submitted') await workspace.remove(launch);
+  }
+
+  for (const launch of relaunch) {
+    const entry = o.entry(launch.taskId);
+    if (entry.lease?.launchId !== launch.launchId || entry.status.kind !== 'running') continue;
+    // A cooling pool returns the task to admission, which starts it after the reset. See specs/scheduling-policy "Exhausted pool holds new launches".
+    if (o.launchHold(launch)) o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+    else await startLaunch(o, launch.taskId, { sameAttempt: true });
   }
 
   // Verifier jobs: in-flight states restart from queued; publishing is resolved by the backend's recovery hook.

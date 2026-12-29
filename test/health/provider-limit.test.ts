@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConfigInput } from '../../src/config.js';
 import type { RunnerFailure } from '../../src/runner/runner.js';
+import path from 'node:path';
+import { defaultConfig } from '../../src/config.js';
+import { Orchestrator } from '../../src/loop/orchestrator.js';
 import { digestOf } from '../../src/operator/routes.js';
+import { MultiRunner } from '../../src/runner/multi.js';
+import { harnessStore } from '../slice/harness.js';
 import { makeHarness, type Harness } from '../loop/harness.js';
 
 // See specs/task-lifecycle "Uncharged providerLimit deaths", specs/scheduling-policy "Provider limit pools",
@@ -71,12 +76,14 @@ describe('a launch that dies on a provider limit', () => {
     expect(h.orch.limitPools()).toMatchObject([{ name: 'claude-code', resetAt: at + 5 * 60_000, held: 1 }]);
   });
 
-  it('holds only the pool that hit the limit', async () => {
-    const h = harness(graphOf(task('A', 'runner: claude-code, model: claude-opus-5-5, effort: high'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 2, runner: { mode: 'spawn' } });
+  it('holds only the pool that hit the limit: a task of another pool launches during the hold', async () => {
+    const h = harness(graphOf(task('A', 'runner: claude-code, model: claude-opus-5-5, effort: high'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 1, runner: { mode: 'spawn' } });
     await h.orch.tick();
+    expect(h.store.listLaunches({ status: 'live' }).map((l) => l.taskId)).toEqual(['A']);
     await dieOnLimit(h, 'A');
     expect(h.statusOf('A')).toBe('unstarted');
     expect(h.launchOf('B')).toMatchObject({ model: 'gpt-6.2-sol' });
+    expect(h.orch.entry('A').launches).toBe(1);
   });
 
   it('draws launches from a configured pool that spans runner kinds', async () => {
@@ -89,16 +96,70 @@ describe('a launch that dies on a provider limit', () => {
     expect(h.orch.limitPools()).toMatchObject([{ name: 'shared-account', held: 2 }]);
   });
 
-  it('is still held after a daemon restart over the same store', async () => {
+  it('is still held after a daemon restart that reopens the store from its file', async () => {
     const h = harness(graphOf(task('A')));
     await h.orch.tick();
     await dieOnLimit(h, 'A', limit(600_000));
-    const { Orchestrator } = await import('../../src/loop/orchestrator.js');
-    const o2 = new Orchestrator({ store: h.store, config: h.orch.config, graphSource: h.source, runner: h.orch.runner, workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+    const store = harnessStore(path.join(h.dir, 'store.sqlite'));
+    const o2 = new Orchestrator({ store, config: h.orch.config, graphSource: h.source, runner: new MultiRunner(h.runners), workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
     await o2.loadGraph();
     await o2.tick();
     expect(o2.entry('A')).toMatchObject({ status: { kind: 'unstarted' }, launches: 1 });
+    expect(o2.limitPools()).toMatchObject([{ name: 'claude-code', held: 1 }]);
     expect(o2.quiescent()).toBe(false);
+  });
+
+  it('rejects a configured pool named like a runner kind', () => {
+    expect(() => defaultConfig({ limits: { pools: [{ name: 'codex', runners: ['claude-code'] }] } })).toThrow(/must not be a runner kind/);
+  });
+});
+
+describe('a pull worker that releases on a provider limit', () => {
+  const pull = { leaseTtlMs: 60_000, runner: { mode: 'pull' as const, claimWindowMs: 60_000 } };
+  it('spends no attempt, holds the pool, and the held pool refuses the next claim', async () => {
+    const h = harness(graphOf(task('A'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 2, ...pull });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
+    expect(c.status).toBe(200);
+    const at = h.now.value;
+    const r = await h.orch.release(String(c.body['launchId']), 'rate limited', { limit: { detail: 'usage limit reached', resetAfterMs: 120_000 } });
+    expect(r.status).toBe(200);
+    expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(h.orch.limitPools()).toMatchObject([{ name: 'claude-code', resetAt: at + 120_000 }]);
+    expect(h.store.listEvents({ kind: 'launch.failed', taskId: 'A' }).map((e) => e.payload)).toMatchObject([{ reason: 'providerLimit', pool: 'claude-code', charged: false }]);
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId)).not.toContain('A');
+    expect((await h.orch.claim({ workerId: 'w2', taskId: 'A' })).status).not.toBe(200);
+  });
+
+  it('refuses an exact claim of a parked launch whose pool is exhausted, and serves another pool', async () => {
+    const h = harness(graphOf(task('A'), task('B'), task('C', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 3, ...pull });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
+    await h.orch.release(String(c.body['launchId']), 'limit', { limit: { resetAfterMs: 600_000 } });
+    const held = await h.orch.claim({ workerId: 'w2', taskId: 'B' });
+    expect(held.status).toBe(409);
+    expect(held.body).toMatchObject({ error: expect.stringContaining('held until pool claude-code resets') });
+    expect((await h.orch.claim({ workerId: 'w2' })).body).toMatchObject({ taskId: 'C' });
+  });
+
+  it('ignores a release limit that is not an object with a detail or reset', async () => {
+    const h = harness(graphOf(task('A')), pull);
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
+    await h.orch.release(String(c.body['launchId']), 'busy', { limit: 'oops' });
+    expect(h.orch.limitPools()).toEqual([]);
+  });
+
+  it('holds parked launches off capacity: another pool fills the slot a held launch would take', async () => {
+    const h = harness(graphOf(task('A'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium'), task('C', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 1, ...pull });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'A' });
+    await h.orch.release(String(c.body['launchId']), 'limit', { limit: { resetAfterMs: 600_000 } });
+    await h.orch.tick();
+    const parked = h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId);
+    expect(parked).toContain('B');
+    expect(parked).not.toContain('A');
   });
 });
 

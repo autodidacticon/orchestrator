@@ -311,6 +311,8 @@ export async function spawnPreparedLaunches(o: Orchestrator): Promise<void> {
       if (o.inHold() || o.isPaused()) return;
       const row = o.store.getLaunch(job.launchId);
       if (!inFlight(row) || !runsOn(o, row)) continue;
+      // INVARIANT: a prepared launch on a cooling pool stays prepared and spawns after the reset.
+      if (o.launchHold(row)) continue;
       o.prepareJobs.delete(job.launchId);
       o.renewLease(row);
       try {

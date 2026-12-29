@@ -18,7 +18,8 @@ import { GraphValidationError, parseGraph } from '../graph/load.js';
 import type { Graph, GraphNode, Id } from '../graph/model.js';
 import * as q from '../graph/query.js';
 import type { GraphSource } from '../graph/source.js';
-import { type ExhaustedPool, exhaustedPools, holdOf, markExhausted, poolOf } from '../limits/pools.js';
+import { limitFailureOf } from '../limits/index.js';
+import { activeHolds, type ExhaustedPool, exhaustedPools, markExhausted, poolOf } from '../limits/index.js';
 import type { AgentRunner, RunnerFailure, TokenUsage, Usage } from '../runner/runner.js';
 import {
   type AttemptContext, failedWorkOf,
@@ -664,7 +665,7 @@ export class Orchestrator implements OrchestratorCore {
     if (this.effectiveMode() !== 'pull' && this.store.listLaunches({ status: 'claimable' }).length) return false;
     if (this.store.listJobs({ applied: false }).length) return false;
     if (this.pendingCascade()) return false;
-    // Tasks held by an exhausted pool start at its reset, so the daemon must still be there then.
+    // INVARIANT: tasks held by an exhausted pool start at its reset, so the daemon must still be there then.
     if (this.limitPools().some((p) => p.held > 0)) return false;
     // A task waiting out a prepare retry will be launched by a tick, whatever its retryAt says. See specs/pull-runner "Prepare failure limit".
     if (this.config.prepareCommand !== undefined && pendingPrepareRetries(this).length) return false;
@@ -1810,7 +1811,7 @@ export class Orchestrator implements OrchestratorCore {
         this.store.appendEvent({ kind: 'launch.runnerAlternatives', taskId: launch.taskId, launchId: launch.launchId, payload: { reason: failure.reason, runner: runnerOf(launch), model: launch.model, effort: launch.effort, alternatives, unmapped, applied: false } }, this.now());
       }
       if (!uncharged && !limited) return this.fail(launch.taskId, reason, 'orchestrator', trigger);
-      // The `released` row leaves attempts unchanged; the next brief still names the death.
+      // The `released` row leaves attempts unchanged; the next brief still names the contended death.
       const entry = this.entry(launch.taskId);
       return this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', { carry: { ...(entry.carry ?? {}), priorFailure: reason } }, { reason: failure?.reason ?? 'startupContended', ...(limited ? { pool: limited.name, resetAt: limited.resetAt } : {}) });
     });
@@ -1825,15 +1826,32 @@ export class Orchestrator implements OrchestratorCore {
     const now = this.now();
     const wait = this.config.limits.defaultResetMs ?? DEFAULT_LIMIT_RESET_MS;
     const resetAt = failure.resetAt ?? now + (failure.resetAfterMs ?? wait);
-    const name = poolOf(this.config, runnerOf(launch), launch.model);
+    const target = negotiatedRecord(launch)?.target;
+    const name = poolOf(this.config, target ? (target.runner as RunnerKind) : runnerOf(launch), target ? target.model : launch.model);
     const pool = markExhausted(this.store, { name, resetAt, reason: failure.detail ?? 'provider limit', launchId: launch.launchId }, now);
     this.store.appendEvent({ kind: 'pool.exhausted', taskId: launch.taskId, launchId: launch.launchId, payload: { pool: pool.name, resetAt: pool.resetAt, reason: pool.reason } }, now);
     return pool;
   }
 
-  /** The exhausted pool a launch on `runner` and `model` would draw from, when its reset is still ahead. */
-  limitHold(runner: RunnerKind, model: string | undefined): ExhaustedPool | undefined {
-    return holdOf(this.store, poolOf(this.config, runner, model), this.now());
+  /**
+   * The limit a worker's release reports: marks the pool and records the uncharged `launch.failed` the daemon records
+   * for a spawned launch's limit death. The caller holds the store transaction.
+   */
+  private recordLimitRelease(launch: Launch, failure: RunnerFailure): ExhaustedPool {
+    const pool = this.markLimitPool(launch, failure);
+    this.store.appendEvent({ kind: 'launch.failed', taskId: launch.taskId, launchId: launch.launchId, payload: { reason: 'providerLimit', ...(failure.detail ? { detail: failure.detail } : {}), pool: pool.name, resetAt: pool.resetAt, charged: false } }, this.now());
+    return pool;
+  }
+
+  /** The exhausted pool a launch on `runner` and `model` would draw from, when its reset is still ahead; pass `holds` to reuse one read. */
+  limitHold(runner: RunnerKind, model: string | undefined, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now())): ExhaustedPool | undefined {
+    return holds.get(poolOf(this.config, runner, model));
+  }
+
+  /** `limitHold` for a launch, at the profile it executes: a negotiated binding's target, else the launch's own runner and model. */
+  launchHold(l: Launch, holds?: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
+    const target = negotiatedRecord(l)?.target;
+    return this.limitHold(target ? (target.runner as RunnerKind) : runnerOf(l), target ? target.model : l.model, holds);
   }
 
   /**
@@ -2621,6 +2639,8 @@ export class Orchestrator implements OrchestratorCore {
       if (!latest) return { status: 404, body: { error: `task ${opts.taskId} has no launch`, paused: false } };
       if (latest.status !== 'claimable') return { status: 409, body: { ok: false, reason: `launch of ${opts.taskId} is ${latest.status}`, state: latest.status, launchId: latest.launchId } };
       // A launch a negotiated claim has reserved is not handed to anyone else while the reservation stands.
+      const cooling = this.launchHold(latest);
+      if (cooling) return refusal(409, 'poolExhausted', `launch of ${opts.taskId} is held until pool ${cooling.name} resets`, { launchId: latest.launchId, pool: cooling.name, resetAt: cooling.resetAt });
       if (activeBinding(latest, this.now())) return { status: 409, body: { ok: false, code: 'reserved', reason: `launch of ${opts.taskId} is reserved by a negotiated claim`, state: latest.status, launchId: latest.launchId } };
       if (!runs(latest)) {
         return { status: 409, body: { ok: false, reason: `launch of ${opts.taskId} is for runner ${runnerOf(latest)}; this worker runs ${kinds!.join(', ')}`, runner: runnerOf(latest), launchId: latest.launchId } };
@@ -2628,7 +2648,8 @@ export class Orchestrator implements OrchestratorCore {
       launch = latest;
     } else {
       const at = this.now();
-      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
+      const holds = activeHolds(this.store, at);
+      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at) && !this.launchHold(l, holds)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
       if (!launch) return { status: 404, body: { error: kinds ? `nothing is claimable for runner ${kinds.join(', ')}` : 'nothing is claimable', paused: false } };
     }
     const wait = claimGated(this, launch, () => this.grantClaim(opts)); const early = wait && await wait; if (early) return early;
@@ -2643,7 +2664,7 @@ export class Orchestrator implements OrchestratorCore {
       // Recheck inside the grant: still parked and not reserved by a negotiated claim (3.2). Nothing awaits between the
       // choice above and here, so this holds in one daemon; it keeps the grant exclusive if that ever changes.
       const cur = this.store.getLaunch(launch!.launchId);
-      if (cur?.status !== 'claimable' || activeBinding(cur, now)) return false;
+      if (cur?.status !== 'claimable' || activeBinding(cur, now) || this.launchHold(cur)) return false;
       // An expired reservation left on the row does not travel into a live exact launch; its rollback is recorded
       // here (task 3.4). It was never promoted (a promotion keeps it active), so the brief in place is the source's.
       lapsed = cur.pendingBinding;
@@ -2765,6 +2786,8 @@ export class Orchestrator implements OrchestratorCore {
         ttlMs: this.config.leaseTtlMs,
         commitPolicyFor: (k) => this.commitPolicyFor(k),
       });
+      const cooling = this.launchHold(l) ?? (binding && this.limitHold(binding.target.runner as RunnerKind, binding.target.model));
+      if (cooling) return { reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}` };
       return binding!;
     };
     if (opts.taskId) {
@@ -3431,7 +3454,7 @@ export class Orchestrator implements OrchestratorCore {
       if (retargetRefusal(cur)) return undefined;
       // Task 3.6: the target still satisfies the launch's access and the commit policy its runner is authorized for.
       if (this.constraintProblem(cur, cb)) return undefined;
-      if (this.heldBy(b.workerId)) return undefined;
+      if (this.heldBy(b.workerId) || this.limitHold(b.target.runner as RunnerKind, b.target.model)) return undefined;
       const entry = this.entry(cur.taskId);
       const bound = completeBinding({ ...cb, artifacts: { ...artifacts, ...(stale.length ? { removed: stale } : {}) } }, now);
       // Task 5.1: the final provenance, projected once from the frozen record and written with it.
@@ -3796,7 +3819,7 @@ export class Orchestrator implements OrchestratorCore {
    * releases are under the bound: then the work is preserved on the branch and the
    * task returns to unstarted with an `interrupted` context. See specs/pull-runner "Release".
    */
-  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown } = {}): Promise<ApiResponse> {
+  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown } = {}): Promise<ApiResponse> {
     const launch = this.store.getLaunch(launchId);
     if (!launch || launch.status !== 'live' || !launch.worker) {
       return { status: 409, body: { ok: false, reason: `launch ${launchId} is not a live claimed launch` } };
@@ -3840,15 +3863,18 @@ export class Orchestrator implements OrchestratorCore {
     const interrupted: InterruptedContext | undefined = kept
       ? { priorLaunchId: launchId, priorBranch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}), reason: opts.reasonCode ?? reason, interruptions: interruptions + 1 }
       : undefined;
+    const limit = limitFailureOf(opts.limit);
     let outcome: 'unstarted' | 'failed' | 'blocked';
     this.store.transaction(() => {
+      const limited = limit ? this.recordLimitRelease(launch, limit) : undefined;
       this.store.appendEvent({ kind: 'launch.released', taskId: launch.taskId, launchId, payload: { reason, progressed, keep: Boolean(opts.keep), kept, workerId: launch.worker?.id } }, this.now());
       const keptPatch: Partial<Entry> = interrupted ? { carry: { ...(entry.carry ?? {}), interrupted }, interruptions: interrupted.interruptions } : {};
       if (entry.status.kind === 'waiting') {
         this.transition(launch.taskId, { kind: 'blocked', reason: { ...entry.status.question, answer: entry.status.answer } }, 'orchestrator', 'maxWaitOrDead', keptPatch);
         outcome = 'blocked';
-      } else if (!progressed) {
-        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+      } else if (!progressed || limited) {
+        // INVARIANT: a limit hit never charges an attempt, with or without progress; kept work still rides in the carry.
+        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', limited ? keptPatch : undefined, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
         outcome = 'unstarted';
       } else if (kept) {
         this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', keptPatch);
@@ -3875,7 +3901,7 @@ export class Orchestrator implements OrchestratorCore {
    * A keep without `headSha` cannot be kept and is released without keep, with `keepError` naming the field.
    * See specs/pull-runner "Release".
    */
-  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown }): Promise<ApiResponse> {
+  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown }): Promise<ApiResponse> {
     const launchId = launch.launchId;
     const head = optionalFullSha(opts.headSha, 'headSha');
     if (!head.ok) return { status: 400, body: { error: head.error, field: head.field } };
@@ -3911,15 +3937,18 @@ export class Orchestrator implements OrchestratorCore {
     const interrupted: InterruptedContext | undefined = kept
       ? { priorLaunchId: launchId, priorBranch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}), reason: opts.reasonCode ?? reason, interruptions: interruptions + 1 }
       : undefined;
+    const limit = limitFailureOf(opts.limit);
     let outcome: 'unstarted' | 'failed' | 'blocked';
     this.store.transaction(() => {
+      const limited = limit ? this.recordLimitRelease(launch, limit) : undefined;
       this.store.appendEvent({ kind: 'launch.released', taskId: launch.taskId, launchId, payload: { reason, progressed, keep: Boolean(opts.keep), kept, workerId: launch.worker?.id, access: 'remote', ...(headSha ? { headSha } : {}) } }, this.now());
       const keptPatch: Partial<Entry> = interrupted ? { carry: { ...(entry.carry ?? {}), interrupted }, interruptions: interrupted.interruptions } : {};
       if (entry.status.kind === 'waiting') {
         this.transition(launch.taskId, { kind: 'blocked', reason: { ...entry.status.question, answer: entry.status.answer } }, 'orchestrator', 'maxWaitOrDead', keptPatch);
         outcome = 'blocked';
-      } else if (!progressed) {
-        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+      } else if (!progressed || limited) {
+        // INVARIANT: a limit hit never charges an attempt, with or without progress; kept work still rides in the carry.
+        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', limited ? keptPatch : undefined, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
         outcome = 'unstarted';
       } else if (kept) {
         this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', keptPatch);

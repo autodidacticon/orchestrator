@@ -42,10 +42,9 @@ export function exhaustedPools(store: Pick<Store, 'getKv'>, now: number): Exhaus
     .sort((a, b) => a.resetAt - b.resetAt || a.name.localeCompare(b.name));
 }
 
-/** The exhausted record of `name` when its reset is ahead of `now`. */
-export function holdOf(store: Pick<Store, 'getKv'>, name: string, now: number): ExhaustedPool | undefined {
-  const p = read(store)[name];
-  return p && p.resetAt > now ? p : undefined;
+/** The pools whose reset is ahead of `now`, by name: one read for a whole admission scan. */
+export function activeHolds(store: Pick<Store, 'getKv'>, now: number): ReadonlyMap<string, ExhaustedPool> {
+  return new Map(exhaustedPools(store, now).map((p) => [p.name, p]));
 }
 
 /** Mark `pool` exhausted until `resetAt`; a later reset replaces an earlier one and an earlier one never shortens a hold. */
@@ -53,7 +52,6 @@ export function markExhausted(store: Pick<Store, 'getKv' | 'setKv'>, pool: Exhau
   const all = read(store);
   const held = all[pool.name];
   const next = held && held.resetAt > now && held.resetAt >= pool.resetAt ? held : pool;
-  // Settled pools are dropped here so the record stays as small as the pools in play.
   const live = Object.fromEntries(Object.entries({ ...all, [pool.name]: next }).filter(([, p]) => p.resetAt > now));
   store.setKv(KEY, JSON.stringify(live));
   return next;

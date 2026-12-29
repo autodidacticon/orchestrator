@@ -332,7 +332,9 @@ export const configSchema = z.object({
           }),
         )
         .default([])
-        .refine((pools) => new Set(pools.map((p) => p.name)).size === pools.length, { message: 'limits.pools names must be unique' }),
+        .refine((pools) => new Set(pools.map((p) => p.name)).size === pools.length, { message: 'limits.pools names must be unique' })
+        // INVARIANT: a runner-kind name is the fallback pool of launches no configured pool matches; a configured pool of that name would absorb them.
+        .refine((pools) => pools.every((p) => !(RUNNER_KINDS as readonly string[]).includes(p.name)), { message: 'limits.pools names must not be a runner kind; those name the fallback pools' }),
       /** Hold applied when a limit failure names no reset time; 0 holds nothing. Unset is DEFAULT_LIMIT_RESET_MS. */
       defaultResetMs: z.number().int().nonnegative().optional(),
     })

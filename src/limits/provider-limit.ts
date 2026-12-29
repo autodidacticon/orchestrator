@@ -2,17 +2,12 @@
  * Provider rate and usage limit recognition for a launch log, and the reset time it names.
  * See specs/task-lifecycle "Uncharged providerLimit deaths".
  */
-import type { RunnerFailure } from '../runner/runner.js';
 
-/** A line that names a limit: the phrases providers and CLIs print when an account or API key is throttled or out of quota. */
-const LIMIT = /\brate[ _-]?limit(?:ed|s)?\b|\busage limit\b|\bquota (?:exceeded|exhausted|reached)\b|\binsufficient_quota\b|\btoo many requests\b|\bresource_exhausted\b|\bhit your (?:\w+ )?limit\b|\bHTTP 429\b|\bstatus(?: code)?[:= ]+429\b|\b429 /i;
-/** A limit phrase in a log also appears in ordinary agent output, so the line must read as an error as well. */
-const FAILURE_WORDING = /\berror\b|\bfailed\b|\bexceeded\b|\breached\b|\btry again\b|\bretry\b|\bresets?\b|\bhit your\b|\b429\b/i;
-const TAIL_CHARS = 64 * 1024;
+/**
+ * A line that names a limit: the phrases providers and CLIs print when an account or API key is throttled or out of quota. Only a runner classifier's error channels are matched against it, never raw log output.
+ */
+export const LIMIT = /\brate[ _-]?limit(?:ed|s)?\b|\busage limit\b|\bquota (?:exceeded|exhausted|reached)\b|\binsufficient_quota\b|\btoo many requests\b|\bresource_exhausted\b|\bhit your (?:\w+ )?limit\b|\bHTTP 429\b|\bstatus(?: code)?[:= ]+429\b|\bAPI Error:? 429\b|"status":\s*429\b|\b429 Too Many/i;
 const MAX_DETAIL = 240;
-
-/** Reasons a classifier may already have named that a limit line outranks: the limit is their cause, not a separate fault. */
-const SUPERSEDED = new Set(['turnFailed', 'exitBeforeTurn']);
 
 const UNIT_MS: Record<string, number> = { ms: 1, s: 1000, sec: 1000, secs: 1000, second: 1000, seconds: 1000, m: 60_000, min: 60_000, mins: 60_000, minute: 60_000, minutes: 60_000, h: 3_600_000, hr: 3_600_000, hrs: 3_600_000, hour: 3_600_000, hours: 3_600_000 };
 
@@ -46,20 +41,30 @@ export function parseLimitReset(line: string): { resetAt?: number; resetAfterMs?
   return ms === undefined ? {} : { resetAfterMs: ms };
 }
 
-/** The limit failure in a log, from its last matching error line; undefined when no line reads as a limit error. */
-export function detectProviderLimit(text: string): RunnerFailure | undefined {
-  const tail = text.length > TAIL_CHARS ? text.slice(text.length - TAIL_CHARS) : text;
-  const lines = tail.split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const line = (lines[i] as string).trim();
-    if (!line || !LIMIT.test(line) || !FAILURE_WORDING.test(line)) continue;
-    return { reason: 'providerLimit', detail: line.slice(0, MAX_DETAIL), ...parseLimitReset(line) };
-  }
-  return undefined;
+/** A limit failure from a line a runner's own classifier already read as an error, with the reset it names. */
+export function providerLimitOf(line: string): LimitFailure {
+  return { reason: 'providerLimit', detail: line.trim().slice(0, MAX_DETAIL), ...parseLimitReset(line) };
 }
 
-/** `failure`, or the limit failure when the log shows one and the classifier named nothing more specific. */
-export function withProviderLimit<F extends RunnerFailure>(text: string, failure: F | undefined): F | RunnerFailure | undefined {
-  if (failure && !SUPERSEDED.has(failure.reason)) return failure;
-  return detectProviderLimit(text) ?? failure;
+/** A runner diagnosis that names a limit: the reason, its log line and the reset the line names. */
+export interface LimitFailure {
+  reason: 'providerLimit';
+  detail: string;
+  resetAt?: number;
+  resetAfterMs?: number;
+}
+
+/** The limit a worker reports on release: only a well-formed `{ detail?, resetAt?, resetAfterMs? }` counts, anything else is no limit. */
+export function limitFailureOf(raw: unknown): LimitFailure | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+  const resetAt = num(o['resetAt']);
+  const resetAfterMs = num(o['resetAfterMs']);
+  return {
+    reason: 'providerLimit',
+    detail: typeof o['detail'] === 'string' ? o['detail'].slice(0, MAX_DETAIL) : 'provider limit reported by the worker',
+    ...(resetAt !== undefined ? { resetAt } : {}),
+    ...(resetAfterMs !== undefined ? { resetAfterMs } : {}),
+  };
 }

@@ -4,6 +4,7 @@ import type { ApiResponse, Orchestrator } from '../loop/orchestrator.js';
 import { readDestination, type Destination } from '../runs/destination.js';
 import type { Config } from '../config.js';
 import type { Store } from '../state/store.js';
+import type { RunnerKind } from '../runner/selection.js';
 import type { ExecutionProfile } from '../runner/equivalence.js';
 import { activeBinding, parseProfileField } from './negotiation.js';
 
@@ -106,6 +107,8 @@ export function readyDispatch(o: Orchestrator, consumer: Consumer, capacity: unk
       // A runner match alone is insufficient when the destination supplied an explicit inventory.
       const effective = candidate.effective;
       if (candidate.claim === 'exact' && profile && !exactInventoryMatch(profile.value, effective)) continue;
+      // An offer on a cooling pool is withheld, as admission withholds the task. See specs/scheduling-policy "Exhausted pool holds new launches".
+      if (o.limitHold(effective.runner as RunnerKind, effective.model)) continue;
       const profileDigest = profile?.value.digest;
       const key = 'dispatch.offer.' + secretHash(JSON.stringify([candidate.launchId, candidate.claim, graphRev, policyDigest, capabilityDigest]));
       const existing = o.store.getKv(key);

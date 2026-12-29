@@ -6,7 +6,7 @@ How the daemon tells a working agent from a dead or stuck one and keeps a run in
 ## Requirements
 
 ### Requirement: Process liveness
-On every tick, in the reconcile phase, the daemon SHALL ask the runner for the liveness of each live launch as `alive`, `dead`, or `unknown`. `alive` SHALL renew the task's lease and feed the progress, stuck, and time-budget checks. `dead` SHALL be handled as before: a fallback file is applied, otherwise the task fails with reason `exitedWithoutReport`. A dead launch's diagnosis also decides whether its failure is charged: see task-lifecycle "Retry and exhaustion" for `startupContended`.
+On every tick, in the reconcile phase, the daemon SHALL ask the runner for the liveness of each live launch as `alive`, `dead`, or `unknown`. `alive` SHALL renew the task's lease and feed the progress, stuck, and time-budget checks. `dead` SHALL be handled as before: a fallback file is applied, otherwise the task fails with `exitedWithoutReport`. A dead launch's diagnosis also decides whether its failure is charged: see task-lifecycle "Retry and exhaustion", "Uncharged providerLimit deaths".
 
 #### Scenario: Alive process renews the lease
 - **WHEN** a running launch's process is alive and the agent has made no API call since the last tick

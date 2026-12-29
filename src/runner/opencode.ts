@@ -13,7 +13,6 @@ import type { OpenCodeDataDir, OpenCodePermission } from './selection.js';
 import { DEFAULT_OPENCODE_COMMAND } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
 import type { RunnerFailure, SpawnResult, Usage } from './runner.js';
-import { withProviderLimit } from '../limits/provider-limit.js';
 import { isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 import { allowedEnv } from '../runs/childEnv.js';
 import { bashPatterns, checkCommandPatterns, isGlobOnlyPattern } from './shell-patterns.js';
@@ -359,6 +358,6 @@ export class OpenCodeRunner extends SubprocessRunner {
 
   async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
     const text = await readFile(logPath(this.ocOpts.logDir, launch.launchId), 'utf8').catch(() => undefined);
-    return text === undefined ? undefined : withProviderLimit(text, classifyOpenCodeFailure(text));
+    return text === undefined ? undefined : classifyOpenCodeFailure(text);
   }
 }

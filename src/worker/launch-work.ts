@@ -374,7 +374,8 @@ async function workClaimed(
   }
   if (state === 'held') {
     const reason = heldReleaseReason(s, claim, run, statusBody, combined.text(), commandCode);
-    await release(call, s, claim, reason, t);
+    const failure = classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, combined.text(), commandCode);
+    await release(call, s, claim, reason, t, failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined);
   } else {
     log('ended', claim);
   }
@@ -566,9 +567,9 @@ async function postFallback(call: ApiCall, claim: RemoteClaim, clone: string, te
   return kind === 'submit' && isAccepted(res);
 }
 
-export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools): Promise<void> {
+export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }): Promise<void> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}) });
     t.log('released', claim, `${reason} -> ${r.status} ${String(r.body['outcome'] ?? r.body['reason'] ?? '')}`);
   } catch (e) {
     t.log('release-failed', claim, e instanceof Error ? e.message : String(e));

@@ -22,7 +22,6 @@ import {
 } from './agy-parse.js';
 import { DEFAULT_AGY_COMMAND, fixedSlots, substitute } from './command.js';
 import type { RunnerFailure, Usage } from './runner.js';
-import { withProviderLimit } from '../limits/provider-limit.js';
 import type { CommitPolicy, Effort } from './selection.js';
 import { bashPatterns, checkCommandPatterns } from './shell-patterns.js';
 import { formatEnvFile, isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
@@ -371,7 +370,7 @@ export class AgyRunner extends AdapterRunner {
       },
       async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
         const text = await readFile(logPath(opts.logDir, launch.launchId), 'utf8').catch(() => undefined);
-        return text === undefined ? undefined : withProviderLimit(text, classifyAgyFailure(text));
+        return text === undefined ? undefined : classifyAgyFailure(text);
       },
       async cleanup(launch: Launch): Promise<void> {
         prepared.delete(launch.launchId);

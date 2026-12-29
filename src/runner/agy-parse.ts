@@ -2,6 +2,7 @@
  * Pure model/effort selection, stream-json usage parser, and exit failure classifier for `agy` (Google Antigravity CLI).
  * Re-exported by `src/runner/agy.ts`. See specs/worker-runners, specs/model-selection, and specs/health-monitoring.
  */
+import { LIMIT, providerLimitOf } from '../limits/index.js';
 import type { RunnerFailure, TokenUsage, Usage } from './runner.js';
 import type { Effort } from './selection.js';
 
@@ -295,6 +296,7 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
   if (AUTH_FAILED_RE.test(diagText)) {
     return { reason: 'authFailed', detail: firstMatchingLine(diagText, AUTH_FAILED_RE) };
   }
+  if (LIMIT.test(diagText)) return providerLimitOf(firstMatchingLine(diagText, LIMIT));
   if (printTimeoutDetail || exitCode === 3 || PRINT_TIMEOUT_RE.test(diagText)) {
     return { reason: 'printTimeout', detail: printTimeoutDetail ?? firstMatchingLine(diagText || trimmed, PRINT_TIMEOUT_RE) };
   }

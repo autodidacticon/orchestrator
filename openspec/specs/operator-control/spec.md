@@ -1664,7 +1664,7 @@ A reaping shutdown SHALL NOT fail claimed launches: the daemon cannot terminate 
 - **THEN** the launch is still `live` with worker w1 and T1 is still `running`
 
 ### Requirement: Idle exit: quiescence
-The daemon SHALL be quiescent when the store holds no launch in `preparing`, `launching`, or `live`; no claimable launch whose claim window is finite and has not elapsed (zero in `spawn`, `runner.claimWindowMs` in `mixed`, unbounded in `pull`); no verifier job in `queued`, `checking`, `verified`, or `publishing`; no job in a terminal status not yet applied; and no pending cascade.
+The daemon SHALL be quiescent when the store holds no launch in `preparing`, `launching`, or `live`; no claimable launch whose claim window is finite and has not elapsed (zero in `spawn`, `runner.claimWindowMs` in `mixed`, unbounded in `pull`); no verifier job in `queued`, `checking`, `verified`, or `publishing`; no job in a terminal status not yet applied; and no pending cascade; and no task held by an exhausted limit pool (scheduling-policy "A held pool costs nothing else").
 
 #### Scenario: Live launch and verifier job
 - **WHEN** a launch is live, or a submitted task's verifier job is queued
