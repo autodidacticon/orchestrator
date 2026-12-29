@@ -117,7 +117,9 @@ describe('failed work context', () => {
   it('names the failed branch and sealed commit under the agent commit policy', () => {
     const { markdown, json } = brief({ kind: 'claude-code', commitPolicy: 'agent' });
     expect(markdown).toContain('Its branch `task/T2/l1` holds the submitted work, sealed at `S1`');
-    expect(markdown).toContain('merge `S1` or replay every commit of that branch since its base');
+    expect(markdown).toContain('merge `S1` or replay the commits of `git log -p main..S1`');
+    expect(markdown).toContain('never later commits on the branch tip');
+    expect(markdown).toContain('start over from your base commit');
     expect(markdown).not.toContain('failure above');
     expect(json.context).toMatchObject({ failedWork });
   });
@@ -126,14 +128,14 @@ describe('failed work context', () => {
     const { markdown } = brief({ kind: 'claude-code', commitPolicy: 'daemon' });
     expect(markdown).toContain('Its branch `task/T2/l1` holds the submitted work, sealed at `S1`');
     expect(markdown).toContain('reapply its changes as file edits');
-    expect(markdown).toContain('inspect the full diff of that branch against its base');
+    expect(markdown).toContain('inspect it with `git log -p main..S1`');
     expect(markdown).not.toContain('merge `S1`');
   });
 
   it('tells a remote worker to fetch the branch from origin', () => {
     const { markdown } = brief({ kind: 'claude-code', commitPolicy: 'agent' }, 'remote');
     expect(markdown).toContain('git fetch origin task/T2/l1');
-    expect(markdown).toContain('merging `S1` or replaying every commit of that branch since its base');
+    expect(markdown).toContain('merging `S1` or replaying the commits of `git log -p main..S1`');
   });
 });
 

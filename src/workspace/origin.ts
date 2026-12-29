@@ -297,6 +297,22 @@ export class Origin {
     });
   }
 
+  /** The tips of origin's `refs/heads/<branch>` for several branches in one `ls-remote`; a branch origin lacks is absent from the map. Throws like `branchTip`. */
+  branchTips(branches: string[]): Promise<Map<string, string>> {
+    return this.serial(async () => {
+      await this.ensure();
+      const refs = branches.map((b) => `refs/heads/${b}`);
+      const r = await this.remoteGit(['ls-remote', '--heads', this.remote, ...refs]);
+      if (r.code !== 0) throw new OriginFetchError(`git ls-remote ${this.remote} failed: ${r.stderr.trim() || r.stdout.trim()}`, classifyFetchFailure(r.stderr, r.timedOut));
+      const tips = new Map<string, string>();
+      for (const line of r.stdout.split('\n')) {
+        const [sha, name] = line.trim().split(/\s+/);
+        if (sha && name?.startsWith('refs/heads/')) tips.set(name.slice('refs/heads/'.length), sha.toLowerCase());
+      }
+      return tips;
+    });
+  }
+
   /**
    * `branchTip` from the tick, which never waits for origin: a read the tick starts while origin is idle is awaited at
    * most `tickWaitMs`; one queued behind another remote command is not awaited. `pending` while the read runs on; a

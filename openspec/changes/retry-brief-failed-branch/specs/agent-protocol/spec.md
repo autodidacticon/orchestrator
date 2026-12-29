@@ -18,3 +18,11 @@ When a task is retried after its launch failed by a red check (`checkFailed`), a
 #### Scenario: Exhausted attempts keep the failed work
 - **WHEN** a failure spends the last attempt and the task becomes blocked, and a person then unblocks it
 - **THEN** the retry's brief still carries the failure and `failedWork` of the last failed launch
+
+#### Scenario: Other exhausted failures keep no extra context
+- **WHEN** a task is exhausted by a failure that sealed no work, such as an agent exit
+- **THEN** unblocking it adds no failure text or output to its brief
+
+#### Scenario: Reuse stops at the sealed commit
+- **WHEN** a retry brief names `failedWork`
+- **THEN** every way of reusing the work ends at `sealedSha`, never the branch tip, and says to start over if that commit is unavailable

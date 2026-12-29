@@ -1393,7 +1393,7 @@ export class Orchestrator implements OrchestratorCore {
       };
       const unblock = reason.detail?.['whatWouldUnblock'];
       const extra = typeof unblock === 'string' && unblock.trim() ? { whatWouldUnblock: unblock } : {};
-      return this.transition(id, { kind: 'blocked', reason: blocked }, 'orchestrator', 'exhausted', { carry }, extra);
+      return this.transition(id, { kind: 'blocked', reason: blocked }, 'orchestrator', 'exhausted', failedWork ? { carry } : undefined, extra);
     });
   }
 
@@ -3533,7 +3533,7 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /** Recompose the brief of a still-exact launch from its row, over a promoted translated brief. */
-  private async restoreSourceBrief(launchId: string): Promise<void> {
+  async restoreSourceBrief(launchId: string): Promise<void> {
     const cur = this.store.getLaunch(launchId);
     if (!cur || cur.binding || !cur.worktree) return;
     const dir = path.join(cur.worktree, '.orchestrator');

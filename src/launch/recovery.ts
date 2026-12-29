@@ -6,7 +6,7 @@ import type { Orchestrator } from '../loop/orchestrator.js';
 import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
 import { readDestination } from '../runs/destination.js';
-import { startLaunch } from './launch.js';
+import { remoteBrief, startLaunch } from './launch.js';
 import { accessOf, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
 import { TRAILER_LAUNCH } from '../verify/verifier.js';
@@ -118,7 +118,7 @@ export async function recover(o: Orchestrator): Promise<void> {
 
   // Before any brief is composed (a relaunch below, a parked launch prepared again): context naming a branch or commit
   // the clone lacks is rewritten, and lost kept work recorded. See specs/crash-recovery "Context naming lost work".
-  await scrubLostRefs(o);
+  const rewritten = await scrubLostRefs(o);
 
   for (const launch of store.listLaunches({ status: ['preparing', 'launching'] })) {
     const entry = o.entry(launch.taskId);
@@ -166,6 +166,7 @@ export async function recover(o: Orchestrator): Promise<void> {
       await workspace.remove(launch);
       continue;
     }
+    if (rewritten.has(launch.taskId)) await refreshParkedBrief(o, launch);
     // With a prepare command set, a parked launch it has not run for is ended and admission makes it again; one it ran
     // for stays parked as it is. See specs/crash-recovery "Prepare command at recovery".
     if (o.config.prepareCommand !== undefined) {
@@ -415,18 +416,18 @@ function endUnprepared(o: Orchestrator, launch: Launch, cause: UnpreparedCause):
 
 /**
  * A failed launch's work sits where its launch ran: in the clone for a local launch, on origin for a remote one, which
- * the daemon's clone never holds. A remote launch's branch is lost only when origin confirms it has no such branch;
- * an unreadable origin keeps the context. See specs/crash-recovery "Context naming lost work".
+ * the daemon's clone never holds. A remote launch's branch is lost only when one origin read confirms it has none; an
+ * unreadable origin keeps it. Covers carried contexts and failed verdicts the tick has not applied yet. See
+ * specs/crash-recovery "Failed work survives a fresh clone while origin holds it".
  */
-async function judgeFailedWork(o: Orchestrator, repo: string, work: { priorLaunchId: string; priorBranch: string; sealedSha: string }): Promise<void> {
-  const launch = o.store.getLaunch(work.priorLaunchId);
-  if (launch && accessOf(launch) === 'remote') {
-    const tip = await o.origin?.branchTip(work.priorBranch).catch(() => work.sealedSha);
-    if (tip === undefined && o.origin) o.lostRefs.add(work.priorBranch);
-    else o.lostRefs.delete(work.priorBranch);
-    return;
-  }
-  if (await commitMissing(repo, work.sealedSha)) o.lostRefs.add(work.sealedSha);
+async function judgeRemoteFailedWork(o: Orchestrator): Promise<void> {
+  const ids = new Set<string>();
+  for (const [, e] of o.overlay()) if (e.carry?.failedWork) ids.add(e.carry.failedWork.priorLaunchId);
+  for (const j of o.store.listJobs({ applied: false })) if (j.status === 'failed' && (j.failureKind ?? 'checkFailed') !== 'verifierLost') ids.add(j.launchId);
+  const branches = [...ids].map((id) => o.store.getLaunch(id)).filter((l): l is Launch => l !== undefined && accessOf(l) === 'remote').map((l) => l.branch);
+  if (!branches.length || !o.origin) return;
+  const tips = await o.origin.branchTips(branches).catch(() => undefined);
+  for (const b of branches) if (tips && !tips.has(b)) o.lostRefs.add(b); else o.lostRefs.delete(b);
 }
 
 /**
@@ -435,11 +436,12 @@ async function judgeFailedWork(o: Orchestrator, repo: string, work: { priorLaunc
  * stay in `o.lostRefs`, so a context composed later (a reopen's revision) does not name them either. Only a git
  * workspace is inspected. See specs/crash-recovery "Context naming lost work".
  */
-async function scrubLostRefs(o: Orchestrator): Promise<void> {
-  if (!(o.workspace instanceof GitWorkspace)) return;
+async function scrubLostRefs(o: Orchestrator): Promise<Set<string>> {
+  const rewritten = new Set<string>();
+  if (!(o.workspace instanceof GitWorkspace)) return rewritten;
   const repo = o.workspace.repo;
   const heads = await git(repo, ['for-each-ref', '--format=%(refname)', 'refs/heads'], { allowFail: true });
-  if (heads.code !== 0) return;
+  if (heads.code !== 0) return rewritten;
   const present = new Set(heads.stdout.split('\n').map((l) => l.trim()).filter(Boolean));
   // A launch still in flight gets its branch made again when it is prepared; only an ended launch's branch is lost.
   const inFlight = new Set(o.store.listLaunches({ status: ['preparing', 'claimable', 'launching', 'live'] }).map((l) => l.branch));
@@ -453,15 +455,30 @@ async function scrubLostRefs(o: Orchestrator): Promise<void> {
     for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha]) if (sha) shas.add(sha);
   }
   for (const sha of shas) if (await commitMissing(repo, sha)) o.lostRefs.add(sha);
-  for (const [, e] of carried) if (e.carry!.failedWork) await judgeFailedWork(o, repo, e.carry!.failedWork);
-  if (!o.lostRefs.size) return;
+  for (const [, e] of carried) {
+    const w = e.carry!.failedWork;
+    const l = w && o.store.getLaunch(w.priorLaunchId);
+    if (w && !(l && accessOf(l) === 'remote') && (await commitMissing(repo, w.sealedSha))) o.lostRefs.add(w.sealedSha);
+  }
+  await judgeRemoteFailedWork(o);
+  if (!o.lostRefs.size) return rewritten;
   for (const [id, e] of carried) {
     const { carry, lost } = scrubCarry(e.carry, (ref) => o.lostRefs.has(ref));
     if (!lost) continue;
+    rewritten.add(id);
     o.store.transaction(() => {
       o.store.setEntry(id, { ...o.entry(id), carry, updatedAt: o.now() });
       for (const part of lost) o.store.appendEvent({ kind: 'recovery.workLost', taskId: id, payload: { ...part } }, o.now());
     });
     o.log.warn('recovery: context named work lost with the previous clone; rewritten', { taskId: id, lost });
   }
+  return rewritten;
+}
+
+/** A parked launch was briefed before its task's context was rewritten: compose its brief again, so no claim serves a lost ref. */
+async function refreshParkedBrief(o: Orchestrator, launch: Launch): Promise<void> {
+  if (accessOf(launch) === 'remote') {
+    const r = remoteBrief(o, launch, {});
+    o.store.updateLaunch(launch.launchId, { briefJson: r.briefJson, briefMarkdown: r.briefMarkdown });
+  } else if (existsSync(launch.worktree)) await o.restoreSourceBrief(launch.launchId);
 }

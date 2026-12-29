@@ -180,6 +180,54 @@ describe('startup on a fresh clone', () => {
     }
   }, 60_000);
 
+  it('a parked launch whose worktree survives is briefed again when its context named a branch that is gone', async () => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'progress\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'progress');
+    expect((await h.orch.release(first.launchId, 'session ending', { keep: true })).status).toBe(200);
+    await h.orch.tick();
+    const second = h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!;
+    const briefFile = path.join(second.worktree, '.orchestrator', 'brief.md');
+    expect(readFileSync(briefFile, 'utf8')).toContain(first.branch);
+    gitIn(h.repo, 'branch', '-D', first.branch);
+    await h.store.durable();
+
+    await h.restart();
+
+    expect(existsSync(second.worktree)).toBe(true);
+    expect(readFileSync(briefFile, 'utf8')).not.toContain(first.branch);
+  }, 60_000);
+
+  it('a remote red check not yet applied still names the sealed work after a fresh clone, from one origin read', async () => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'sealed\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'sealed');
+    const sealedSha = gitIn(first.worktree, 'rev-parse', 'HEAD');
+    gitIn(first.worktree, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
+    h.store.updateLaunch(first.launchId, { access: 'remote', status: 'ended', endedAt: 1, endReason: 'exited' });
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), status: { kind: 'submitted' }, lease: undefined, attempts: 0 });
+    h.store.createJob({ jobId: 'j1', taskId: 'T1', launchId: first.launchId, sealedSha, baseSha: first.baseSha, status: 'failed', failureKind: 'checkFailed', output: 'FAIL', applied: false, createdAt: 1, updatedAt: 1 });
+    await h.store.durable();
+
+    freshClone(h, o.origin);
+    await h.restart();
+    await h.orch.tick();
+
+    const launches = h.store.listLaunches({ taskId: 'T1' }).filter((l) => l.launchId !== first.launchId);
+    const brief = readFileSync(path.join(launches[0]!.worktree, '.orchestrator', 'brief.md'), 'utf8');
+    expect(brief).toContain(`sealed at \`${sealedSha}\``);
+  }, 60_000);
+
   it.each([
     { relaunch: 'parked' as const, journal: false },
     // A journaled store (as under Postgres) gates the workspace behind a proxy; a relaunch caught in `preparing` is briefed by recovery's own relaunch.

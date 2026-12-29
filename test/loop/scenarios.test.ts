@@ -20,14 +20,14 @@ describe('a dirty daemon-policy submission refused for missing evidence', () => 
     const res = await h.submit('A', { acceptance: [{ criterion: 'works', evidence: 't' }] });
     expect(res.body).toMatchObject({ accepted: false, reason: 'missingAcceptanceEvidence' });
     const sealedSha = h.workspace.autoCommits.find((c) => c.launchId === l1.launchId)!.sha;
-    const carry = h.orch.entry('A').carry!;
-    expect(carry.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha });
-    const { markdown } = composeBrief(
-      { launch: l1, node: h.orch.graph().nodes.get('A')!, depReports: [], carry: carry as Record<string, unknown>, runner: { kind: 'claude-code', commitPolicy: 'daemon' }, apiBaseUrl: 'http://x', retryWindowMs: 1000, integrationBranch: 'main' } as unknown as Parameters<typeof composeBrief>[0],
-      { fallbackPath: '/x' },
-    );
-    expect(markdown).toContain(`Its branch \`${l1.branch}\` holds the submitted work, sealed at \`${sealedSha}\``);
-    expect(markdown).toContain('reapply its changes as file edits');
+    expect(h.orch.entry('A').carry?.failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha });
+    await h.orch.tick();
+    const l2 = h.store.listLaunches({ taskId: 'A' }).find((l) => l.launchId !== l1.launchId)!;
+    const delivered = h.workspace.briefs.get(l2.launchId)!;
+    expect((delivered.carry as { failedWork?: unknown }).failedWork).toEqual({ priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha });
+    const { markdown } = composeBrief(delivered, { fallbackPath: '/x' });
+    expect(markdown).toContain(`sealed at \`${sealedSha}\``);
+    expect(markdown).toContain('inspect it with');
   });
 
   it('an exhausted task keeps the failure and failed work for the unblocked retry', async () => {
@@ -40,7 +40,20 @@ describe('a dirty daemon-policy submission refused for missing evidence', () => 
     expect(h.orch.entry('A').status.kind).toBe('blocked');
     expect(h.orch.entry('A').carry).toMatchObject({ priorFailure: { kind: 'missingAcceptanceEvidence' }, failedWork: { priorLaunchId: l1.launchId, sealedSha: 'sealed-A' } });
     expect(h.orch.unblock('A')).toEqual({ ok: true });
-    expect(h.orch.entry('A').carry?.failedWork).toMatchObject({ sealedSha: 'sealed-A' });
+    await h.orch.tick();
+    const l2 = h.store.listLaunches({ taskId: 'A' }).find((l) => l.launchId !== l1.launchId)!;
+    expect((h.workspace.briefs.get(l2.launchId)!.carry as { failedWork?: unknown }).failedWork).toMatchObject({ sealedSha: 'sealed-A' });
+  });
+
+  it('an exhaustion by a failure that sealed no work adds no failure context to the unblocked brief', async () => {
+    h.cleanup();
+    h = makeHarness({ graph: 'nodes:\n  - { id: A, deps: [] }', config: { maxAttempts: 1 } });
+    await h.orch.tick();
+    await h.failTask('A', 'gave up');
+    expect(h.orch.entry('A').status.kind).toBe('blocked');
+    expect(h.orch.entry('A').carry).toBeUndefined();
+    expect(h.orch.unblock('A')).toEqual({ ok: true });
+    expect(h.orch.entry('A').carry).toBeUndefined();
   });
 });
 
