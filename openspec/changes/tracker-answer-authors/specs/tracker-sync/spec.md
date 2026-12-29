@@ -10,7 +10,7 @@ The policy, with `tracker.doneAt`, `parentInProgress`, `commentOnDone`, `comment
 ## ADDED Requirements
 
 ### Requirement: Answers relayed from comments name an allowed author
-The daemon SHALL accept an `answer` that names an `author` only when the author is on the effective list: `tracker.answerAuthors` when non-empty, otherwise the account recorded as `tracker.assignee`, otherwise nobody. It SHALL compare GitHub logins without case and other identities exactly. It SHALL refuse any other relayed answer with 403 naming the list, change no task state, and record nothing. An `answer` with no `author` SHALL be accepted as before.
+The daemon SHALL accept an `answer` that names an `author` and `commentId` only when the author is on the effective list: `tracker.answerAuthors` when non-empty, else the recorded `tracker.assignee`, else nobody. GitHub logins compare without case. It SHALL refuse another author with 403 naming the list, and an `answer` with only one of the two fields, or an empty or non-string one, with 400; neither changes the task. An `answer` with neither field SHALL be accepted as before.
 
 #### Scenario: The connected account answers
 - **WHEN** `tracker.assignee` is `u-alice`, `tracker.answerAuthors` is empty, and `answer` names the author `u-alice` for a waiting task
@@ -28,6 +28,10 @@ The daemon SHALL accept an `answer` that names an `author` only when the author 
 - **WHEN** no assignee is recorded, `tracker.answerAuthors` is empty, and `answer` names any author
 - **THEN** the daemon answers 403, while an `answer` with no author answers 200
 
+#### Scenario: Incomplete relay
+- **WHEN** `answer` names a `commentId` and no valid `author`, or an `author` and no `commentId`
+- **THEN** the daemon answers 400, the task is unchanged, and the answer is not treated as typed
+
 #### Scenario: Answer typed in the session
-- **WHEN** `answer` names no author
+- **WHEN** `answer` names no author and no comment id
 - **THEN** the daemon answers 200 as before

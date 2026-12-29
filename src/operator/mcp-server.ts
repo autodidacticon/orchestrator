@@ -288,7 +288,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
       return guarded(() => c.call('GET', `/v1/milestones/${encodeURIComponent(a.milestone)}/review${query ? `?${query}` : ''}`));
     },
   );
-  tool('answer', { description: 'Answer a waiting or blocked task\'s question. When relaying a tracker comment, pass its author (and the comment id): the daemon refuses with 403 an author not in the policy\'s answerAuthors. Leave both out for an answer typed in the session.', inputSchema: { ...task, text: z.string(), author: z.string().optional(), commentId: z.string().optional() } }, async (a, c) =>
+  tool('answer', { description: 'Answer a waiting or blocked task\'s question. When relaying a tracker comment, pass its author and the comment id, both or neither (the daemon answers 400 to one alone): the daemon refuses with 403 an author not in the policy\'s answerAuthors. Leave both out for an answer typed in the session.', inputSchema: { ...task, text: z.string(), author: z.string().optional(), commentId: z.string().optional() } }, async (a, c) =>
     guarded(() => c.call('POST', `/v1/tasks/${encodeURIComponent(a.task)}/answer`, { text: a.text, author: a.author, commentId: a.commentId })),
   );
   tool('cancel', { description: 'Cancel a task. release: let dependents proceed as if it were done.', inputSchema: { ...task, reason: z.string().optional(), release: z.boolean().optional() } }, async (a, c) =>

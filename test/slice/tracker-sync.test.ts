@@ -9,8 +9,9 @@ afterEach(async () => {
   for (const h of open.splice(0)) await h.cleanup();
 });
 
-const trackerCfg = (over: Partial<Config['tracker']> = {}): Config['tracker'] => ({
-  enabled: 'auto', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, answerAuthors: [], ...over,
+/** The list is left out unless a test names it, so the schema default is what the daemon runs with. */
+const trackerCfg = (over: Partial<Config['tracker']> = {}): Omit<Config['tracker'], 'answerAuthors'> & { answerAuthors?: string[] } => ({
+  enabled: 'auto', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, ...over,
 });
 
 const node = (id: string, deps: string[], behavior: string, kind?: string) =>
@@ -194,7 +195,18 @@ describe('answers relayed from tracker comments name their author', () => {
     expect(h.store.listEvents({ kind: 'operator.answer', taskId: 'T1' })).toEqual([]);
     const mine = tracker.humanComment('T1', 'b', 'u-alice');
     expect(await relayOnce(h.orch.apiBaseUrl, tracker, relayed)).toMatchObject([{ task: 'T1', commentId: mine, status: 200 }]);
+    expect(h.store.listEvents({ kind: 'operator.answer', taskId: 'T1' }).map((e) => e.payload?.['text'])).toEqual(['b']);
     await h.waitFor(() => h.orch.entry('MVP').status.kind === 'submitted', 30_000);
+  }, 60_000);
+
+  it('answers 400 to a relay that names only one of author and commentId, and never treats it as a typed answer', async () => {
+    const tracker = new FakeTracker();
+    const h = await waiting({}, alice, tracker);
+    for (const partial of [{ commentId: 'c1' }, { author: 'u-alice' }, { author: '', commentId: 'c1' }, { author: 7, commentId: 'c1' }, { author: 'u-alice', commentId: ' ' }]) {
+      expect(await post(h, '/v1/tasks/T1/answer', { text: 'b', ...partial }), JSON.stringify(partial)).toMatchObject({ status: 400 });
+    }
+    expect(h.orch.entry('T1').status.kind).toBe('waiting');
+    expect(h.store.listEvents({ kind: 'operator.answer', taskId: 'T1' })).toEqual([]);
   }, 60_000);
 
   it('relays a listed author, and a list replaces the recorded account', async () => {
