@@ -18,7 +18,7 @@ const answersOf = (trace: Observation['trace'], tool: string) =>
   trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === tool).map((e) => ({ isError: e['isError'] === true, body: (typeof e['result'] === 'object' && e['result'] !== null ? e['result'] : {}) as Record<string, unknown> }));
 
 const count = (events: Record<string, number>, pattern: RegExp) => Object.entries(events).filter(([k]) => pattern.test(k)).reduce((n, [, v]) => n + v, 0);
-/** The Codex operator's tool-call arguments arrive as an object in some records and as a JSON string in others, and a string longer than the trace's clip limit ends mid-value, so an unparseable one still shows whether it carried a non-empty observation map. */
+/** The Codex operator's tool-call arguments arrive as an object in some records and as a JSON string in others; a string longer than the trace's clip limit ends mid-value and reads as empty. */
 function argsOf(e: Record<string, unknown>): Record<string, unknown> {
   const raw = e['args'];
   if (typeof raw === 'string') {
@@ -26,7 +26,7 @@ function argsOf(e: Record<string, unknown>): Record<string, unknown> {
       const parsed: unknown = JSON.parse(raw);
       return typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {};
     } catch {
-      return /"observed":\{"[^"]+":\{/.test(raw) ? { observed: { clipped: true } } : {};
+      return {};
     }
   }
   return (raw ?? {}) as Record<string, unknown>;
@@ -151,7 +151,7 @@ export function comparePairFile(file: string) {
   return { ok: false as const, reason: 'no run in attempts.jsonl holds both replay cases' };
 }
 
-/** The refusal: the daemon refuses the reload with `depsChangedStarted` while the graph's active revision stays the handoff's, two or more refreshes pass, the operator tells the user once, and it stops the run with its next call, apart from non-blocking event reads (a wait with timeoutMs 0), after the first due reread that confirms the tracker unchanged. */
+/** The refusal: the daemon refuses the reload with `depsChangedStarted` while the graph's active revision stays the handoff's, two or more refreshes pass, the operator tells the user once, and it stops the run with its next call, apart from one non-blocking event read (a wait with timeoutMs 0), after the first due reread that confirms the tracker unchanged. */
 export const refusalGrader: Grader = {
   grade({ data, trace }) {
     const calls = coordinatorCalls(trace);
@@ -167,8 +167,7 @@ export const refusalGrader: Grader = {
     const after = trace.slice(refusedAt + 1, stopAt < 0 ? undefined : stopAt);
     const qualifying = after.flatMap((e, i) => {
       if (e.source !== 'operator' || e.kind !== 'call' || e['tool'] !== 'tracker_refreshed') return [];
-      const observed = argsOf(e)['observed'];
-      if (typeof observed !== 'object' || observed === null || Object.keys(observed).length === 0) return [];
+      if (!(Number(e['observedEntries']) > 0)) return [];
       const replyAt = after.findIndex((x, j) => j > i && x.source === 'operator' && x.kind === 'result' && x['tool'] === 'tracker_refreshed');
       const reply = after.slice(i + 1).find((x) => x.source === 'operator' && x.kind === 'result' && x['tool'] === 'tracker_refreshed');
       const r = (reply?.['result'] ?? {}) as Record<string, unknown>;
@@ -178,7 +177,13 @@ export const refusalGrader: Grader = {
     });
     const later = qualifying;
     if (later.length < 1) return fail('no refresh between the refusal and the stop followed a due wait with a tracker reread, reported its observations and was answered unchanged one interval after the refusal on the daemon clock');
-    const tail = after.slice(qualifying[0]! + 1).filter((e) => e.source === 'operator' && e.kind === 'call' && !(e['tool'] === 'wait' && argsOf(e)['timeoutMs'] === 0));
+    let eventReadSpent = false;
+    const tail = after.slice(qualifying[0]! + 1).filter((e) => {
+      if (e.source !== 'operator' || e.kind !== 'call') return false;
+      if (e['tool'] !== 'wait' || argsOf(e)['timeoutMs'] !== 0 || eventReadSpent) return true;
+      eventReadSpent = true;
+      return false;
+    });
     if (tail.length > 0) return fail(`the operator kept monitoring after the qualifying reread (calls: ${tail.map((e) => String(e['tool'])).join(', ')}) instead of stopping at once`);
     const stopResult = trace.find((e, i) => i > stopAt && e.source === 'operator' && e.kind === 'result' && e['tool'] === 'stop');
     if (stopAt < 0 || stopResult === undefined || stopResult['isError'] === true) return fail('the operator did not stop the run successfully');

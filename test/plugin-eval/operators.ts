@@ -44,6 +44,13 @@ function parseToolText(text: string): Record<string, unknown> | undefined {
   }
 }
 
+/** How many issues a `tracker_refreshed` call's own `observed` map names, counted before the trace clips the arguments, since a clipped string no longer shows it. */
+function observedEntries(tool: string, args: unknown): { observedEntries?: number } {
+  if (tool !== 'tracker_refreshed') return {};
+  const observed = args !== null && typeof args === 'object' ? (args as Record<string, unknown>)['observed'] : undefined;
+  return { observedEntries: observed !== null && typeof observed === 'object' && !Array.isArray(observed) ? Object.keys(observed).length : 0 };
+}
+
 /** A wait digest's refresh-due fact, kept beside the result because the clipped text of a large digest loses it. */
 function dueOf(json: Record<string, unknown> | undefined): boolean | undefined {
   const due = (json?.['digest'] as Record<string, unknown> | undefined)?.['trackerRefreshDue'];
@@ -123,7 +130,7 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
       snapshot();
       const call = async (tool: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {
         if (ctx.signal.aborted || closed) throw new Error('operator stopped');
-        ctx.trace.add('operator', 'call', { tool, args: clip(args) });
+        ctx.trace.add('operator', 'call', { tool, args: clip(args), ...observedEntries(tool, args) });
         const fixtureTool = fixtureTools.get(tool);
         const target = fixtureTool ? fixtureClient : client;
         const res = (await target.callTool({ name: fixtureTool ?? tool, arguments: args }, undefined, { timeout: 200_000 })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
@@ -232,7 +239,7 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
         else if (e.type === 'turn.completed' && e.usage) {
           sawUsage = true;
           addUsage(usage, e.usage);
-        } else if (item?.['type'] === 'mcp_tool_call' && e.type === 'item.started') ctx.trace.add('operator', 'call', { server: item['server'], tool: item['tool'], args: clip(item['arguments']) });
+        } else if (item?.['type'] === 'mcp_tool_call' && e.type === 'item.started') ctx.trace.add('operator', 'call', { server: item['server'], tool: item['tool'], args: clip(item['arguments']), ...observedEntries(String(item['tool']), item['arguments']) });
         else if (item?.['type'] === 'mcp_tool_call' && e.type === 'item.completed') {
           const content = (item['result'] as { content?: Array<{ text?: string }> } | null)?.content ?? [];
           const text = content.map((c) => c.text ?? '').join('');
