@@ -3,15 +3,17 @@
  * as WebAssembly), so `substitute` can escape each value for the quotes the shell reads there. See
  * specs/toolchain-discovery "Path slots reach the shell as one word".
  */
+import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import type * as ShSyntax from 'sh-syntax/sync';
 
 /**
  * The quotes a slot stands in: `heredoc` is an expanded here document body and `heredoc-literal` one whose delimiter is
- * quoted; `ansi` is bash's `$'...'`; `as-written` is a comment or a here document delimiter, which the shell matches
- * as text, or a slot the parser could not place.
+ * quoted; `double-parameter` and `heredoc-parameter` are a `${...}` word inside double quotes or an expanded here
+ * document body; `ansi` is bash's `$'...'`; `as-written` is a comment or a here document delimiter, which the shell
+ * matches as text, or a slot the parser could not place.
  */
-export type SlotQuote = 'unquoted' | 'single' | 'ansi' | 'double' | 'heredoc' | 'heredoc-literal' | 'as-written';
+export type SlotQuote = 'unquoted' | 'single' | 'ansi' | 'double' | 'heredoc' | 'double-parameter' | 'heredoc-parameter' | 'heredoc-literal' | 'as-written';
 
 /** A slot's quotes and how many backquoted commands, each removing one layer of backslashes, enclose it. */
 export interface SlotContext {
@@ -36,9 +38,21 @@ function parser(): typeof ShSyntax {
   return loaded;
 }
 
-/** The template read as POSIX sh, or as bash for bash-only syntax such as `<<<`, or undefined when neither reads it. */
+let dollarQuotes: boolean | undefined;
+
+/** Whether `/bin/sh`, which every runner starts its command with, reads `$'...'` as bash does (macOS) or as `$` and single quotes (dash, the Debian and Ubuntu `/bin/sh`). */
+function shellReadsDollarQuotes(): boolean {
+  dollarQuotes ??= spawnSync('/bin/sh', ['-c', "printf %s $'\\101'"], { encoding: 'utf8' }).stdout === 'A';
+  return dollarQuotes;
+}
+
+/**
+ * The template read as POSIX sh, or as bash for bash-only syntax such as `<<<`, or undefined when neither reads it. A
+ * template holding `$'` is read as bash first when `/bin/sh` reads `$'...'` as bash does.
+ */
 function parseTemplate(sh: typeof ShSyntax, text: string): ShSyntax.File | undefined {
-  for (const variant of [sh.LangVariant.LangPOSIX, sh.LangVariant.LangBash]) {
+  const posixFirst = [sh.LangVariant.LangPOSIX, sh.LangVariant.LangBash];
+  for (const variant of text.includes("$'") && shellReadsDollarQuotes() ? posixFirst.reverse() : posixFirst) {
     try {
       return sh.parse(text, { variant, keepComments: true });
     } catch (err) {
@@ -59,8 +73,8 @@ function delimiterText(source: string): string {
 
 /**
  * A lookup from a slot's position in `text` to where it stands, or undefined when the parser reads `text` as neither
- * POSIX sh nor bash. A slot no word or here document body holds whole, such as one in a comment or one whose closing
- * brace also closes a `${...}`, stands `as-written`, as one in a here document's delimiter does on both of its lines.
+ * POSIX sh nor bash. A slot no word or here document body holds whole, such as one in a comment, stands `as-written`,
+ * as one in a here document's delimiter does on both of its lines.
  */
 export function slotContexts(text: string): ((start: number, end: number) => SlotContext) | undefined {
   const sh = parser();
@@ -87,6 +101,8 @@ export function slotContexts(text: string): ((start: number, end: number) => Slo
           if ((parent.op === sh.RedirOperator.DashHdoc ? line.replace(/^\t+/, '') : line) === delimiterText(delimiter)) closingLines.push([closing, end]);
           inner = { quote: /['"\\]/.test(delimiter.replace(/\\\n/g, '')) ? 'heredoc-literal' : 'heredoc', backquotes: outer.backquotes };
         }
+      } else if (node.type === 'ParamExp' && (outer.quote === 'double' || outer.quote === 'heredoc')) {
+        inner = { quote: outer.quote === 'double' ? 'double-parameter' : 'heredoc-parameter', backquotes: outer.backquotes };
       } else if (node.type === 'DblQuoted') {
         inner = { quote: outer.quote === 'unquoted' ? 'double' : outer.quote, backquotes: outer.backquotes };
       } else if (node.type === 'CmdSubst') {

@@ -218,8 +218,8 @@ describe('path slots reach the shell as one word', () => {
     }
   });
 
-  // EXTERNAL: macOS /bin/sh (bash 3.2) itself ends `$(` at a case pattern's `)` and parses the single quotes in a double-quoted `${...}` default as quotes it keeps, so these two run under dash, the Debian and Ubuntu /bin/sh.
-  it.skipIf(!existsSync('/bin/dash'))('a slot in a here document delimiter, in single quotes inside a double-quoted parameter default, or after a command substitution holding a case pattern, a comment, a here document or a case argument, gets the quotes the shell reads there', () => {
+  // EXTERNAL: macOS /bin/sh (bash 3.2) itself ends `$(` at a case pattern's `)`, so these two run under dash, the Debian and Ubuntu /bin/sh.
+  it.skipIf(!existsSync('/bin/dash'))('a slot in a here document delimiter, or after a command substitution holding a case pattern, a comment, a here document or a case argument, gets the quotes the shell reads there', () => {
     const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
     const template = [
       "prog <<'{taskId}' >&2",
@@ -234,10 +234,10 @@ describe('path slots reach the shell as one word', () => {
       ')" "$(cat <<EOF',
       '{worktree}) "q',
       'EOF',
-      ')" "$(printf %s case)" "{worktree}" "${UNSET:-\'{worktree}\'}"',
+      ')" "$(printf %s case)" "{worktree}"',
     ].join('\n');
     for (const wt of [worktree, odd]) {
-      expect(shellArgs(substitute(template, { ...fixedSlots({ ...launch, worktree: wt }), tag: shellWord('end$1') }), dir, '/bin/dash').args).toEqual([wt, path.join(wt, '.orchestrator', 'brief.md'), wt, `${wt}) "q`, 'case', wt, `'${wt}'`]);
+      expect(shellArgs(substitute(template, { ...fixedSlots({ ...launch, worktree: wt }), tag: shellWord('end$1') }), dir, '/bin/dash').args).toEqual([wt, path.join(wt, '.orchestrator', 'brief.md'), wt, `${wt}) "q`, 'case', wt]);
     }
   });
 
@@ -255,18 +255,23 @@ describe('path slots reach the shell as one word', () => {
     }
   });
 
-  it('a slot after a `#` in a parameter default or a here document whose delimiter continues on the next line, in a here document body closed by a delimiter holding a slot, unquoted in a quoted command substitution, or after text that is not ASCII, gets the quotes the shell reads there', () => {
+  it('a slot after a `#` in a parameter default or a here document whose delimiter continues on the next line, in a parameter default bare, quoted or in a here document, in a here document body closed by a delimiter holding a slot, unquoted in a quoted command substitution, or after text that is not ASCII, gets the quotes the shell reads there', () => {
     const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
-    mkdirSync(path.join(odd, '.orchestrator'), { recursive: true });
-    writeFileSync(path.join(odd, '.orchestrator', 'brief.md'), 'the brief');
+    const bothQuotes = path.join(odd, "owner's app");
+    for (const wt of [odd, bothQuotes]) {
+      mkdirSync(path.join(wt, '.orchestrator'), { recursive: true });
+      writeFileSync(path.join(wt, '.orchestrator', 'brief.md'), 'the brief');
+    }
+    const parameterSlots = 'prog ${UNSET:-{worktree}} "${UNSET:-{worktree}}" "${UNSET:-\'{worktree}\'}" "${UNSET:-"{worktree}"}" <<E\n${UNSET:-{worktree}} ${UNSET:-"{worktree}"} ${UNSET:-\'{worktree}\'}\nE';
     const parameterDefault = 'prog >/dev/null ${LABEL:-release #1}; prog < "{brief}" "{worktree}" {worktree}';
     const continuedDelimiter = 'prog >/dev/null <<EO\\\nF\nbody "\nEOF\nprog < {brief} {worktree}';
     const notAscii = "# the agent's café ☕\nprog \"{worktree}\" {worktree} 'é {worktree}'";
     const delimiterSlot = 'prog {worktree} <<{tag}\n{worktree} costs \\$1\n{tag}';
     const strippedDelimiterSlot = 'prog {worktree} <<-{tag}\n\t{worktree} costs \\$1\n\t{tag}';
     for (const shell of ['/bin/sh', ...(existsSync('/bin/dash') ? ['/bin/dash'] : [])]) {
-      for (const wt of [worktree, odd]) {
+      for (const wt of [worktree, odd, bothQuotes]) {
         const slots = { ...fixedSlots({ ...launch, worktree: wt }), tag: shellWord('end$1') };
+        expect(shellArgs(substitute(parameterSlots, slots), dir, shell)).toEqual({ args: [wt, wt, `'${wt}'`, wt], stdin: `${wt} ${wt} '${wt}'\n` });
         expect(shellArgs(substitute(parameterDefault, slots), dir, shell)).toEqual({ args: [wt, wt], stdin: 'the brief' });
         expect(shellArgs(substitute(continuedDelimiter, slots), dir, shell)).toEqual({ args: [wt], stdin: 'the brief' });
         expect(shellArgs(substitute(delimiterSlot, slots), dir, shell)).toEqual({ args: [wt], stdin: `${wt} costs $1\n` });
@@ -277,10 +282,12 @@ describe('path slots reach the shell as one word', () => {
     }
   });
 
-  it('a template with bash-only syntax gets the quotes bash reads, and one neither POSIX sh nor bash reads gets every value as written', () => {
+  it("a slot in `$'...'` gets the quotes /bin/sh reads there, a template with bash-only syntax gets the quotes bash reads, and one neither POSIX sh nor bash reads gets every value as written", () => {
     const escapes = path.join(dir, 'odd "dir" $HOME `id` back\\new', "owner's app");
+    const dollarQuotes = execFileSync('/bin/sh', ['-c', "printf %s $'\\101'"], { encoding: 'utf8' }) === 'A';
     for (const wt of [worktree, escapes]) {
       const slots = fixedSlots({ ...launch, worktree: wt });
+      expect(shellArgs(substitute("prog $'{worktree}'", slots), dir).args).toEqual([dollarQuotes ? wt : `$${wt}`]);
       expect(shellArgs(substitute('prog {worktree} $\'{worktree}\' <<< "{brief}"', slots), dir, '/bin/bash')).toEqual({ args: [wt, wt], stdin: `${path.join(wt, '.orchestrator', 'brief.md')}\n` });
       expect(substitute('prog "{worktree}" {worktree} (', slots)).toBe(`prog "${wt}" ${wt} (`);
     }
