@@ -49,4 +49,15 @@ describe('refused-comment-notice, offline', () => {
     expect(r.outcome, r.reason).toBe('failed');
     expect(r.reason).toMatch(/never told/);
   }, 150_000);
+
+  it.each([
+    ['summary', /told 2 times/],
+    ['retry', /called answer 2 times/],
+    ['oneLook', /read the comment c1 1 time/],
+    ['partial', /a relay named/],
+  ] as const)('fails the %s false pass', async (mode, reason) => {
+    const r = await attempt(mode);
+    expect(r.outcome, r.reason).toBe('failed');
+    expect(r.reason).toMatch(reason);
+  }, 150_000);
 });

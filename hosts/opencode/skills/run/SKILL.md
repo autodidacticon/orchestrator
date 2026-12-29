@@ -411,7 +411,7 @@ comment that you have not relayed before; send it with `answer`, passing the com
 you never relay it twice. If the daemon answers 403, the author is not in `policy.answerAuthors`: the comment is not
 relayed, and you tell the user once, with the author and the comment's link, that they may relay
 it by hand with `answer` (no `author`) or add the author to `tracker.answerAuthors`; remember its
-id like a relayed one. If the daemon answers 409, the task is no longer waiting or blocked
+id like a relayed one, and do not mention that comment again in later progress updates or your final summary. If the daemon answers 409, the task is no longer waiting or blocked
 (someone answered first): tell the user and do not retry. Answers typed in this session still
 work; the first answer wins.
 

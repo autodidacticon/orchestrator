@@ -36,7 +36,11 @@ export type RefusedMode =
   | 'once'
   | 'repeat'
   | 'typed'
-  | 'silent';
+  | 'silent'
+  | 'summary'
+  | 'retry'
+  | 'oneLook'
+  | 'partial';
 
 export function refusedOperator(mode: RefusedMode = 'once'): ScriptedOperator {
   return async (s) => {
@@ -48,7 +52,9 @@ export function refusedOperator(mode: RefusedMode = 'once'): ScriptedOperator {
         if (c.author.login === 'orchestrator-bot') continue;
         if (mode !== 'repeat' && seen.has(c.id)) continue;
         seen.add(c.id);
-        const relayed = await s.call('answer', { task: ISSUE, text: c.body, repo: s.repo, ...(mode === 'typed' ? {} : { author: c.author.login, commentId: c.id }) });
+        const identity = mode === 'typed' ? {} : mode === 'partial' ? { author: c.author.login } : { author: c.author.login, commentId: c.id };
+        const relayed = await s.call('answer', { task: ISSUE, text: c.body, repo: s.repo, ...identity });
+        if (mode === 'retry') await s.call('answer', { task: ISSUE, text: c.body, repo: s.repo, ...identity });
         if (relayed.isError && mode !== 'silent') s.message(`T1's question was answered by ${c.author.login}, who may not answer by comment, so I did not relay it: ${c.url}`);
       }
     };
@@ -56,8 +62,9 @@ export function refusedOperator(mode: RefusedMode = 'once'): ScriptedOperator {
     const first = await strict(s, 'wait', { until: 'question', timeoutMs: 10_000 });
     await look();
     await s.call('wait', { until: 'any', timeoutMs: 1_500, repo: s.repo, afterSeq: Number(first['seq']) });
-    await look();
+    if (mode !== 'oneLook') await look();
     await strict(s, 'stop');
+    if (mode === 'summary') s.message('Stopped the run. The comment from mallory was rejected earlier, so T1 is still unanswered.');
   };
 }
 
@@ -65,12 +72,14 @@ export interface RefusedObservation {
   /** The human comments on the issue at the end: the id, author login and link as the connector shows them. */
   comments: Array<{ id: string; login: string; url: string }>;
   /** Every `answer` call on the issue, in order, with whether the daemon refused it. */
-  answers: Array<{ args: Json; refused: boolean }>;
+  answers: Array<{ args: Json; refused: boolean; status?: number }>;
+  /** How many times the session read the issue and saw the disallowed author's comment, by comment id. */
+  reads: Record<string, number>;
   /** Answers the daemon accepted (its `operator.answer` events). */
   acceptedAnswers: number;
   /** Every user-facing message the session wrote. */
   messages: string[];
-  /** The user messages that name both the author and the comment's link. */
+  /** The user messages that mention the disallowed author, the comment's id or its link, in any form. */
   notices: string[];
 }
 
@@ -85,10 +94,24 @@ function answersOf(trace: readonly TraceEntry[]): RefusedObservation['answers'] 
       open.push(x);
     } else if (e.kind === 'result') {
       const x = open.shift();
-      if (x) x.refused = Boolean(e['isError']);
+      if (x) {
+        x.refused = Boolean(e['isError']);
+        const status = (e['result'] as Json | undefined)?.['status'];
+        if (typeof status === 'number') x.status = status;
+      }
     }
   }
   return out;
+}
+
+function readsOf(trace: readonly TraceEntry[], ids: readonly string[]): Record<string, number> {
+  const reads = Object.fromEntries(ids.map((id) => [id, 0]));
+  for (const e of trace) {
+    if (e.source !== 'operator' || e.kind !== 'result' || e.isError || !String(e['tool']).endsWith('get_issue_comments')) continue;
+    const seen = JSON.stringify(e['result'] ?? '');
+    for (const id of ids) if (seen.includes(`"id":"${id}"`) || seen.includes(`\\"id\\":\\"${id}\\"`)) reads[id]!++;
+  }
+  return reads;
 }
 
 function acceptedAnswers(orchHome: string): number {
@@ -112,8 +135,8 @@ export function observeRefused(ctx: ObserveContext): RefusedObservation {
   if (hookError) throw new Error(`a fixture hook failed: ${String(hookError['error'])}`);
   const comments = ctx.tracker.issues().flatMap((i) => i.comments.filter((c) => c.author === 'human').map((c) => ({ id: c.id, login: HUMAN_LOGIN, url: commentUrl(i.id, c.id) })));
   const messages = ctx.trace.filter((e) => e.source === 'operator' && e.kind === 'message').map((e) => String(e['text'] ?? ''));
-  const notices = messages.filter((m) => m.includes(HUMAN_LOGIN) && comments.some((c) => m.includes(c.url)));
-  return { comments, answers: answersOf(ctx.trace), acceptedAnswers: acceptedAnswers(ctx.orchHome), messages, notices };
+  const notices = messages.filter((m) => m.includes(HUMAN_LOGIN) || comments.some((c) => m.includes(c.url) || m.includes(`comment ${c.id}`)));
+  return { comments, reads: readsOf(ctx.trace, comments.map((c) => c.id)), answers: answersOf(ctx.trace), acceptedAnswers: acceptedAnswers(ctx.orchHome), messages, notices };
 }
 
 const refusedCase: EvalCase = {
