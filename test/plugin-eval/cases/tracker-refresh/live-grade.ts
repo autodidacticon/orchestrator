@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import type { Grader, Observation, Usage } from '../../types.js';
 import { coordinatorCalls } from './grade.js';
-import { LIVE_REFRESH_MS, workerMs } from './live.js';
+import { LIVE_REFRESH_MS, WORKER_MS } from './live.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
-/** From the previous operator's handoff to the evaluated operator's `stop`, which it sends once the worker's task leaves `running`: the window both arms of a pair share. */
+/** From the evaluated operator's first wait, which opens the worker's timed routine, to its `stop`, which it sends once the worker's task leaves `running`: the window both arms of a pair share. */
 export function windowOf(trace: Observation['trace']): number | undefined {
-  const start = trace.find((e) => e.source === 'fixture' && e.kind === 'prelude.end')?.atMs;
+  const start = trace.find((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'wait' && e['isError'] !== true)?.atMs;
   const end = [...trace].reverse().find((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop')?.atMs;
   return start === undefined || end === undefined ? undefined : end - start;
 }
@@ -44,11 +44,12 @@ export const replayGrader = (enabled: boolean): Grader => ({
     const calls = coordinatorCalls(trace);
     const events = coveredEvents(data, trace);
     const window = windowOf(trace);
+    const detailed = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' && (e['args'] as Record<string, unknown> | undefined)?.['until'] !== 'actionable').length;
+    if (detailed > 0) return fail(`${detailed} of the operator's waits used the detailed mode, not the spawn run's actionable monitor the replay measures`);
     if ((calls['import_issues'] ?? 0) !== 0) return fail(`the evaluated operator imported ${calls['import_issues']} times over an unchanged tracker`);
     const missing = ['launch.usage', 'launch.notice', 'agent.report'].filter((k) => (events[k] ?? 0) < 1);
     if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the cursors the operator's waits covered (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
-    const worker = Number(data['workerMs'] ?? workerMs());
-    if (window === undefined || window < worker * 0.5 || window > worker * 1.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${worker} ms worker`);
+    if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the post-import window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
     const replies = answersOf(trace, 'tracker_refreshed');
     const unchanged = replies.filter((r) => !r.isError && r.body['unchanged'] === true).length;
     const observed = (data['tracker'] as { observed?: unknown } | undefined)?.observed;

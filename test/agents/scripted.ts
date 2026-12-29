@@ -151,6 +151,11 @@ async function main(): Promise<void> {
       break;
     }
     case 'heartbeatThenSubmit': {
+      const gate = process.env['EVAL_WORKER_GATE'];
+      while (gate !== undefined && !existsSync(gate)) {
+        await api('heartbeat', { progress: 'working' });
+        await sleep(Number(process.env['EVAL_HEARTBEAT_MS'] ?? 100));
+      }
       const until = Date.now() + Number(param ?? 1000);
       while (Date.now() < until) {
         await api('heartbeat', { progress: 'working' });
