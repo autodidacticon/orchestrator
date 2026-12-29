@@ -20,7 +20,7 @@ describe('run skills relay a comment only with its author, and report a 403 once
       const start = text.indexOf('Relay answers from the tracker');
       expect(start, 'section 2b exists').toBeGreaterThan(-1);
       const section = text.slice(start, start + 2500);
-      for (const needle of ['--json comments', '`author.login`', "passing the comment's `author`", '`commentId`', 'answers 403', `\`${list}\``, 'tell the user once', "comment's link", '`tracker.answerAuthors`', 'answers 409']) {
+      for (const needle of ['--json comments', '`isMinimized`', '`author.login`', "passing the comment's `author`", '`commentId`', 'answers 403', `\`${list}\``, 'tell the user once', "comment's link", '`tracker.answerAuthors`', 'answers 409']) {
         expect(section, needle).toContain(needle);
       }
     });

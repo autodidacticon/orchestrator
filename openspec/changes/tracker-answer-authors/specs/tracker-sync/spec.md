@@ -13,19 +13,19 @@ The policy, with `tracker.doneAt`, `parentInProgress`, `commentOnDone`, `comment
 The daemon SHALL accept an `answer` that names an `author` and `commentId` only when the author is on the effective list: `tracker.answerAuthors` when non-empty, else the recorded `tracker.assignee`, else nobody. GitHub logins compare without case. It SHALL refuse another author with 403 naming the list, and an `answer` with only one of the two fields, or an empty or non-string one, with 400; neither changes the task. An `answer` with neither field SHALL be accepted as before.
 
 #### Scenario: The connected account answers
-- **WHEN** `tracker.assignee` is `u-alice`, `tracker.answerAuthors` is empty, and `answer` names the author `u-alice` for a waiting task
+- **WHEN** `tracker.assignee` is `u-alice`, `tracker.answerAuthors` is empty, and `answer` names the author `u-alice` and a comment id for a waiting task
 - **THEN** the daemon answers 200 and the task resumes with that text
 
 #### Scenario: Another author is refused
-- **WHEN** `answer` names the author `u-bob`, who is not on the effective list, for a waiting task
+- **WHEN** `answer` names the author `u-bob`, who is not on the effective list, and a comment id, for a waiting task
 - **THEN** the daemon answers 403, the task stays `waiting`, and no answer event is recorded
 
 #### Scenario: A listed author answers
-- **WHEN** `tracker.answerAuthors` names `u-bob` and `answer` names the author `u-bob`
+- **WHEN** `tracker.answerAuthors` names `u-bob` and `answer` names the author `u-bob` and a comment id
 - **THEN** the daemon answers 200
 
 #### Scenario: No account and no list
-- **WHEN** no assignee is recorded, `tracker.answerAuthors` is empty, and `answer` names any author
+- **WHEN** no assignee is recorded, `tracker.answerAuthors` is empty, and `answer` names any author and a comment id
 - **THEN** the daemon answers 403, while an `answer` with no author answers 200
 
 #### Scenario: Incomplete relay

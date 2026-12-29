@@ -202,7 +202,7 @@ describe('answers relayed from tracker comments name their author', () => {
   it('answers 400 to a relay that names only one of author and commentId, and never treats it as a typed answer', async () => {
     const tracker = new FakeTracker();
     const h = await waiting({}, alice, tracker);
-    for (const partial of [{ commentId: 'c1' }, { author: 'u-alice' }, { author: '', commentId: 'c1' }, { author: 7, commentId: 'c1' }, { author: 'u-alice', commentId: ' ' }]) {
+    for (const partial of [{ commentId: 'c1' }, { author: 'u-alice' }, { author: '', commentId: 'c1' }, { author: 7, commentId: 'c1' }, { author: null, commentId: null }, { author: 'u-alice', commentId: null }, { author: 'u-alice', commentId: ' ' }]) {
       expect(await post(h, '/v1/tasks/T1/answer', { text: 'b', ...partial }), JSON.stringify(partial)).toMatchObject({ status: 400 });
     }
     expect(h.orch.entry('T1').status.kind).toBe('waiting');
