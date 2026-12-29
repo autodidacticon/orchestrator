@@ -43,18 +43,33 @@ function reservedWordAt(s: string, i: number): string | undefined {
 
 /**
  * The index just past the `)` that closes a `$(` whose text starts at `i`, or the string's length when none does. As the
- * shell does, it skips quotes, `#` comments and here document bodies, and reads a `)` ending a case pattern as part of it.
+ * shell does, it skips quotes, `#` comments, here document bodies and `$((...))` arithmetic, and reads a `)` ending a case
+ * pattern as part of it. `case` is a keyword only where a command starts, and `esac` only there or where a pattern would.
  */
 export function substitutionEnd(s: string, i: number): number {
   let depth = 1;
   const caseDepths: number[] = [];
+  let caseHeaderWords = 0;
+  let pattern: 'next' | 'open' | undefined;
   let quote: string | undefined;
   let wordStart = true;
   let commandStart = true;
   let heredocs: Heredoc[] = [];
   for (; i < s.length; i++) {
     const c = s[i] as string;
-    const reserved = !quote && wordStart ? reservedWordAt(s, i) : undefined;
+    const inCase = caseDepths.at(-1) === depth;
+    const word = !quote && wordStart && pattern !== 'open' ? reservedWordAt(s, i) : undefined;
+    const esac = word === 'esac' && inCase && (commandStart || pattern === 'next');
+    let patternParen = false;
+    if (inCase && !quote && wordStart && !/[\s#;&|)<>]/.test(c)) {
+      if (pattern === 'next' && !esac) {
+        pattern = 'open';
+        patternParen = c === '(';
+      } else if (caseHeaderWords && --caseHeaderWords === 0) {
+        pattern = 'next';
+      }
+    }
+    const reserved = pattern === 'open' ? undefined : word;
     if (c === '\\' && quote !== "'") {
       if (!quote && s[i + 1] !== '\n') wordStart = commandStart = false;
       i++;
@@ -63,6 +78,9 @@ export function substitutionEnd(s: string, i: number): number {
     } else if (c === '#' && wordStart) {
       const nl = s.indexOf('\n', i);
       i = (nl < 0 ? s.length : nl) - 1;
+    } else if (c === '$' && s[i + 1] === '(' && s[i + 2] === '(') {
+      i = arithmeticEnd(s, i + 3) - 1;
+      wordStart = commandStart = false;
     } else if (c === '<' && s[i + 1] === '<') {
       const { doc, end } = heredocOperator(s, i);
       if (doc) heredocs.push(doc);
@@ -72,22 +90,47 @@ export function substitutionEnd(s: string, i: number): number {
       i = heredocsEnd(s, i + 1, heredocs) - 1;
       heredocs = [];
       wordStart = commandStart = true;
-    } else if (c === ')' && caseDepths.at(-1) === depth) {
+    } else if (c === ')' && inCase) {
+      pattern = undefined;
       wordStart = commandStart = true;
     } else if (c === ')' && --depth === 0) {
       return i + 1;
+    } else if (esac) {
+      caseDepths.pop();
+      pattern = undefined;
+      wordStart = commandStart = false;
+      i += 'esac'.length - 1;
     } else if (reserved) {
-      if (reserved === 'case' && commandStart) caseDepths.push(depth);
-      else if (reserved === 'esac' && caseDepths.at(-1) === depth) caseDepths.pop();
+      if (reserved === 'case' && commandStart) {
+        caseDepths.push(depth);
+        caseHeaderWords = 2;
+      }
       commandStart = commandStart && BEFORE_A_COMMAND.has(reserved);
       wordStart = false;
       i += reserved.length - 1;
     } else {
       if (c === '"' || c === "'" || c === '`') quote = c;
-      else if (c === '(') depth++;
+      else if (c === '(' && !patternParen) depth++;
+      else if (c === ';' && inCase && (s[i + 1] === ';' || s[i + 1] === '&')) pattern = 'next';
       wordStart = /[\s;&|()<>]/.test(c);
       commandStart = /[\n;&|()]/.test(c) || (wordStart && commandStart);
     }
+  }
+  return s.length;
+}
+
+/** The index just past the `))` that closes a `$((` whose expression starts at `i`, or the string's length when none does. */
+export function arithmeticEnd(s: string, i: number): number {
+  let depth = 2;
+  let quote: string | undefined;
+  for (; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\' && quote !== "'") i++;
+    else if (quote) {
+      if (c === quote) quote = undefined;
+    } else if (c === '"' || c === "'" || c === '`') quote = c;
+    else if (c === '(') depth++;
+    else if (c === ')' && --depth === 0) return i + 1;
   }
   return s.length;
 }
@@ -177,7 +220,7 @@ function splitCommands(s: string): string[] {
       if (c === quote) quote = undefined;
       cur += c;
     } else if (c === '$' && next === '(' && s[i + 2] === '(') {
-      const end = substitutionEnd(s, i + 2);
+      const end = arithmeticEnd(s, i + 3);
       cur += s.slice(i, end);
       i = end - 1;
     } else if ((c === '$' && next === '(') || (!quote && (c === '<' || c === '>') && next === '(')) {

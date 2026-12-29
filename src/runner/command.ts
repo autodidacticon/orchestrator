@@ -6,7 +6,7 @@
  */
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
-import { backtickEnd, type Heredoc, heredocOperator, heredocsEnd, substitutionEnd } from './shell-patterns.js';
+import { arithmeticEnd, backtickEnd, type Heredoc, heredocOperator, heredocsEnd, substitutionEnd } from './shell-patterns.js';
 
 export const ALLOWED_TOOLS_SLOT = '{allowedTools}';
 export const MODEL_SLOT = '{model}';
@@ -141,8 +141,9 @@ const ENDS_A_WORD = /[ \t\n;&|()<>]/;
  * escaped, or nothing when its delimiter is quoted; in a here document's delimiter, which the shell matches as text, the
  * value is pasted as written on both of its lines. A template may therefore write `{brief}`, `"{brief}"` or
  * `'{brief}'`. The template is read as POSIX sh reads it: quotes, backslash escapes and line continuations, `#`
- * comments, here documents, and `$(...)` and backquoted commands, whose text starts unquoted for the shell they run in
- * and whose end `substitutionEnd` finds past case patterns, comments and here document bodies. A slot inside a string
+ * comments, here documents, `$((...))` arithmetic, which ends at its own closing parentheses, and `$(...)` and
+ * backquoted commands, whose text starts unquoted for the shell they run in and whose end `substitutionEnd` finds past
+ * case patterns, comments, here document bodies and arithmetic. A slot inside a string
  * another shell reads, such as `sh -c "..."`, is escaped for this template's quotes only.
  * See specs/toolchain-discovery "Path slots reach the shell as one word".
  */
@@ -181,8 +182,9 @@ function fill(text: string, vars: Readonly<Record<string, SlotValue>>, start: Qu
     }
     if (expands && (ch === '`' || (ch === '$' && next === '('))) {
       const backquote = ch === '`';
+      const arithmetic = !backquote && text[i + 2] === '(';
       const open = backquote ? 1 : 2;
-      const end = backquote ? backtickEnd(text, i + 1) : substitutionEnd(text, i + 2);
+      const end = backquote ? backtickEnd(text, i + 1) : arithmetic ? arithmeticEnd(text, i + 3) : substitutionEnd(text, i + 2);
       const close = end > i + open && text[end - 1] === (backquote ? '`' : ')') ? end - 1 : end;
       const inner = backquote ? (filled: string) => layer(backquoted(filled)) : layer;
       out += text.slice(i, i + open) + fill(text.slice(i + open, close), vars, 'unquoted', inner) + text.slice(close, end);

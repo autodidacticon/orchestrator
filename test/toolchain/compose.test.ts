@@ -180,7 +180,7 @@ describe('path slots reach the shell as one word', () => {
     }
   });
 
-  it('a slot after an escaped space, a line continuation, an empty slot or a here document, and one in a command substitution or a here document body, gets the quotes the shell reads there', () => {
+  it('a slot after an escaped space, a line continuation, an empty slot, a here document or arithmetic, and one in a command substitution or a here document body, gets the quotes the shell reads there', () => {
     const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
     mkdirSync(path.join(odd, '.orchestrator'), { recursive: true });
     writeFileSync(path.join(odd, '.orchestrator', 'brief.md'), 'the brief');
@@ -191,7 +191,9 @@ describe('path slots reach the shell as one word', () => {
       'EOF',
       ": {none}#c it's",
       'prog --label=run\\ #1 \\ #2 --tag=a\\',
-      '#b "$(cat "{brief}")" "`cat "{brief}"`" {worktree} <<EOF \\',
+      '#b "$(cat "{brief}")" "`cat "{brief}"`" $((1 << 2',
+      ')) "$(echo $((1 << 2',
+      ')))" {worktree} <<EOF \\',
       "#c it's",
       '{worktree} costs \\$1',
       'EOF',
@@ -199,12 +201,12 @@ describe('path slots reach the shell as one word', () => {
     const quotedDelimiter = "prog {worktree} <<'EOF'\n{worktree} costs $1\nEOF";
     for (const wt of [worktree, odd]) {
       const slots = { ...fixedSlots({ ...launch, worktree: wt }), none: '' };
-      expect(shellArgs(substitute(template, slots), dir)).toEqual({ args: ['--label=run #1', ' #2', '--tag=a#b', 'the brief', 'the brief', wt], stdin: `${wt} costs $1\n` });
+      expect(shellArgs(substitute(template, slots), dir)).toEqual({ args: ['--label=run #1', ' #2', '--tag=a#b', 'the brief', 'the brief', '4', '4', wt], stdin: `${wt} costs $1\n` });
       expect(shellArgs(substitute(quotedDelimiter, slots), dir)).toEqual({ args: [wt], stdin: `${wt} costs $1\n` });
     }
   });
 
-  // EXTERNAL: macOS /bin/sh (bash 3.2) itself ends `$(` at a case pattern's `)`, so this runs under dash, the Debian and Ubuntu /bin/sh.
+  // EXTERNAL: macOS /bin/sh (bash 3.2) itself ends `$(` at a case pattern's `)`, so these two run under dash, the Debian and Ubuntu /bin/sh.
   it.skipIf(!existsSync('/bin/dash'))('a slot in a here document delimiter, or after a command substitution holding a case pattern, a comment, a here document or a case argument, gets the quotes the shell reads there', () => {
     const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
     const template = [
@@ -224,6 +226,20 @@ describe('path slots reach the shell as one word', () => {
     ].join('\n');
     for (const wt of [worktree, odd]) {
       expect(shellArgs(substitute(template, { ...fixedSlots({ ...launch, worktree: wt }), tag: shellWord('end$1') }), dir, '/bin/dash').args).toEqual([wt, path.join(wt, '.orchestrator', 'brief.md'), wt, `${wt}) "q`, 'case', wt]);
+    }
+  });
+
+  it.skipIf(!existsSync('/bin/dash'))('a slot after a case with the word `case` or `esac` as its subject, a pattern or an argument, with a parenthesized pattern before a nested case, or with no patterns, gets the quotes the shell reads there', () => {
+    const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
+    const template = [
+      'prog "$(case esac in other) printf esac;; *) printf %s "{worktree}";; esac)"',
+      '"$(case run in x|esac) :;; run) printf %s "{worktree}";; esac)"',
+      '"$(case run in x) :;; case) :;; run) printf %s "{worktree}";; esac)" {worktree}',
+      '"$(case run in (x) case y in y) :;; esac;; run) printf %s "{worktree}";; esac)"',
+      '"$(case run in esac)" {worktree}',
+    ].join(' ');
+    for (const wt of [worktree, odd]) {
+      expect(shellArgs(substitute(template, fixedSlots({ ...launch, worktree: wt })), dir, '/bin/dash').args).toEqual([wt, wt, wt, wt, wt, '', wt]);
     }
   });
 
