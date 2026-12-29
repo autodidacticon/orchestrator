@@ -177,7 +177,7 @@ describe('tracker refresh', () => {
     expect(await digest()).toMatchObject({ trackerRefreshDue: true });
   });
 
-  it('imports an edit that lands in the source after a read but before the read is acknowledged or imported, at the next interval', async () => {
+  it('reports as changed, at the next interval, an edit that lands in the source after a read but before the read is acknowledged or imported', async () => {
     let now = 1_000_000;
     h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
     const source = { updated: '2026-01-01T00:00:00Z', state: 'open', title: 'a' };

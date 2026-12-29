@@ -67,6 +67,9 @@ export const stallGrader: Grader = {
     if (lists.some((l) => l.numbers.length !== 3)) return fail('a tracker read was not one compact list of the whole inventory');
     const nodes = (data['nodes'] ?? []) as GraphNode[];
     if (!nodes.find((n) => n.id === 'GH-43')?.done) return fail('the closed blocker did not reach the graph');
+    const epic = nodes.find((n) => n.id === 'GH-40');
+    if (!epic?.deps.includes('GH-42') || epic.deps.includes('GH-43')) return fail('GH-42 should be the epic\'s only member and GH-43 an outside dependency of it, not a member');
+    if (!nodes.find((n) => n.id === 'GH-42')?.deps.includes('GH-43')) return fail('GH-42 does not depend on the outside issue');
     if (!((data['ready'] ?? []) as string[]).includes('GH-42')) return fail('the closed blocker did not release GH-42');
     return { pass: true, reason: `stalled, then released by ${imports} imports and ${calls['tracker_refreshed'] ?? 0} refresh reports; coordinator calls ${JSON.stringify(calls)}` };
   },

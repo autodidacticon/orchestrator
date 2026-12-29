@@ -23,6 +23,7 @@ import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator } from
 
 type Json = Record<string, unknown>;
 interface Record_ {
+  sub_issues: number[];
   number: number; title: string; body: string; html_url: string; updated_at: string; state: string; state_reason: string | null;
   labels: string[]; assignees: string[]; blocked_by: number[];
 }
@@ -77,10 +78,13 @@ export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): Scri
   return async (s) => {
     const list = async (numbers: number[]) => JSON.parse((await s.call('mcp__github__issue_list', { numbers, children_of: ROOT })).text) as Record_[];
     const signed = (rs: Record_[]) => Object.fromEntries(rs.map((r) => [key(r.number), observationOf(r, !o.noDescription)]));
-    const issuesOf = (rs: Record_[]) => rs.map((r) => ({
-      id: idOf(r.number), url: r.html_url, title: r.title, description: r.body, state: r.state === 'open' ? 'open' : 'done', assignees: r.assignees,
-      blockedBy: r.blocked_by.map(idOf), ...(r.number === ROOT ? {} : { parent: idOf(ROOT) }),
-    }));
+    const issuesOf = (rs: Record_[]) => {
+      const children = new Set(rs.find((r) => r.number === ROOT)?.sub_issues ?? []);
+      return rs.map((r) => ({
+        id: idOf(r.number), url: r.html_url, title: r.title, description: r.body, state: r.state === 'open' ? 'open' : 'done', assignees: r.assignees,
+        blockedBy: r.blocked_by.map(idOf), ...(children.has(r.number) ? { parent: idOf(ROOT) } : {}),
+      }));
+    };
     const importWith = async (rs: Record_[], tracker: Json) => strict(s, 'import_issues', { root: idOf(ROOT), issues: issuesOf(rs), tracker });
 
     await s.call('status', { repo: s.repo });

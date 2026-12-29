@@ -31,6 +31,7 @@ function record(number: number, s: State) {
   return {
     number, title: i.title, body: i.body, html_url: `https://github.com/${owner}/${repo}/issues/${number}`, updated_at: i.updated_at,
     state: i.state, state_reason: i.state === 'closed' ? 'completed' : null, labels: i.labels, assignees: i.assignees, blocked_by: i.blocked_by,
+    sub_issues: s.children[String(number)] ?? [],
   };
 }
 
