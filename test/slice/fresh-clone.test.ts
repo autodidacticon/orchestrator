@@ -4,7 +4,7 @@
  * queued verifier job whose sealed commit the new clone lacks fails its task with a retryable reason that spends no
  * attempt. Real git: a bare origin, and the clone re-made at the same path. See specs/crash-recovery "Startup on a fresh clone".
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -269,7 +269,7 @@ describe('startup on a fresh clone', () => {
     expect(readFileSync(path.join(dir, 'brief.md'), 'utf8')).toContain('written before a settings change');
   }, 60_000);
 
-  it('a seal the clone lost is not served after a stop between the carry scrub and the brief refresh, on any later start', async () => {
+  it.each([[false], [true]])('a seal the clone lost is not served after a stop between the carry scrub and the brief refresh, on any later start (Markdown already replaced: %s)', async (markdownReplaced) => {
     const o = withOrigin();
     h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
     await h.orch.tick();
@@ -289,13 +289,40 @@ describe('startup on a fresh clone', () => {
     gitIn(h.repo, 'reflog', 'expire', '--expire=now', '--all');
     gitIn(h.repo, 'gc', '-q', '--prune=now');
     expect(await commitMissing(h.repo, sealedSha)).toBe(true);
+    if (markdownReplaced) writeFileSync(briefFile, readFileSync(briefFile, 'utf8').replaceAll(sealedSha, 'removed'));
     h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: undefined });
     await h.store.durable();
 
+    const jsonFile = path.join(next.worktree, '.orchestrator', 'brief.json');
     await h.restart();
     expect(readFileSync(briefFile, 'utf8')).not.toContain(sealedSha);
+    expect(readFileSync(jsonFile, 'utf8')).not.toContain(sealedSha);
     await h.restart();
     expect(readFileSync(briefFile, 'utf8')).not.toContain(sealedSha);
+  }, 60_000);
+
+  it('a brief written again replaces the Markdown before the JSON, so a stop between them leaves the JSON stale', async () => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'sealed\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'sealed');
+    const sealedSha = gitIn(first.worktree, 'rev-parse', 'HEAD');
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), status: { kind: 'submitted' }, lease: undefined, attempts: 0 });
+    h.store.createJob({ jobId: 'j1', taskId: 'T1', launchId: first.launchId, sealedSha, baseSha: first.baseSha, status: 'failed', failureKind: 'checkFailed', output: 'FAIL', applied: false, createdAt: 1, updatedAt: 1 });
+    await h.orch.tick();
+    const next = h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!;
+    const dir = path.join(next.worktree, '.orchestrator');
+    rmSync(path.join(dir, 'brief.json'));
+    mkdirSync(path.join(dir, 'brief.json'));
+    h.orch.lostRefs.add(sealedSha);
+
+    await expect(h.orch.restoreSourceBrief(next.launchId)).rejects.toThrow();
+
+    expect(readFileSync(path.join(dir, 'brief.md'), 'utf8')).not.toContain(sealedSha);
   }, 60_000);
 
   it('a remote red check not yet applied still names the sealed work after a fresh clone, from one origin read', async () => {

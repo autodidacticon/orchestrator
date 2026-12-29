@@ -3537,8 +3537,8 @@ export class Orchestrator implements OrchestratorCore {
     if (!cur || cur.binding || !cur.worktree) return;
     const dir = path.join(cur.worktree, '.orchestrator');
     const { markdown, json } = composeBrief(this.briefInput(cur), { fallbackPath: path.join(dir, 'report.json') });
-    await writeAtomic(path.join(dir, 'brief.json'), JSON.stringify(json, null, 2));
     await writeAtomic(path.join(dir, 'brief.md'), markdown);
+    await writeAtomic(path.join(dir, 'brief.json'), JSON.stringify(json, null, 2));
   }
 
   /**
