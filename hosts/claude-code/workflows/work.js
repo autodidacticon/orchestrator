@@ -105,6 +105,20 @@ function negotiatedClaimPrompt(workerId, claimKey) {
   ].join('\n')
 }
 
+const RECEIPT_SCHEMA = {
+  type: 'object',
+  properties: { status: { type: 'number' }, action: { type: 'string' } },
+  required: ['status'],
+}
+
+/** Only a positive first-start answer starts the worker; a 404 is a daemon without the route, which leaves the claim as the authorization. */
+function startVerdict(res) {
+  if (!res) return 'unconfirmed'
+  if (res.status === 404) return 'start'
+  if (res.status !== 200) return 'unconfirmed'
+  return res.action === 'hold' ? 'hold' : ['spawn', 'reconcile', 'observe'].includes(res.action) ? 'start' : 'unconfirmed'
+}
+
 const OUTCOME_SCHEMA = {
   type: 'object',
   properties: {
@@ -243,6 +257,16 @@ async function loop(i) {
         warned.add(c.warningId)
         log(`${workerId}: profile warning ${c.warningId} for ${c.taskId}: ${c.warningMessage || 'profile translated'} (runs ${runner}/${model}/${c.effort || 'no effort'})`)
       }
+    }
+    const gate = startVerdict(await agent(`Call the orchestrator operator MCP tool dispatch_receipt (load it with ToolSearch if needed) with launchId "${c.launchId}", token "${c.token}" and operation "begin". Return { status, action }: the answer's HTTP status and its action field (status 0 when the call failed). Do nothing else.`, { label: `begin ${workerId} ${c.taskId}`, phase: 'Claim', schema: RECEIPT_SCHEMA, model: claimModel, effort: claimEffort }))
+    if (gate === 'hold') {
+      log(`${workerId}: ${c.taskId} held: its pool ran out after the claim; the launch went back uncharged`)
+      continue
+    }
+    if (gate === 'unconfirmed') {
+      log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; releasing it`)
+      await agent(`Call the orchestrator operator MCP tool release (load it with ToolSearch if needed) with launchId "${c.launchId}" and reason "the daemon did not confirm that the launch may start". Return only the answer's status.`, { label: `release ${workerId} ${c.taskId}`, phase: 'Claim', model: claimModel, effort: claimEffort })
+      continue
     }
     log(`${workerId}: working ${c.taskId}`)
     // The launch's model and effort were fixed when the daemon prepared it; the worker agent runs with them. See specs/model-selection.

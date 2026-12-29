@@ -529,6 +529,18 @@ export function resolveWorkShimFailure(failure, facts) {
   return { reason: 'mcpStartupFailed', ...(failure?.detail ? { detail: failure.detail } : {}) };
 }
 
+/**
+ * What a first-start receipt answer allows: only a positive answer starts the agent. A 404 is a daemon without the
+ * route, which leaves the claim as the authorization; a lost reply, a refusal or a server error starts nothing.
+ */
+export function startVerdict(res) {
+  if (res === undefined) return 'unconfirmed';
+  if (res.status === 404) return 'start';
+  if (res.status !== 200) return 'unconfirmed';
+  const action = res.body?.action;
+  return action === 'hold' ? 'hold' : action === 'spawn' || action === 'reconcile' || action === 'observe' ? 'start' : 'unconfirmed';
+}
+
 export function makeClient(base, retryWindowMs = 60_000) {
   return async function http(method, route, body, headers = {}) {
     const deadline = Date.now() + retryWindowMs;

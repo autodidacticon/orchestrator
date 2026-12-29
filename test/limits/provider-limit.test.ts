@@ -121,6 +121,13 @@ describe('a limit the run continued past is not terminal', () => {
     const log = ['{"event":"error","message":"RESOURCE_EXHAUSTED: quota exceeded, retry after 30 seconds"}', '{"event":"result","result":{"status":"OK","num_turns":2}}'].join('\n');
     expect(classifyAgyFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
   });
+  it('agy: a plain trailing line naming a 429 after a successful result', () => {
+    const log = ['{"event":"result","result":{"status":"OK","num_turns":2}}', 'proxy: upstream returned HTTP 429 for a metrics call'].join('\n');
+    expect(classifyAgyFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('agy: a plain line alone is no terminal provider diagnostic', () => {
+    expect(classifyAgyFailure('HTTP 429 Too Many Requests')).not.toMatchObject({ reason: 'providerLimit' });
+  });
   it('Codex: a pre-turn plain 429 followed by a different fatal line', () => {
     const log = ['Rate limit exceeded, retrying in 2s', 'fatal: could not read the config'].join('\n');
     expect(classifyCodexFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
@@ -146,5 +153,15 @@ describe('a worker-reported limit is validated before it is stored', () => {
     expect(limitResetAt({ resetAt: 8.64e15 + 1 }, now, 900_000)).toBe(now + 900_000);
     expect(limitResetAt({ resetAfterMs: Number.MAX_VALUE }, now, 900_000)).toBe(now + 900_000);
     expect(new Date(limitResetAt({}, now, 9e15)).toISOString()).toBe(new Date(8.64e15).toISOString());
+  });
+});
+
+describe('verified terminal records only', () => {
+  it('Claude: a trailing JSON object that is not a result is no limit', () => {
+    expect(classifyClaudeFailure('{"type":"result","is_error":false,"result":"done"}\n{"error":"HTTP 429 from the metrics host"}')).toBeUndefined();
+  });
+  it('a release that names no reset still gets the reset its detail states', () => {
+    expect(limitFailureOf({ detail: 'Rate limit reached. Please try again in 20s' })).toMatchObject({ resetAfterMs: 20_000 });
+    expect(limitFailureOf({ detail: 'Rate limit reached. Please try again in 20s', resetAfterMs: 5000 })).toMatchObject({ resetAfterMs: 5000 });
   });
 });

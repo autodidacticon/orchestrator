@@ -149,8 +149,16 @@ export function createDispatcher({ client, operator, parentID, directory, capaci
       else if (last.info.error) {
         const limit = providerLimit(last.info.error);
         if (limit) {
-          try { await operator.call('release', { launchId: row.launchId, reason: 'OpenCode child hit a provider limit', keep: true, limit }); }
-          catch (e) { if (![401, 403, 404, 409, 410].includes(e.status)) throw e; }
+          let settled_ = false;
+          try {
+            const r = await operator.call('release', { launchId: row.launchId, reason: 'OpenCode child hit a provider limit', keep: true, limit });
+            settled_ = Boolean(r?.limit);
+          } catch (e) {
+            // INVARIANT: the child is dropped only once the daemon recorded the limit or no longer holds the launch; any other answer keeps it for the next tick.
+            if (![401, 403, 404, 410].includes(e.status)) throw e;
+            settled_ = true;
+          }
+          if (!settled_) return;
           await abort(row);
           active.delete(row.launchId);
           settled.add(row.launchId);

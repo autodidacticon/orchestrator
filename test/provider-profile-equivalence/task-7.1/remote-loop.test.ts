@@ -61,6 +61,8 @@ interface Scenario {
   exact?: boolean;
   /** How many launches the daemon hands out (and the loop works) before it stops; default 1. */
   launches?: number;
+  /** What the daemon answers the first-start receipt with; undefined is a lost reply. Default: a 200 spawn. */
+  receipt?: { status: number; body: Record<string, unknown> } | 'lost';
 }
 
 interface Outcome {
@@ -69,6 +71,7 @@ interface Outcome {
   err: string;
   calls: Invocation[];
   releases: Array<Record<string, unknown>>;
+  releaseHeaders: Array<string | null>;
   clone: string;
   /** Every pause the loop took, in ms. */
   sleeps: number[];
@@ -119,6 +122,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
     opencode: { settings: openCodeSettings(s.settings ?? {}), allowedTools: [], maxWaitMs: 60_000, retryWindowMs: 1000, env: {}, ...(s.exact ? {} : { profile: claimedProfile(s.name) }) },
   };
   const releases: Array<Record<string, unknown>> = [];
+  const releaseHeaders: Array<string | null> = [];
   let claims = 0;
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
     const route = String(url).replace('http://daemon.test', '').split('?')[0]!;
@@ -140,8 +144,13 @@ async function runScenario(s: Scenario): Promise<Outcome> {
       });
     if (route === '/v1/claims') return claims++ < (s.launches ?? 1) ? json(200, claim) : json(404, { ok: false });
     if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1' }] });
+    if (route.endsWith('/dispatch-receipt')) {
+      if (s.receipt === 'lost') throw new TypeError('fetch failed');
+      return s.receipt ? json(s.receipt.status, s.receipt.body) : json(200, { ok: true, action: 'spawn' });
+    }
     if (route.endsWith('/release')) {
       releases.push(body);
+      releaseHeaders.push(new Headers(init?.headers).get('x-orch-launch-token'));
       return json(200, { ok: true, outcome: 'released' });
     }
     return json(200, { ok: true });
@@ -170,7 +179,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
   const sleep = (ms: number) => (sleeps.push(ms), new Promise<void>((r) => setTimeout(r, 1)));
   const code = await runWorkerLoop(settings, { fetch: fetchFn, sleep, out: (l) => out.push(l), err: (t) => void (err += t), claimKey: 'remote-claim-key-0123456789' });
   const clone = out.find((l) => / checkout /.test(l)) ? (err.match(/checkout: (\S+) on /)?.[1] ?? '') : '';
-  return { code, out, err, calls: invocations(log), releases, clone, sleeps };
+  return { code, out, err, calls: invocations(log), releases, releaseHeaders, clone, sleeps };
 }
 
 describe('orchestrator-worker (runWorkerLoop): a bound OpenCode route is enforced in the clone before the agent starts', () => {
@@ -218,6 +227,28 @@ describe('orchestrator-worker (runWorkerLoop): a bound OpenCode route is enforce
     expect(runs[0]!.config).toBeUndefined();
     expect(runs[0]!.argv).toEqual(['run', '--model', 'openrouter/deepseek/deepseek-v4.1-flash-1017', '--effort', 'high']);
   }, 60_000);
+});
+
+describe('orchestrator-worker (runWorkerLoop): the first-start receipt after setup decides the start', () => {
+  const cases: Array<[string, Scenario['receipt'], boolean, boolean]> = [
+    ['a hold', { status: 200, body: { action: 'hold' } }, false, false],
+    ['a lost reply', 'lost', false, true],
+    ['a 401', { status: 401, body: {} }, false, true],
+    ['a 503', { status: 503, body: {} }, false, true],
+    ['an older daemon with no route (404)', { status: 404, body: {} }, true, false],
+    ['a reconcile answer', { status: 200, body: { action: 'reconcile' } }, true, false],
+  ];
+  for (const [name, receipt, starts, releases] of cases) {
+    it(`${name}: ${starts ? 'starts the agent' : 'starts no agent'}${releases ? ' and hands the launch back' : ''}`, async () => {
+      const o = await runScenario({ name: 'gateway-controlled-high', receipt });
+      expect(o.out.some((l) => / agent-start /.test(l))).toBe(starts);
+      expect(o.calls.filter((c) => c.kind === 'run')).toHaveLength(starts ? 1 : 0);
+      const reasons = o.releases.map((r) => String(r['reason']));
+      expect(reasons.includes('the daemon did not confirm that the launch may start')).toBe(releases);
+      if (!starts && !releases) expect(reasons).toEqual([]);
+      if (releases) expect(o.releaseHeaders).toEqual(['launch-token']);
+    }, 60_000);
+  }
 });
 
 describe('orchestrator-worker (runWorkerLoop): refusals release the launch before the agent starts', () => {

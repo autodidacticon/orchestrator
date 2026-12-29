@@ -248,7 +248,6 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
     const ev = parseJsonLine(jsonCandidate);
     if (!ev) {
       diagLines.push(lineTrimmed);
-      terminalDiag = lineTrimmed;
       continue;
     }
     const kind = ev['event'];
@@ -305,7 +304,7 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
   if (AUTH_FAILED_RE.test(diagText)) {
     return { reason: 'authFailed', detail: firstMatchingLine(diagText, AUTH_FAILED_RE) };
   }
-  // INVARIANT: only the last diagnostic, with no agent step after it, is a provider limit; an earlier 429 the agent recovered from is not.
+  // INVARIANT: only the last structured error record, with no agent step or successful result after it, is a provider limit; a plain line or an earlier 429 the agent recovered from is not.
   if (terminalDiag && LIMIT.test(terminalDiag)) return providerLimitOf(firstMatchingLine(terminalDiag, LIMIT));
   if (printTimeoutDetail || exitCode === 3 || PRINT_TIMEOUT_RE.test(diagText)) {
     return { reason: 'printTimeout', detail: printTimeoutDetail ?? firstMatchingLine(diagText || trimmed, PRINT_TIMEOUT_RE) };

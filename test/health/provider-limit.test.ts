@@ -224,13 +224,26 @@ describe('a pull worker that releases on a provider limit', () => {
     expect(h.orch.dispatchReceipt(launchId, String(a.body['token']), 'begin', undefined).body).toMatchObject({ action: 'hold' });
   });
 
-  it('two held tasks with overlapping scopes reenter admission one at a time after the reset', async () => {
+  it('overlapping-scope tasks admitted before the hold return to admission together and the second is served only once the first is done', async () => {
     const scoped = (id: string) => `  - { id: ${id}, deps: [], description: d, acceptanceCriteria: [a], scope: ['src/shared/**'] }`;
     const h = harness(graphOf(scoped('A'), scoped('B')), { capacity: 2, ...pull });
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId)).toEqual(['A']);
     markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 30_000, reason: 'usage limit reached' }, h.now.value);
     await h.orch.tick();
     expect(h.store.listLaunches({ status: 'claimable' })).toEqual([]);
+    expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
     h.advance(31_000);
+    await h.orch.tick();
+    const parked = h.store.listLaunches({ status: 'claimable' });
+    expect(parked).toHaveLength(1);
+    const first = parked[0]!.taskId;
+    const second = first === 'A' ? 'B' : 'A';
+    const c = await h.orch.claim({ workerId: 'w1', taskId: first });
+    expect(c.status).toBe(200);
+    await h.orch.tick();
+    expect(h.orch.entry(second)).toMatchObject({ launches: 0, status: { kind: 'unstarted' } });
+    await h.orch.release(String(c.body['launchId']), 'done for now');
     await h.orch.tick();
     expect(h.store.listLaunches({ status: 'claimable' })).toHaveLength(1);
   });

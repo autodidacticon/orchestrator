@@ -193,6 +193,7 @@ function grantingDaemon() {
       n++;
       return new Response(JSON.stringify({ ok: true, launchId: `L${n}`, taskId: body['taskId'] ?? `T${n}`, token: 't', branch: `task/T${n}/l1`, baseSha: 'a'.repeat(40) }), { status: 200 });
     }
+    if (route.endsWith('/dispatch-receipt')) return new Response(JSON.stringify({ ok: true, action: 'spawn' }), { status: 200 });
     if (route.endsWith('/release')) return new Response(JSON.stringify({ ok: true, outcome: 'unstarted' }), { status: 200 });
     if (route === '/v1/status') return new Response(JSON.stringify({ finished: false, byStatus: {} }), { status: 200 });
     return new Response('{}', { status: 500 });

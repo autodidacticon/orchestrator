@@ -37,7 +37,7 @@ import {
 import { git } from '../workspace/git.js';
 import { destinationConflict, dispatchSlots, exactInventoryMatch, readTicket, type Consumer } from '../launch/dispatch.js';
 import { readDestination } from '../runs/destination.js';
-import { accessOf, type Attachment, commitPolicyOf, type Launch, type RunnerMode, runIdOf, runnerOf, setRunId, type Store, type TrackerRecord, trackerOf, type VerifierJob } from '../state/store.js';
+import { accessOf, cachedContext, type Attachment, commitPolicyOf, type Launch, type RunnerMode, runIdOf, runnerOf, setRunId, type Store, type TrackerRecord, trackerOf, type VerifierJob } from '../state/store.js';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -1864,6 +1864,10 @@ export class Orchestrator implements OrchestratorCore {
     return this.launchHold(launch) !== undefined;
   }
 
+  queueRemoval(launchId: string): void {
+    this.pendingRemovals.add(launchId);
+  }
+
   releaseHeldLaunch(launch: Launch, atFirstStart = false): boolean {
     const cur = this.store.getLaunch(launch.launchId);
     return cur !== undefined && this.launchHold(cur) !== undefined && this.withholdLaunch(cur, atFirstStart);
@@ -1871,7 +1875,9 @@ export class Orchestrator implements OrchestratorCore {
 
   /**
    * End a launch that has not started and return its task to `unstarted` with no attempt spent, on the row as it stands
-   * now: a row already claimed, ended or superseded is left alone. Settles from a decision the caller already made.
+   * now. A pre-start row is ended; a claimed row only at its worker's first-start receipt (`atFirstStart`), and it gets
+   * back the attempt context the claim cleared. Anything ended or superseded is left alone. Settles from a decision
+   * the caller already made, without re-deciding a hold that may have expired.
    */
   withholdLaunch(launch: Launch, atFirstStart = false): boolean {
     return this.store.transaction(() => {
@@ -1880,7 +1886,10 @@ export class Orchestrator implements OrchestratorCore {
       const unstartedClaim = atFirstStart && cur?.status === 'live' && cur.worker !== undefined && cur.spawnedAt === undefined;
       if (!cur || !(['claimable', 'preparing', 'launching'].includes(cur.status) || unstartedClaim)) return false;
       const e = this.entry(cur.taskId);
-      if (e.status.kind === 'running' && e.lease?.launchId === cur.launchId) this.transition(cur.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+      if (e.status.kind === 'running' && e.lease?.launchId === cur.launchId) {
+        const unused = e.carry === undefined ? cachedContext(cur) : undefined;
+        this.transition(cur.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', unused && Object.keys(unused).length ? { carry: unused } : undefined);
+      }
       this.endLaunch(cur, 'poolExhausted');
       return true;
     });
@@ -1901,8 +1910,8 @@ export class Orchestrator implements OrchestratorCore {
     const count = (runner: RunnerKind, model: string | undefined): void => countIn(poolOf(this.config, runner, model));
     for (const node of this.graph().nodes.values()) {
       if (node.kind !== 'task' || this.entry(node.id).status.kind !== 'unstarted') continue;
-      const sel = this.selectionFor(node.id);
-      count(sel.runner, sel.model);
+      const sel = this.destinationTarget(node.id) ?? this.selectionFor(node.id);
+      count(sel.runner as RunnerKind, sel.model);
     }
     for (const l of this.store.listLaunches({ status: 'claimable' })) {
       const target = negotiatedRecord(l)?.target;
@@ -2957,6 +2966,21 @@ export class Orchestrator implements OrchestratorCore {
     return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
   }
 
+  /** The pool a task would execute on: the route the advertised destination binds it to, else its own selection's. */
+  routeHold(taskId: Id, holds?: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
+    const target = this.destinationTarget(taskId) ?? this.selectionFor(taskId);
+    return this.limitHold(target.runner as RunnerKind, target.model, holds);
+  }
+
+  private destinationTarget(taskId: Id): { runner: string; model: string | undefined } | undefined {
+    const raw = this.store.getKv('dispatch.profile');
+    if (!raw || !this.parksPortable()) return undefined;
+    const profile = (JSON.parse(raw) as { executionProfile?: ExecutionProfile }).executionProfile;
+    if (!profile) return undefined;
+    const eq = this.effective().profileEquivalence;
+    return bindingOf(this.resolveForWorker(taskId, taskId, profile, { policy: eq.value, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile, kind => this.commitPolicyFor(kind))?.target;
+  }
+
   /** Test the advertised worker capability before a launch occupies a preparation slot. */
   destinationAccepts(taskId: Id): boolean {
     const raw = this.store.getKv('dispatch.profile');
@@ -3087,6 +3111,7 @@ export class Orchestrator implements OrchestratorCore {
     const eligible: Array<Record<string, unknown>> = [];
     const incompatible: Array<Record<string, unknown>> = [];
     const reserved: Array<{ taskId: Id; launchId: string; expiresAt: number }> = [];
+    const heldRoutes = new Set<Id>();
     // The claim's order: oldest parked first, then oldest created (the exact claim's and negotiableOrder's comparator).
     const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
     const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
@@ -3125,6 +3150,7 @@ export class Orchestrator implements OrchestratorCore {
           continue;
         }
         if (!e.ok) {
+          if (e.reason === 'poolExhausted') heldRoutes.add(l.taskId);
           incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: e.reason, detail: e.detail, ...(e.alternatives.length ? { alternatives: e.alternatives } : {}) });
           continue;
         }
@@ -3141,7 +3167,7 @@ export class Orchestrator implements OrchestratorCore {
     // Working: live launches of its kinds, and its held launch whatever its kind. Its own reservation and a held launch
     // count as claimable, since the claim it is told to send answers with them: a held launch is handed back only by an
     // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
-    const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.heldTasks, ...facts.heldParked, ...facts.prepareRetry.map((r) => r.taskId)];
+    const pendingTasks = [...new Set([...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.heldTasks, ...facts.heldParked, ...heldRoutes, ...facts.prepareRetry.map((r) => r.taskId)])];
     const preparingCount = recoveryOnly
       ? 0
       : negotiation.available
@@ -4148,8 +4174,7 @@ export class Orchestrator implements OrchestratorCore {
     const holds = activeHolds(this.store, this.now());
     const heldTasks = holds.size
       ? q.ready(g, o).filter((id) => {
-          const sel = this.selectionFor(id);
-          return this.limitHold(sel.runner, sel.model, holds);
+          return this.routeHold(id, holds);
         })
       : [];
     for (const id of heldTasks) preparingByKind[this.selectionFor(id).runner] += 1;

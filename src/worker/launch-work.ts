@@ -300,10 +300,11 @@ async function workClaimed(
       }
     }
     // INVARIANT: the pool is rechecked after the clone and every other setup step, directly before the agent starts; an older daemon that does not answer leaves the claim as the authorization.
-    const gate = await call('POST', `/v1/launches/${claim.launchId}/dispatch-receipt`, { operation: 'begin' }, claim.token).catch(() => undefined);
-    if (gate?.status === 200 && gate.body['action'] === 'hold') {
-      log('held', claim, 'its pool ran out after the claim; the launch went back uncharged');
+    const gate = startVerdict(await call('POST', `/v1/launches/${claim.launchId}/dispatch-receipt`, { operation: 'begin' }, claim.token).catch(() => undefined));
+    if (gate !== 'start') {
+      log(gate === 'hold' ? 'held' : 'start-unconfirmed', claim, gate === 'hold' ? 'its pool ran out after the claim; the launch went back uncharged' : 'the first-start check got no answer that allows a start; the launch is handed back');
       await stopHeartbeat();
+      if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t);
       return ending();
     }
     log('agent-start', claim);
@@ -460,7 +461,7 @@ async function handBackLaunch(s: WorkerLaunchConfig, call: ApiCall, claim: Remot
 
 export async function releaseUnstarted(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, t: LaunchTools): Promise<number> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason: POD_TERMINATING });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason: POD_TERMINATING }, { launch: claim.token });
     if (r.status === 200) {
       t.log('released', claim, `${POD_TERMINATING} -> ${r.status} ${String(r.body['outcome'] ?? '')}`);
       return 0;
@@ -574,9 +575,22 @@ async function postFallback(call: ApiCall, claim: RemoteClaim, clone: string, te
   return kind === 'submit' && isAccepted(res);
 }
 
+/**
+ * What the first-start receipt allows. Only a positive answer (a new start, or a start it already authorized) starts the
+ * agent; a 404 is a daemon without the route and leaves the claim as the authorization; a lost reply, a refusal or a
+ * server error is unconfirmed and starts nothing.
+ */
+export function startVerdict(res: ApiResult | undefined): 'start' | 'hold' | 'unconfirmed' {
+  if (res === undefined) return 'unconfirmed';
+  if (res.status === 404) return 'start';
+  if (res.status !== 200) return 'unconfirmed';
+  const action = res.body['action'];
+  return action === 'hold' ? 'hold' : action === 'spawn' || action === 'reconcile' || action === 'observe' ? 'start' : 'unconfirmed';
+}
+
 export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }): Promise<void> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}) });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}) }, { launch: claim.token });
     t.log('released', claim, `${reason} -> ${r.status} ${String(r.body['outcome'] ?? r.body['reason'] ?? '')}`);
   } catch (e) {
     t.log('release-failed', claim, e instanceof Error ? e.message : String(e));

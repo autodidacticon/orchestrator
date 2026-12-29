@@ -37,4 +37,17 @@ describe('a task whose negotiated destination is a held pool', () => {
     expect(h.orch.destinationAccepts('T1')).toBe(false);
     expect(h.orch.limitPools()).toMatchObject([{ name: 'codex', held: 1 }]);
   });
+
+  it('after the sweep, an unstarted task blocked by its held destination is counted under that pool, keeps the worker on standby, and is not admitted', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } });
+    h.store.setKv('dispatch.profile', JSON.stringify({ runner: 'codex', executionProfile: { ...PROFILE, features: { effortOmission: false }, digest: 'a'.repeat(64) } }));
+    markExhausted(h.store, { name: 'codex', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: ['claimable', 'preparing', 'launching', 'live'] })).toEqual([]);
+    expect(h.orch.entry('T1').status.kind).toBe('unstarted');
+    expect(h.orch.limitPools()).toMatchObject([{ name: 'codex', held: 1 }]);
+    expect(h.orch.routeHold('T1')).toMatchObject({ name: 'codex' });
+    const preview = await http(h, '/v1/claims/preview', { workerId: 'codex-1', executionProfile: PROFILE });
+    expect(preview.body['verdict']).toBe('standby');
+  });
 });

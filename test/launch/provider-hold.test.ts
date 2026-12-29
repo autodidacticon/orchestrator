@@ -57,6 +57,17 @@ describe('the final start boundary', () => {
     expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
   });
 
+  it('a refused start whose worktree cannot be removed leaves the removal queued for the daemon to retry', async () => {
+    const h = harness(graphOf(task('A')));
+    await h.orch.loadGraph();
+    const launch = await prepareLaunch(h.orch, 'A');
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 120_000, reason: 'usage limit reached' }, h.now.value);
+    h.workspace.remove = async () => false;
+    const after = await spawnLaunch(h.orch, launch);
+    expect(after).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
+    expect([...h.orch.pendingRemovals]).toEqual([launch.launchId]);
+  });
+
   it('a pool that runs out while the launch row is being made durable still ends the launch before any process starts', async () => {
     const h = harness(graphOf(task('A')));
     await h.orch.loadGraph();

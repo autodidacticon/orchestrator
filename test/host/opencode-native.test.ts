@@ -90,6 +90,7 @@ it.each([
   const parentID = 'ses_parent';
   const calls: Array<[string, Record<string, unknown>]> = [];
   let child = '';
+  let releaseAnswer: Record<string, unknown> = { limit: { pool: 'opencode', resetAt: 1 } };
   const call = async (name: string, args: Record<string, unknown>) => {
     calls.push([name, args]);
     if (name === 'dispatch_ready') return { offers: calls.some(([n]) => n === 'claim') ? [] : [{ taskId: 'a', launchId: 'a', offerId: 'a', claim: 'exact' }] };
@@ -100,6 +101,7 @@ it.each([
       return { action: 'observe', workerRef: child };
     }
     if (name === 'native_child_status') return { state: 'live', native: { coordinator: parentID, child } };
+    if (name === 'release') return releaseAnswer;
     return {};
   };
   const session = {
@@ -119,4 +121,46 @@ it.each([
   expect(Boolean(release)).toBe(limited);
   expect(Boolean(failure)).toBe(!limited);
   if (limited) expect(release![1]).toMatchObject({ launchId: 'a', limit: { detail: expect.any(String) } });
+});
+
+it('native OpenCode keeps a child whose limit release the daemon did not record, and drops it once it did', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'native-limit-'));
+  scratch.add(directory);
+  mkdirSync(path.join(directory, 'a'));
+  const parentID = 'ses_parent';
+  let answer: Record<string, unknown> = {};
+  let child = '';
+  const calls: string[] = [];
+  const call = async (name: string, args: Record<string, unknown>) => {
+    calls.push(name);
+    if (name === 'dispatch_ready') return { offers: calls.includes('claim') ? [] : [{ taskId: 'a', launchId: 'a', offerId: 'a', claim: 'exact' }] };
+    if (name === 'claim') return { status: 200, runner: 'opencode', launchId: 'a', token: 'token-a', native: { coordinator: parentID }, model: 'mock/worker', worktree: path.join(directory, 'a'), opencode: { permissionRules: { '*': 'deny' } }, brief: {} };
+    if (name === 'dispatch_receipt') {
+      if (args.operation === 'begin') return { action: 'spawn' };
+      child = String(args.workerRef);
+      return { action: 'observe', workerRef: child };
+    }
+    if (name === 'native_child_status') return { state: 'live', native: { coordinator: parentID, child } };
+    if (name === 'release') return answer;
+    return {};
+  };
+  const error = { name: 'APIError', data: { statusCode: 429, message: 'Rate limit reached. Please try again in 20s' } };
+  const session = {
+    create: vi.fn(async ({ query, body }) => ({ data: { id: 'ses_a', directory: query.directory, ...body } })),
+    promptAsync: vi.fn(), abort: vi.fn(),
+    messages: async () => ({ data: [
+      { info: { sessionID: 'ses_a', role: 'user', id: 'prompt' }, parts: [] },
+      { info: { sessionID: 'ses_a', parentID: 'prompt', role: 'assistant', time: { completed: 1 }, error, modelID: 'worker', providerID: 'mock' }, parts: [] },
+    ] }),
+  };
+  const client = { session, provider: { list: async () => ({ data: { connected: ['mock'], all: [{ id: 'mock', models: { worker: {} } }] } }) } };
+  const dispatcher = createDispatcher({ client, operator: { call }, directory, parentID, capacity: 1, warn: vi.fn() });
+  await dispatcher.tick();
+  await dispatcher.tick();
+  await dispatcher.tick();
+  expect(calls.filter((n) => n === 'release')).toHaveLength(2);
+  answer = { limit: { pool: 'opencode', resetAt: 1 } };
+  await dispatcher.tick();
+  await dispatcher.tick();
+  expect(calls.filter((n) => n === 'release')).toHaveLength(3);
 });

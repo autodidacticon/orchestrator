@@ -35,6 +35,7 @@ async function runWorkflow(args: Record<string, unknown>, claimer: (workerId: st
       per[id] = (per[id] ?? 0) + 1;
       return claimer(id, per[id]!, prompt);
     }
+    if (opts.label.startsWith('begin ')) return { status: 200, action: 'spawn' };
     if (opts.label.startsWith('release ')) return '200';
     logs.push(`[agent ${opts.label}]`);
     return { taskId: opts.label.split(' ')[2], outcome: 'submitted', summary: 's' };

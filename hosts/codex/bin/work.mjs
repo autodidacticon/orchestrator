@@ -37,6 +37,7 @@ import {
   OWNERSHIP_READS,
   ownershipDetail,
   ownershipOf,
+  startVerdict,
   PACKAGE_NAME,
   packageModules,
   parseWorkArgs,
@@ -202,11 +203,16 @@ export async function runWork(opts, mods) {
       return 'refused';
     }
     // INVARIANT: the pool is rechecked here, after all setup and directly before the process exists; an older daemon that does not answer the receipt leaves the claim as the authorization.
-    const gate = await http('POST', `/v1/launches/${c.launchId}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${c.token}` }).catch(() => undefined);
-    if (gate?.status === 200 && gate.body?.action === 'hold') {
-      log(`${workerId}: ${c.taskId} held: its pool ran out after the claim; the launch went back uncharged`);
+    const gate = startVerdict(await http('POST', `/v1/launches/${c.launchId}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${c.token}` }).catch(() => undefined));
+    if (gate !== 'start') {
       await adapter.cleanup?.(launch);
-      return 'limited';
+      if (gate === 'hold') {
+        log(`${workerId}: ${c.taskId} held: its pool ran out after the claim; the launch went back uncharged`);
+        return 'limited';
+      }
+      log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; handing the launch back`);
+      await release(c, `${kind} was not started: the daemon did not confirm that the launch may start`, false);
+      return 'unconfirmed';
     }
     const logFile = path.join(orchDir, `${kind}-work.log`);
     const out = createWriteStream(logFile, { flags: 'a' });

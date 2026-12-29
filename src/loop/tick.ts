@@ -446,7 +446,6 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
       await removeOrRetryLater(o, launch);
     }
   }
-  const holds = activeHolds(o.store, o.now());
   // INVARIANT: a launch that has not started and draws from a held pool returns to unstarted before admission counts slots and scopes, so a held pool costs nothing else and its work re-enters normal admission at the reset.
   for (const l of o.store.listLaunches({ status: ['claimable', 'preparing', 'launching'] })) {
     if (!o.releaseHeldLaunch(l)) continue;
@@ -458,6 +457,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
     }
     await removeOrRetryLater(o, l);
   }
+  const holds = activeHolds(o.store, o.now());
   const g = o.graph();
   const overlay = o.overlay();
   let running = 0;
@@ -494,10 +494,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
     })
     .filter((id) => o.config.prepareCommand === undefined || prepareRetryDue(o.store, id, retryNow))
     // A task whose pool is exhausted takes no capacity and defers nothing until the pool's reset. See specs/scheduling-policy "Provider limit pools".
-    .filter((id) => {
-      const sel = o.selectionFor(id);
-      return !o.limitHold(sel.runner, sel.model, holds);
-    });
+    .filter((id) => !o.routeHold(id, holds));
   const admission = admit(resumables, candidates, {
     graph: g,
     overlay,

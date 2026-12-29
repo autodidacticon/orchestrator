@@ -1,0 +1,51 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { markExhausted } from '../../src/limits/index.js';
+import { makeSlice, type SliceHarness } from './harness.js';
+
+// See specs/scheduling-policy "Provider limit pools": a remote worker's typed provider-limit release is an uncharged outcome only with the launch's ownership proof.
+
+let h: SliceHarness | undefined;
+afterEach(async () => {
+  await h?.cleanup();
+  h = undefined;
+});
+
+const post = async (route: string, body: Record<string, unknown>, headers: Record<string, string> = {}) => {
+  const res = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+};
+
+describe('a claimed remote launch that fails on a provider limit', () => {
+  it('is released uncharged and holds its pool only when the release carries the launch token', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    expect(claim.status).toBe(200);
+    const launchId = String(claim.body['launchId']);
+    h.store.setKv(`dispatch.owner.${launchId}`, 'w1');
+    const limit = { detail: 'usage limit reached', resetAfterMs: 120_000 };
+    const refused = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'limit', limit });
+    expect(refused.status).toBe(403);
+    expect(h.orch.limitPools()).toEqual([]);
+    const accepted = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'limit', limit }, { 'x-orch-launch-token': String(claim.body['token']) });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body).toMatchObject({ limit: { pool: 'claude-code' } });
+    expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(h.orch.limitPools()).toMatchObject([{ name: 'claude-code', held: 1 }]);
+  });
+});
+
+describe('a first start withheld by a held pool', () => {
+  it('returns the context its claim consumed, so the next attempt still sees the prior failure', async () => {
+    h = await makeSlice({ graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000 } } });
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { priorFailure: { kind: 'checkFailed' }, verifierOutput: 'FAIL test_x' } });
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    expect(claim.status).toBe(200);
+    expect(h.orch.entry('T1').carry).toBeUndefined();
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.orch.now() + 600_000, reason: 'usage limit reached' }, h.orch.now());
+    const begin = await post(`/v1/launches/${claim.body['launchId']}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${claim.body['token']}` });
+    expect(begin.body).toMatchObject({ action: 'hold' });
+    expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' }, carry: { priorFailure: { kind: 'checkFailed' }, verifierOutput: 'FAIL test_x' } });
+  });
+});

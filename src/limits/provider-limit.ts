@@ -75,9 +75,10 @@ export function limitFailureOf(raw: unknown): LimitFailure | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const o = raw as Record<string, unknown>;
   const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
-  const resetAt = num(o['resetAt']);
-  const resetAfterMs = num(o['resetAfterMs']);
   const detail = typeof o['detail'] === 'string' ? o['detail'].trim().slice(0, MAX_DETAIL) : '';
+  const named = num(o['resetAt']) === undefined && num(o['resetAfterMs']) === undefined ? parseLimitReset(detail) : {};
+  const resetAt = num(o['resetAt']) ?? named.resetAt;
+  const resetAfterMs = num(o['resetAfterMs']) ?? named.resetAfterMs;
   if (!detail && resetAt === undefined && resetAfterMs === undefined) return undefined;
   return {
     reason: 'providerLimit',

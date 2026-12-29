@@ -129,15 +129,20 @@ export function remoteBrief(core: OrchestratorCore, launch: Launch, extra: Pick<
   return { briefMarkdown: markdown, briefJson: json as unknown as Record<string, unknown> };
 }
 
+/** Remove a withheld launch's worktree; one that cannot be removed now is retried by the tick like any other left behind. */
+async function removeWorktree(core: OrchestratorCore, launch: Launch): Promise<void> {
+  if ((await core.workspace.remove(launch).catch(() => false)) === false) core.queueRemoval(launch.launchId);
+}
+
 /** Spawn a prepared launch: launching -> process -> live with a pid. */
 export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promise<Launch> {
   const { store, runner } = core;
   const { launchId, taskId } = launch;
   store.updateLaunch(launchId, { status: 'launching' });
   await store.durable();
-  // INVARIANT: checked after the flush, the last await before the process starts: a worker release may have exhausted the pool meanwhile, and nothing spawns on a held pool.
+  // INVARIANT: checked after the flush so a worker release that exhausted the pool meanwhile is seen; the runner checks again at the process boundary, after its own setup, and refuses there.
   if (core.releaseHeldLaunch(launch)) {
-    await core.workspace.remove(launch).catch(() => undefined);
+    await removeWorktree(core, launch);
     return store.getLaunch(launchId) ?? launch;
   }
   crashPoint('launch.afterWorktree');
@@ -156,7 +161,7 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
     started = await runner.spawn(launch, core.agentEnv(launch), () => !core.launchHeld(launch));
   } catch (err) {
     if (!(err instanceof StartRefused) || !core.withholdLaunch(launch)) throw err;
-    await core.workspace.remove(launch).catch(() => undefined);
+    await removeWorktree(core, launch);
     return store.getLaunch(launchId) ?? launch;
   }
   const { pid, shimAnnounces } = started;

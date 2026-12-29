@@ -72,8 +72,7 @@ function terminalErrorOf(line: string): string | undefined {
   if (!line.startsWith('{')) return undefined;
   try {
     const parsed = JSON.parse(line) as Record<string, unknown>;
-    if (parsed['is_error'] === true && typeof parsed['result'] === 'string') return parsed['result'];
-    return typeof parsed['error'] === 'string' ? parsed['error'] : undefined;
+    return parsed['type'] === 'result' && parsed['is_error'] === true && typeof parsed['result'] === 'string' ? parsed['result'] : undefined;
   } catch {
     return undefined;
   }
