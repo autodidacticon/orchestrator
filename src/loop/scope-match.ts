@@ -115,6 +115,11 @@ function compile(glob: string): Automaton {
     cur = next;
     return next;
   };
+  /** An alternative that ends in a shared directory state leads to its group's join once, however many alternatives share it. */
+  const leadTo = (from: number, to: number): void => {
+    const out = eps[from] as number[];
+    if (out[out.length - 1] !== to) out.push(to);
+  };
   const loop = (test: (c: string) => boolean): void => {
     const next = add();
     (eps[cur] as number[]).push(next);
@@ -122,6 +127,14 @@ function compile(glob: string): Automaton {
     cur = next;
   };
 
+  const endsWithSlash = (open: number): boolean => {
+    const starts = alts.get(open) as number[];
+    return starts.every((a, k) => {
+      const end = k + 1 < starts.length ? (starts[k + 1] as number) - 1 : (pairs.get(open) as number);
+      return end > a && glob[end - 1] === '/';
+    });
+  };
+  const sharedDirectories = new Map<string, { first: number; end: number }>();
   const startMemo = new Map<number, boolean>();
   /** Whether a segment begins at `at`, looking out through the brace groups that begin there. Each answer is kept, so every position is resolved once. */
   const segmentStart = (at: number): boolean => {
@@ -137,6 +150,10 @@ function compile(glob: string): Automaton {
       chain.push(pos);
       if (pos === 0 || glob[pos - 1] === '/') {
         answer = true;
+        break;
+      }
+      if (glob[pos - 1] === '}' && groupOf.has(pos - 1)) {
+        answer = endsWithSlash(groupOf.get(pos - 1) as number);
         break;
       }
       if (glob[pos - 1] === '{' && pairs.has(pos - 1)) pos -= 1;
@@ -223,16 +240,21 @@ function compile(glob: string): Automaton {
         loop(anyChar);
         i += 1;
       } else {
-        const first = add();
-        const inner = add();
-        const separator = add();
-        const end = add();
-        (eps[cur] as number[]).push(first, boundary);
-        (edges[first] as Edge[]).push({ test: notSlash, to: inner });
-        (edges[inner] as Edge[]).push({ test: notSlash, to: inner }, { test: slash, to: separator });
-        (edges[separator] as Edge[]).push({ test: notSlash, to: inner });
-        (eps[inner] as number[]).push(end);
-        cur = end;
+        const key = `${boundary}:${top?.join}`;
+        let directories = sharedDirectories.get(key);
+        if (!directories) {
+          const first = add();
+          const inner = add();
+          const separator = add();
+          const end = add();
+          (edges[first] as Edge[]).push({ test: notSlash, to: inner });
+          (edges[inner] as Edge[]).push({ test: notSlash, to: inner }, { test: slash, to: separator });
+          (edges[separator] as Edge[]).push({ test: notSlash, to: inner });
+          (eps[inner] as number[]).push(end);
+          sharedDirectories.set(key, (directories = { first, end }));
+        }
+        (eps[cur] as number[]).push(directories.first, boundary);
+        cur = directories.end;
         i += 1;
       }
     } else if (ch === '*') loop(notSlash);
@@ -244,13 +266,13 @@ function compile(glob: string): Automaton {
       (eps[cur] as number[]).push(alt);
       cur = alt;
     } else if (top && ch === '}' && groupOf.has(i)) {
-      (eps[cur] as number[]).push(top.join);
+      leadTo(cur, top.join);
       cur = top.join;
       frames.pop();
     } else if (top && ch === ',' && groupOf.has(i)) {
       const alt = add();
       (eps[top.entry] as number[]).push(alt);
-      (eps[cur] as number[]).push(top.join);
+      leadTo(cur, top.join);
       cur = alt;
     } else {
       const next = step((c) => c === ch);

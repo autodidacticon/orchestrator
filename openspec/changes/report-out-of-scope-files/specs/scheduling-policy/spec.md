@@ -30,3 +30,7 @@ A file path relative to the repository root SHALL match a scope glob when the wh
 #### Scenario: Many brace groups
 - **WHEN** a glob holds thirty consecutive `{a,b}` groups
 - **THEN** a file matches exactly when its path begins with thirty letters, each `a` or `b`, and the answer comes at once, without expanding the alternatives
+
+#### Scenario: Double star beside a brace group
+- **WHEN** the scope is `src/{api/,ui/}**/leaf`, or `src/{**,api}/leaf`
+- **THEN** `**` is a whole segment, so `src/api/leaf` and `src/ui/a/b/leaf` match, `src/leaf` matches the second, and `src/apix/leaf` does not match the first; a `**` glued to a group whose alternatives do not all end or begin at a slash is read as `*`
