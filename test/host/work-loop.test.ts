@@ -51,6 +51,11 @@ if (brief.task.opencodeMode === 'locked') {
   process.stderr.write(readFileSync(${JSON.stringify(path.join(events, 'K2.err'))}, 'utf8'));
   process.exit(1);
 }
+if (brief.task.opencodeMode === 'limited') {
+  process.stdout.write(JSON.stringify({ type: 'step_start', part: {} }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'Rate limit reached. Please try again in 600s' } } }) + '\\n');
+  process.exit(1);
+}
 // hang: the first launch of the task never writes and never exits (a provider stream error, ORC-79); later launches run normally.
 const hung = path.join(process.env.FAKE_OPENCODE_CAPTURE, 'hung-' + brief.taskId);
 if (brief.task.opencodeMode === 'hang' && !existsSync(hung)) {
@@ -226,6 +231,23 @@ describe('work loop --runner opencode (work.mjs, fake opencode on PATH)', () => 
     expect(result.runner).toBe('opencode');
     expect(result.outcomes.map((o) => o.result)).toEqual(['contended', 'contended']);
   }, 90_000);
+
+  it('a release the daemon confirms as a provider limit holds the pool and does not count toward --max-failures', async () => {
+    h = await makeSlice({ graph: one(', opencodeMode: limited'), config: opencodePull });
+    await h.waitFor(() => h!.store.listLaunches({ status: 'claimable' }).length === 1);
+    const loop = startLoop(h, binDir(h), ['--runner', 'opencode', '--workers', '1', '--run-tag', 'lm', '--max-failures', '1', '--idle-exit-ms', '1500']);
+    const timer = setInterval(() => void h?.orch.tick(), 100);
+    try {
+      await h.waitFor(() => h!.orch.limitPools().length === 1, 20_000);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(child?.exitCode, loop.stderr()).toBeNull();
+      expect(loop.stderr()).not.toMatch(/launches in a row ended without/);
+      expect(h.orch.limitPools()).toMatchObject([{ name: 'opencode' }]);
+      expect(h.orch.entry('T1').attempts ?? 0).toBe(0);
+    } finally {
+      clearInterval(timer);
+    }
+  }, 60_000);
 
   it('against a daemon with no opencode launches, --runner opencode exits by the idle rule naming opencode', async () => {
     h = await makeSlice({ graph: one(), config: { runner: { mode: 'pull', kind: 'codex' } } });

@@ -564,7 +564,7 @@ A death the runner diagnoses as `providerLimit` (a rate or usage limit of the pr
 - **THEN** its `launch.failed` event carries `charged: false`, `pool` and `resetAt`, and `attempts` stays 0
 
 ### Requirement: Provider limit death returns the task to unstarted
-On a `providerLimit` death the task SHALL return to `unstarted` through the `released` transition with `reason: providerLimit` and `attempts` unchanged, and the next brief SHALL carry the death as its prior failure. A log line SHALL read as a limit only when it names a limit and reads as an error; a more specific diagnosis such as `authFailed` SHALL stand.
+On a `providerLimit` death the task SHALL return to `unstarted` through the `released` transition with `reason: providerLimit` and `attempts` unchanged; a spawned launch's next brief SHALL carry the death as its prior failure, a worker's release SHALL NOT. The diagnosis SHALL be the run's terminal error from its runner's own error output, never an earlier line the agent recovered from; a specific diagnosis such as `authFailed` SHALL stand.
 
 #### Scenario: The task is launched again after the reset
 - **WHEN** a `providerLimit` death marked the pool exhausted for 60 seconds

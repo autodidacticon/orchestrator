@@ -54,16 +54,33 @@ export interface LimitFailure {
   resetAfterMs?: number;
 }
 
-/** The limit a worker reports on release: only a well-formed `{ detail?, resetAt?, resetAfterMs? }` counts, anything else is no limit. */
+/** The longest a single limit report may hold a pool; a reset further out is read as a malformed time. */
+export const MAX_LIMIT_HOLD_MS = 30 * 24 * 3_600_000;
+
+/**
+ * When the pool a limit failure exhausted resets: the time the log or worker named when it lies ahead of `now` and
+ * within `MAX_LIMIT_HOLD_MS`, else `now` plus `defaultMs`, so no report can store a time that breaks date formatting.
+ */
+export function limitResetAt(failure: Pick<LimitFailure, 'resetAt' | 'resetAfterMs'>, now: number, defaultMs: number): number {
+  const named = failure.resetAt ?? (failure.resetAfterMs === undefined ? undefined : now + failure.resetAfterMs);
+  return named !== undefined && Number.isFinite(named) && named > now && named - now <= MAX_LIMIT_HOLD_MS ? Math.round(named) : now + defaultMs;
+}
+
+/**
+ * The limit a worker reports on release: an object with a non-empty `detail` or a finite non-negative `resetAt` or
+ * `resetAfterMs`. Anything else, an empty object included, is no limit.
+ */
 export function limitFailureOf(raw: unknown): LimitFailure | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const o = raw as Record<string, unknown>;
   const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
   const resetAt = num(o['resetAt']);
   const resetAfterMs = num(o['resetAfterMs']);
+  const detail = typeof o['detail'] === 'string' ? o['detail'].trim().slice(0, MAX_DETAIL) : '';
+  if (!detail && resetAt === undefined && resetAfterMs === undefined) return undefined;
   return {
     reason: 'providerLimit',
-    detail: typeof o['detail'] === 'string' ? o['detail'].slice(0, MAX_DETAIL) : 'provider limit reported by the worker',
+    detail: detail || 'provider limit reported by the worker',
     ...(resetAt !== undefined ? { resetAt } : {}),
     ...(resetAfterMs !== undefined ? { resetAfterMs } : {}),
   };

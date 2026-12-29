@@ -52,7 +52,7 @@ export type NegotiationCode =
   | 'disallowedTarget'
   | 'workerHoldsLaunch'
   /** The launch's pool is cooling after a provider limit; see specs/scheduling-policy "Exhausted pool holds new launches". */
-  | 'poolExhausted'
+  | 'poolExhausted' | 'slotOccupied'
   | 'claimNotOwned'
   | 'profileChanged'
   | 'reserved'

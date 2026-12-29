@@ -224,6 +224,7 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
   let deniedMessage: string | undefined;
   let started = false;
   let completed = false;
+  let terminalError: string | undefined;
   for (const line of tail.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -241,20 +242,33 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
       continue;
     }
     const type = o['type'];
-    if (type === 'turn.started') started = true;
-    else if (type === 'turn.completed') completed = true;
-    else if (type === 'error') {
+    if (type === 'turn.started') {
+      started = true;
+      terminalError = undefined;
+    } else if (type === 'turn.completed') {
+      completed = true;
+      terminalError = undefined;
+    } else if (type === 'error') {
       const m = errorText(o['message']) ?? errorText(o['error']);
-      if (m) errors.push(m);
+      if (m) {
+        errors.push(m);
+        terminalError = m;
+      }
     } else if (type === 'turn.failed') {
       started = true;
       const m = errorText(o['error']) ?? errorText(o['message']);
-      if (m) errors.push(m);
+      if (m) {
+        errors.push(m);
+        terminalError = m;
+      }
     } else if (type === 'item.completed' && o['item'] && typeof o['item'] === 'object') {
       const item = o['item'] as Record<string, unknown>;
       if (item['type'] === 'error') {
         const m = errorText(item['message']) ?? errorText(item['error']);
-        if (m) errors.push(m);
+        if (m) {
+          errors.push(m);
+          terminalError = m;
+        }
       } else if (item['type'] === 'mcp_tool_call' && item['status'] === 'failed') {
         const m = errorText(item['error']) ?? str(item['result']) ?? '';
         if (APPROVAL.test(m)) refused = `${String(item['server'] ?? '')}.${String(item['tool'] ?? '')}: ${m}`;
@@ -269,16 +283,17 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
       }
     }
   }
-  const named = (texts: string[]): { reason: CodexFailureReason; detail: string } | LimitFailure | undefined => {
+  const named = (texts: string[]): { reason: CodexFailureReason; detail: string } | undefined => {
     for (const [reason, re] of [['mcpStartupFailed', MCP_STARTUP], ['unknownFlag', UNKNOWN_FLAG], ['authFailed', AUTH_FAILED], ['unknownModel', UNKNOWN_MODEL]] as const) {
       const hit = texts.find((t) => re.test(t));
       if (hit) return { reason, detail: lineOf(hit, re) };
     }
-    const limit = texts.find((t) => LIMIT.test(t));
-    return limit ? providerLimitOf(lineOf(limit, LIMIT)) : undefined;
+    return undefined;
   };
   const fromErrors = named(errors);
   if (fromErrors) return fromErrors;
+  // INVARIANT: only the error that ends the run, with no later turn, is a provider limit; a recovered 429 is not.
+  if (terminalError && LIMIT.test(terminalError)) return providerLimitOf(lineOf(terminalError, LIMIT));
   if (refused) return { reason: 'mcpApprovalRefused', detail: refused };
   if (deniedCommand) {
     return { reason: 'sandboxDenied', detail: `${deniedCommand.command}: ${lineOf(deniedCommand.output, NOT_PERMITTED)}` };
@@ -288,6 +303,8 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
   if (completed) return undefined;
   const fromStderr = named(stderr);
   if (fromStderr) return fromStderr;
+  const stderrLimit = started ? undefined : stderr.find((l) => LIMIT.test(l));
+  if (stderrLimit) return providerLimitOf(stderrLimit);
   const denied = stderr.find((l) => NOT_PERMITTED.test(l));
   if (denied) return { reason: 'sandboxDenied', detail: denied };
   if (!started) {

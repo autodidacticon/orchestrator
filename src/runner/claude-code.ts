@@ -67,6 +67,17 @@ const CLAUDE_AUTH_FAILED = /\b401\b|unauthori[sz]ed|not logged in|claude login|i
 const CLAUDE_MCP_STARTUP = /mcp server\b.*\b(failed to start|failed to connect|failed to initiali[sz]e)/i;
 const CLAUDE_PERMISSION_DENIED = /\bpermission denied\b|tool\b.*\bis not allowed\b/i;
 
+function terminalErrorOf(line: string): string | undefined {
+  if (!line.startsWith('{')) return line;
+  try {
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    if (parsed['is_error'] === true && typeof parsed['result'] === 'string') return parsed['result'];
+    return typeof parsed['error'] === 'string' ? parsed['error'] : undefined;
+  } catch {
+    return line;
+  }
+}
+
 export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReason; detail?: string } | LimitFailure | undefined {
   const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
   const lines = tail
@@ -97,8 +108,10 @@ export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReas
     const hit = candidates.find((c) => re.test(c));
     if (hit) return { reason, detail: hit.split('\n')[0]?.trim() ?? hit };
   }
-  const limit = candidates.find((c) => LIMIT.test(c));
-  return limit ? providerLimitOf(limit.split('\n').find((l) => LIMIT.test(l)) ?? limit) : undefined;
+  // INVARIANT: only the output's last line, the CLI's own error or an erroring result, is a provider limit; earlier lines are tool and agent output.
+  const lastLine = lines[lines.length - 1];
+  const terminal = lastLine === undefined ? undefined : terminalErrorOf(lastLine);
+  return terminal && LIMIT.test(terminal) ? providerLimitOf(terminal.split('\n').find((l) => LIMIT.test(l)) ?? terminal) : undefined;
 }
 
 /**

@@ -18,7 +18,7 @@ import { GraphValidationError, parseGraph } from '../graph/load.js';
 import type { Graph, GraphNode, Id } from '../graph/model.js';
 import * as q from '../graph/query.js';
 import type { GraphSource } from '../graph/source.js';
-import { limitFailureOf } from '../limits/index.js';
+import { limitFailureOf, limitResetAt } from '../limits/index.js';
 import { activeHolds, type ExhaustedPool, exhaustedPools, markExhausted, poolOf } from '../limits/index.js';
 import type { AgentRunner, RunnerFailure, TokenUsage, Usage } from '../runner/runner.js';
 import {
@@ -55,6 +55,7 @@ import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
 import { DEFAULT_AVAILABILITY_TTL_MS, type ProbeInput, probeRunner, type RunnerAvailability, RunnerAvailabilityCache } from '../runner/availability.js';
 import { DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from '../runner/command.js';
+import { waitsForSlot } from './cooling.js';
 import { runTick } from './tick.js';
 import { clearPrepareRetry, defaultPrepareRunner, pendingPrepareRetries, type PrepareJob, type PrepareRunner, startPrepareCommand, stopPrepareJobs } from '../launch/prepare.js';
 import { deriveEffects } from '../tracker/effects.js';
@@ -1543,6 +1544,8 @@ export class Orchestrator implements OrchestratorCore {
         return { status: 200, body: { launchId, action: 'observe', workerRef: receipt.workerRef } };
       }
       if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: 'reconcile' } };
+      // INVARIANT: a begin with no receipt issues a new spawn instruction; a pool exhausted since the claim withholds it, and the receipts above keep serving starts already authorized.
+      if (operation === 'begin' && this.launchHold(launch)) return { status: 200, body: { launchId, action: 'hold' } };
       if (operation === 'confirm' && !receipt) return { status: 409, body: { error: 'Begin the spawn before confirming it.' } };
       if (operation === 'confirm' && launch.worker!.native) {
         const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string, verifiedChild);
@@ -1825,7 +1828,7 @@ export class Orchestrator implements OrchestratorCore {
   private markLimitPool(launch: Launch, failure: RunnerFailure): ExhaustedPool {
     const now = this.now();
     const wait = this.config.limits.defaultResetMs ?? DEFAULT_LIMIT_RESET_MS;
-    const resetAt = failure.resetAt ?? now + (failure.resetAfterMs ?? wait);
+    const resetAt = limitResetAt(failure, now, wait);
     const target = negotiatedRecord(launch)?.target;
     const name = poolOf(this.config, target ? (target.runner as RunnerKind) : runnerOf(launch), target ? target.model : launch.model);
     const pool = markExhausted(this.store, { name, resetAt, reason: failure.detail ?? 'provider limit', launchId: launch.launchId }, now);
@@ -2651,6 +2654,7 @@ export class Orchestrator implements OrchestratorCore {
       // A launch a negotiated claim has reserved is not handed to anyone else while the reservation stands.
       const cooling = this.launchHold(latest);
       if (cooling) return refusal(409, 'poolExhausted', `launch of ${opts.taskId} is held until pool ${cooling.name} resets`, { launchId: latest.launchId, pool: cooling.name, resetAt: cooling.resetAt });
+      if (waitsForSlot(this, latest)) return refusal(409, 'slotOccupied', `launch of ${opts.taskId} waits for a free slot or scope after its pool's reset`, { launchId: latest.launchId });
       if (activeBinding(latest, this.now())) return { status: 409, body: { ok: false, code: 'reserved', reason: `launch of ${opts.taskId} is reserved by a negotiated claim`, state: latest.status, launchId: latest.launchId } };
       if (!runs(latest)) {
         return { status: 409, body: { ok: false, reason: `launch of ${opts.taskId} is for runner ${runnerOf(latest)}; this worker runs ${kinds!.join(', ')}`, runner: runnerOf(latest), launchId: latest.launchId } };
@@ -2659,7 +2663,7 @@ export class Orchestrator implements OrchestratorCore {
     } else {
       const at = this.now();
       const holds = activeHolds(this.store, at);
-      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at) && !this.launchHold(l, holds)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
+      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at) && !this.launchHold(l, holds) && !waitsForSlot(this, l)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
       if (!launch) return { status: 404, body: { error: kinds ? `nothing is claimable for runner ${kinds.join(', ')}` : 'nothing is claimable', paused: false } };
     }
     const wait = claimGated(this, launch, () => this.grantClaim(opts)); const early = wait && await wait; if (early) return early;
@@ -2674,7 +2678,7 @@ export class Orchestrator implements OrchestratorCore {
       // Recheck inside the grant: still parked and not reserved by a negotiated claim (3.2). Nothing awaits between the
       // choice above and here, so this holds in one daemon; it keeps the grant exclusive if that ever changes.
       const cur = this.store.getLaunch(launch!.launchId);
-      if (cur?.status !== 'claimable' || activeBinding(cur, now) || this.launchHold(cur)) return false;
+      if (cur?.status !== 'claimable' || activeBinding(cur, now) || this.launchHold(cur) || waitsForSlot(this, cur)) return false;
       // An expired reservation left on the row does not travel into a live exact launch; its rollback is recorded
       // here (task 3.4). It was never promoted (a promotion keeps it active), so the brief in place is the source's.
       lapsed = cur.pendingBinding;
@@ -2926,6 +2930,7 @@ export class Orchestrator implements OrchestratorCore {
     // INVARIANT: the pool a negotiated launch draws from is its bound target's, so the hold is decided here for claim, preview and recheck alike.
     const cooling = bound ? this.limitHold(bound.target.runner as RunnerKind, bound.target.model) : undefined;
     if (bound && cooling) return { ok: false, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}`, alternatives: [] };
+    if (bound && waitsForSlot(this, launch)) return { ok: false, reason: 'slotOccupied', detail: 'the pool has reset but other work holds the slot or scope', alternatives: [] };
     if (bound) return { ok: true, result: r, bound };
     if (r.outcome === 'unavailable') return { ok: false, reason: r.reason, detail: r.detail, alternatives: r.alternatives };
     return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
@@ -3115,7 +3120,7 @@ export class Orchestrator implements OrchestratorCore {
     // Working: live launches of its kinds, and its held launch whatever its kind. Its own reservation and a held launch
     // count as claimable, since the claim it is told to send answers with them: a held launch is handed back only by an
     // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
-    const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.prepareRetry.map((r) => r.taskId)];
+    const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.cooling, ...facts.prepareRetry.map((r) => r.taskId)];
     const preparingCount = recoveryOnly
       ? 0
       : negotiation.available
@@ -3470,7 +3475,7 @@ export class Orchestrator implements OrchestratorCore {
       if (retargetRefusal(cur)) return undefined;
       // Task 3.6: the target still satisfies the launch's access and the commit policy its runner is authorized for.
       if (this.constraintProblem(cur, cb)) return undefined;
-      if (this.heldBy(b.workerId) || this.limitHold(b.target.runner as RunnerKind, b.target.model)) return undefined;
+      if (this.heldBy(b.workerId) || this.limitHold(b.target.runner as RunnerKind, b.target.model) || waitsForSlot(this, cur)) return undefined;
       const entry = this.entry(cur.taskId);
       const bound = completeBinding({ ...cb, artifacts: { ...artifacts, ...(stale.length ? { removed: stale } : {}) } }, now);
       // Task 5.1: the final provenance, projected once from the frozen record and written with it.
@@ -4086,6 +4091,8 @@ export class Orchestrator implements OrchestratorCore {
     preparing: Launch[];
     prepareRetry: ReturnType<typeof pendingPrepareRetries>;
     ownership: Id[];
+    /** Ready tasks whose pool is exhausted: pending work for a worker of their kind, not idle. */
+    cooling: Id[];
     preparingByKind: Record<RunnerKind, number>;
     claimableByKind: Record<RunnerKind, number>;
     working: Launch[];
@@ -4111,7 +4118,18 @@ export class Orchestrator implements OrchestratorCore {
     const ownership = ownershipPending(this);
     for (const id of ownership) preparingByKind[this.selectionFor(id).runner] += 1;
     for (const r of prepareRetry) preparingByKind[this.selectionFor(r.taskId).runner] += 1;
-    const claimableByKind = countByKind(claimable);
+    // INVARIANT: work held by an exhausted pool is pending for its kind, never claimable and never idle: the worker waits for the reset instead of stopping.
+    const holds = activeHolds(this.store, this.now());
+    const heldClaimable = holds.size ? claimable.filter((l) => this.launchHold(l, holds)) : [];
+    for (const l of heldClaimable) preparingByKind[runnerOf(l)] += 1;
+    const cooling = holds.size
+      ? q.ready(g, o).filter((id) => {
+          const sel = this.selectionFor(id);
+          return this.limitHold(sel.runner, sel.model, holds);
+        })
+      : [];
+    for (const id of cooling) preparingByKind[this.selectionFor(id).runner] += 1;
+    const claimableByKind = countByKind(claimable.filter((l) => !heldClaimable.includes(l)));
     // Working: live launches whose task runs or waits on them, the predicate of claim(). See specs/operator-control "Work verdict: working launches".
     const working = this.store.listLaunches({ status: 'live' }).filter((l) => {
       const e = this.entry(l.taskId);
@@ -4130,7 +4148,7 @@ export class Orchestrator implements OrchestratorCore {
       openQuestions: q.openQuestions(g, o).length,
       milestonesAwaitingReview: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone').length,
     };
-    return { claimable, preparing, prepareRetry, ownership, preparingByKind, claimableByKind, working, counts, run };
+    return { claimable, preparing, prepareRetry, ownership, cooling, preparingByKind, claimableByKind, working, counts, run };
   }
 
   status(): StatusReport {

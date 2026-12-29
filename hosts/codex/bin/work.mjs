@@ -322,7 +322,7 @@ export async function runWork(opts, mods) {
     const settle = async (reason, keep, heldResult, goneResult) => {
       const limit = failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined;
       const r = await release(c, reason, keep, limit);
-      if (own === 'held' || r.status === 200) return heldResult;
+      if (own === 'held' || r.status === 200) return limit ? 'limited' : heldResult;
       if (r.status === 409 && RELEASE_GONE_REASON.test(String(r.body?.reason ?? ''))) return goneResult;
       log(`${workerId}: ${c.taskId} launch ${c.launchId.slice(0, 8)} is unconfirmed: neither status nor the release could confirm who holds it; counted as a failure`);
       return 'unconfirmed';
@@ -421,7 +421,8 @@ export async function runWork(opts, mods) {
       result = await work(workerId, body);
     }
     outcomes.push({ worker: workerId, taskId: body.taskId, launchId: body.launchId, result, ...(body.binding ? { bindingId: body.binding.bindingId, outcome: body.binding.outcome } : {}) });
-    st.failures = result === 'started' ? 0 : st.failures + 1;
+    // INVARIANT: a release the daemon confirmed as a provider limit is the pool's cooldown, not this loop's failure: it neither counts toward the stop threshold nor resets it.
+    if (result !== 'limited') st.failures = result === 'started' ? 0 : st.failures + 1;
     if (st.failures >= opts.maxFailures) {
       log(`${workerId}: ${st.failures} launches in a row ended without ${kind} running or reporting; this loop stops`);
       return 'stop';

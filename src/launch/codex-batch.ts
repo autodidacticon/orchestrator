@@ -38,6 +38,7 @@ export async function codexBatch(o: Orchestrator, attachment: string, capacity: 
   const outstanding = () => JSON.parse(o.store.getKv(pendingKey) ?? '[]') as Offer[];
   const offers = new Map([...outstanding(), ...ready.body.offers as Offer[]].map(offer => [offer.launchId, offer]));
   const batch: BatchEntry[] = [];
+  const held: string[] = [];
   for (const offer of offers.values()) {
     if (batch.length === capacity) break;
     const workerId = batchWorker(offer.launchId);
@@ -58,6 +59,7 @@ export async function codexBatch(o: Orchestrator, attachment: string, capacity: 
     o.store.transaction(() => {
       forget();
       const begun = o.dispatchReceipt(launch.launchId, launch.token, 'begin', undefined);
+      if (begun.body.action === 'hold') held.push(launch.launchId);
       if (begun.body.action !== 'spawn') return;
       o.store.setKv(key(launch.launchId), secretHash(bootstrap));
       watch(o.store, launch.launchId);
@@ -65,6 +67,7 @@ export async function codexBatch(o: Orchestrator, attachment: string, capacity: 
         effort: launch.effort, bootstrap });
     });
   }
+  for (const launchId of held) await o.release(launchId, 'Provider pool exhausted before the native spawn');
   const current = batch.filter(entry => {
     const launch = o.store.getLaunch(entry.launchId);
     return launch && o.isActiveNativeClaim(launch);

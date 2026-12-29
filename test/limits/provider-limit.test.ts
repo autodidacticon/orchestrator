@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { classifyClaudeFailure } from '../../src/runner/claude-code.js';
 import { classifyOpenCodeFailure } from '../../src/runner/opencode.js';
-import { parseLimitReset } from '../../src/limits/index.js';
+import { limitFailureOf, limitResetAt, parseLimitReset } from '../../src/limits/index.js';
 import { classifyAgyFailure } from '../../src/runner/agy.js';
 import { classifyCodexFailure } from '../../src/runner/codex.js';
 
@@ -63,5 +63,67 @@ describe('runner classifiers name a provider limit from their error channels onl
   });
   it('a more specific diagnosis stands over a limit line', () => {
     expect(classifyClaudeFailure('Error: 401 unauthorized\nrate limit error while retrying')).toMatchObject({ reason: 'authFailed' });
+  });
+});
+
+describe('only the terminal diagnostic is a provider limit', () => {
+  it('Codex: a 429 the run recovered from, then a completed turn and an unrelated error, is no limit', () => {
+    const log = [
+      '{"type":"turn.started"}',
+      '{"type":"error","message":"Rate limit exceeded: try again in 2 minutes"}',
+      '{"type":"turn.started"}',
+      '{"type":"turn.completed"}',
+      '{"type":"error","message":"tool crashed: segmentation fault"}',
+    ].join('\n');
+    expect(classifyCodexFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('Codex: a 429 followed by a completed turn and a plain exit is no limit', () => {
+    const log = ['{"type":"turn.started"}', '{"type":"error","message":"Rate limit exceeded: try again in 2 minutes"}', '{"type":"turn.started"}', '{"type":"turn.completed"}'].join('\n');
+    expect(classifyCodexFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('Codex: a 429 that ends the run is a limit', () => {
+    const log = ['{"type":"turn.started"}', '{"type":"error","message":"Rate limit exceeded: try again in 2 minutes"}'].join('\n');
+    expect(classifyCodexFailure(log)).toMatchObject({ reason: 'providerLimit', resetAfterMs: 120_000 });
+  });
+  it('OpenCode: a 429 followed by a finished step and a different error is no limit', () => {
+    const log = [
+      '{"type":"error","error":{"name":"APIError","data":{"message":"Rate limit reached. Please try again in 20s"}}}',
+      '{"type":"step_finish","part":{"reason":"stop"}}',
+      '{"type":"error","error":{"name":"UnknownError","data":{"message":"disk full"}}}',
+    ].join('\n');
+    expect(classifyOpenCodeFailure(log)).toMatchObject({ reason: 'turnFailed', detail: 'disk full' });
+  });
+  it('Claude: a limit line earlier in the output, ended by a different error result, is no limit', () => {
+    const log = ['rate limit exceeded, retrying', '{"type":"result","is_error":true,"result":"Error: tool crashed"}'].join('\n');
+    expect(classifyClaudeFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('agy: a quota error that a later step recovered from, then an unrelated error, is no limit', () => {
+    const log = [
+      '{"event":"error","message":"RESOURCE_EXHAUSTED: quota exceeded, retry after 30 seconds"}',
+      '{"event":"step_update"}',
+      '{"event":"error","message":"workspace unreadable"}',
+    ].join('\n');
+    expect(classifyAgyFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+});
+
+describe('a worker-reported limit is validated before it is stored', () => {
+  it('rejects an empty or mistyped release object', () => {
+    for (const raw of [{}, [], 'rate limit', 7, null, { detail: '   ' }, { resetAt: 'soon' }, { resetAfterMs: -5 }, { resetAt: Number.NaN }]) {
+      expect(limitFailureOf(raw)).toBeUndefined();
+    }
+  });
+  it('accepts a detail alone or a finite reset alone', () => {
+    expect(limitFailureOf({ detail: 'quota exceeded' })).toMatchObject({ reason: 'providerLimit', detail: 'quota exceeded' });
+    expect(limitFailureOf({ resetAfterMs: 5000 })).toMatchObject({ reason: 'providerLimit', resetAfterMs: 5000 });
+  });
+  it('falls back to the default hold for a reset in the past, beyond 30 days, or that overflows a date', () => {
+    const now = 1_800_000_000_000;
+    const day = 86_400_000;
+    expect(limitResetAt({ resetAt: now + 60_000 }, now, 900_000)).toBe(now + 60_000);
+    expect(limitResetAt({ resetAt: now - 1 }, now, 900_000)).toBe(now + 900_000);
+    expect(limitResetAt({ resetAfterMs: 31 * day }, now, 900_000)).toBe(now + 900_000);
+    expect(limitResetAt({ resetAt: 8.64e15 + 1 }, now, 900_000)).toBe(now + 900_000);
+    expect(new Date(limitResetAt({ resetAfterMs: Number.MAX_VALUE }, now, 900_000)).toISOString()).toBe(new Date(now + 900_000).toISOString());
   });
 });

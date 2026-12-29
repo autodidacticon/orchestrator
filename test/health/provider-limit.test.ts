@@ -161,6 +161,32 @@ describe('a pull worker that releases on a provider limit', () => {
     expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId).sort()).toEqual(['A', 'B']);
     expect((await h.orch.claim({ workerId: 'w1' })).body).toMatchObject({ taskId: 'B' });
   });
+
+  it('a cooled launch waits at the reset while another pool still holds the only slot, and is served once the slot frees', async () => {
+    const h = harness(graphOf(task('A'), task('B', 'runner: codex, model: gpt-6.2-sol, effort: medium')), { capacity: 1, ...pull });
+    await h.orch.tick();
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 30_000, reason: 'usage limit reached' }, h.now.value);
+    await h.orch.tick();
+    const b = await h.orch.claim({ workerId: 'w1', taskId: 'B' });
+    expect(b.status).toBe(200);
+    h.advance(31_000);
+    await h.orch.tick();
+    const blocked = await h.orch.claim({ workerId: 'w2', taskId: 'A' });
+    expect(blocked.status).not.toBe(200);
+    expect(h.store.listLaunches({ status: 'claimable' }).map((l) => l.taskId)).toContain('A');
+    expect((await h.orch.claim({ workerId: 'w2' })).status).not.toBe(200);
+    await h.orch.release(String(b.body['launchId']), 'gave up');
+    await h.orch.tick();
+    expect((await h.orch.claim({ workerId: 'w2', taskId: 'A' })).status).toBe(200);
+  });
+
+  it('keeps a held launch pending in the claims preview, not idle', async () => {
+    const h = harness(graphOf(task('A')), { capacity: 1, ...pull });
+    await h.orch.tick();
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 30_000, reason: 'usage limit reached' }, h.now.value);
+    const preview = await h.orch.previewClaims({ workerId: 'w1' });
+    expect(JSON.stringify(preview.body)).toContain('poolExhausted');
+  });
 });
 
 describe('status and wait digest', () => {

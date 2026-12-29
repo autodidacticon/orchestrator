@@ -280,7 +280,7 @@ The wait digest SHALL carry `profileHeld`: one entry `{ runner, missing, tasks }
 - **THEN** the digest's `profileHeld` is `[]`
 
 ### Requirement: Wait digest: limitPools
-The wait digest SHALL carry `limitPools`: one entry `{ name, resetAt, held }` per pool held by a provider limit (scheduling-policy "Provider limit pools"), in the status report's order. It SHALL be an empty list when no pool is held and when no graph is loaded.
+The wait digest SHALL carry `limitPools`: one entry `{ name, resetAt, held }` per pool held by a provider limit (scheduling-policy "Provider limit pools"), in the status report's order. It SHALL be an empty list when no pool is held; with no graph loaded it SHALL list the persisted holds with `held` 0.
 
 #### Scenario: A held pool is in the digest
 - **WHEN** a launch's limit failure holds the `claude-code` pool until a reset time

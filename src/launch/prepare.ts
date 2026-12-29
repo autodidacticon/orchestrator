@@ -3,6 +3,7 @@
  * before the launch is parked or spawned. The command's callback only records its outcome and wakes the loop; the tick
  * applies it. See specs/pull-runner "Prepare command", "Prepare failure" and "Prepare command and a task that left".
  */
+import { waitsForSlot } from '../loop/cooling.js';
 import type { Id } from '../graph/model.js';
 import type { Orchestrator } from '../loop/orchestrator.js';
 import { abandonSpawn, removeOrRetryLater } from '../loop/tick.js';
@@ -312,7 +313,7 @@ export async function spawnPreparedLaunches(o: Orchestrator): Promise<void> {
       const row = o.store.getLaunch(job.launchId);
       if (!inFlight(row) || !runsOn(o, row)) continue;
       // INVARIANT: a prepared launch on a cooling pool stays prepared and spawns after the reset.
-      if (o.launchHold(row)) continue;
+      if (o.launchHold(row) || waitsForSlot(o, row)) continue;
       o.prepareJobs.delete(job.launchId);
       o.renewLease(row);
       try {

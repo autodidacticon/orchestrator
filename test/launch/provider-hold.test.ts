@@ -41,6 +41,21 @@ describe('the final start boundary', () => {
     expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'running' } });
     expect(h.store.listLaunches({ status: 'live' })).toHaveLength(1);
   });
+
+  it('a pool that runs out while the launch row is being made durable still ends the launch before any process starts', async () => {
+    const h = harness(graphOf(task('A')));
+    await h.orch.loadGraph();
+    const launch = await prepareLaunch(h.orch, 'A');
+    const durable = h.store.durable.bind(h.store);
+    h.store.durable = async () => {
+      markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 120_000, reason: 'usage limit reached' }, h.now.value);
+      await durable();
+    };
+    const after = await spawnLaunch(h.orch, launch);
+    expect(after).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
+    expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(h.store.listLaunches({ status: 'live' })).toEqual([]);
+  });
 });
 
 describe('recovery with an exhausted pool', () => {
@@ -82,5 +97,32 @@ describe('recovery with an exhausted pool', () => {
     expect(h.store.getLaunch(launchId)).toMatchObject({ status: 'revoked' });
     expect(o.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'running' } });
     expect(o.store.listLaunches({ status: ['preparing', 'launching', 'live'] })).toHaveLength(1);
+  });
+});
+
+describe('recovery that crashes after the relaunch decision', () => {
+  it('leaves the interrupted row recoverable, and the next recovery releases it uncharged', async () => {
+    const h = harness(graphOf(task('A')));
+    await h.orch.tick();
+    const l = h.launchOf('A');
+    h.store.updateLaunch(l.launchId, { status: 'launching', pid: undefined });
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 300_000, reason: 'usage limit reached' }, h.now.value);
+    const reopen = async (): Promise<Orchestrator> => {
+      const o = new Orchestrator({ store: harnessStore(path.join(h.dir, 'store.sqlite')), config: h.orch.config, graphSource: h.source, runner: new MultiRunner(h.runners), workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+      await o.loadGraph();
+      return o;
+    };
+    const first = await reopen();
+    const remove = h.workspace.remove.bind(h.workspace);
+    h.workspace.remove = async () => {
+      h.workspace.remove = remove;
+      throw new Error('crash while removing the worktree');
+    };
+    await expect(recover(first)).rejects.toThrow('crash');
+    expect(h.store.getLaunch(l.launchId)).toMatchObject({ status: 'launching' });
+    const second = await reopen();
+    await recover(second);
+    expect(h.store.getLaunch(l.launchId)).toMatchObject({ status: 'revoked' });
+    expect(second.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
   });
 });

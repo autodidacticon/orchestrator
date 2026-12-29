@@ -112,6 +112,11 @@ export async function commitMissing(repo: string, sha: string): Promise<boolean>
  * in its written brief waits, and every other claim is served at once, so no claim is served a brief naming a lost ref.
  * See specs/crash-recovery "No brief names a lost ref".
  */
+function revokeRecovered(o: Orchestrator, launch: Launch): void {
+  o.store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: o.now(), endReason: `recovered from ${launch.status}` });
+  o.store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, o.now());
+}
+
 export async function recover(o: Orchestrator): Promise<void> {
   const settle = holdClaims(o);
   try {
@@ -168,12 +173,14 @@ async function recoverNow(o: Orchestrator): Promise<void> {
       await workspace.remove(launch);
       continue;
     }
-    // Unknown spawn status: revoke, kill by launch id, remove worktree, relaunch same attempt.
-    store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: o.now(), endReason: `recovered from ${launch.status}` });
-    store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, o.now());
+    // INVARIANT: an owned row stays recoverable until the relaunch pass revokes it next to its replacement or release, so a crash between leaves the same row for the next recovery to find.
     await runner.killByLaunchId(launch.launchId);
     await workspace.remove(launch);
-    if (owns) relaunch.push(launch);
+    if (owns) {
+      relaunch.push(launch);
+      continue;
+    }
+    revokeRecovered(o, launch);
   }
 
   // Negotiated bindings (provider-profile-equivalence 3.4) settle from their durable records before parked launches are
@@ -274,10 +281,17 @@ async function recoverNow(o: Orchestrator): Promise<void> {
 
   for (const launch of relaunch) {
     const entry = o.entry(launch.taskId);
-    if (entry.lease?.launchId !== launch.launchId || entry.status.kind !== 'running') continue;
+    const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
     // A cooling pool returns the task to admission, which starts it after the reset. See specs/scheduling-policy "Exhausted pool holds new launches".
-    if (o.launchHold(launch)) o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
-    else await startLaunch(o, launch.taskId, { sameAttempt: true });
+    if (owns && o.launchHold(launch)) {
+      store.transaction(() => {
+        o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+        revokeRecovered(o, launch);
+      });
+      continue;
+    }
+    revokeRecovered(o, launch);
+    if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true });
   }
 
   // Verifier jobs: in-flight states restart from queued; publishing is resolved by the backend's recovery hook.

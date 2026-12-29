@@ -27,6 +27,7 @@ export const HELD_EXACT_CODES = new Set(['workerHoldsLaunch', 'negotiationUnavai
 
 const STRONG_FAILURE_REASONS = new Set([
   'mcpStartupFailed',
+  'providerLimit',
   'authFailed',
   'unknownModel',
   'unknownFlag',
