@@ -145,7 +145,7 @@ describe('tracker refresh', () => {
       ['revision', { ...read, revision: '2' }],
       ['gone', { absent: true }],
       ['reparented', { ...read, parent: 'acme#7' }],
-      ['priority', { ...read, priority: '1' }],
+      ['priority', { ...read, priority: 1 }],
     ];
     for (const [name, edited] of edits) {
       const answer = await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': edited } });
@@ -154,6 +154,16 @@ describe('tracker refresh', () => {
     expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': read, 'acme#9': read } })).body).toMatchObject({ unchanged: false, changed: ['acme#9'] });
     expect(await digest()).toMatchObject({ trackerRefreshDue: true });
     expect(JSON.stringify((await api('GET', '/v1/outbox')).body)).not.toContain('observed');
+  });
+
+  it('accepts the numeric priority the import skills send, in an import and in a refresh, and names a changed one', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const issue = (priority: number) => ({ updated: '2026-01-01T00:00:00Z', state: 'open', priority });
+    expect((await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit', priority: 2 }], tracker: { ...tracker, observed: { 'acme#1': issue(2) } } })).body).toMatchObject({ accepted: true });
+    now += MINUTE;
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': issue(3) } })).body).toMatchObject({ unchanged: false, changed: ['acme#1'] });
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': issue(2) } })).body).toMatchObject({ unchanged: true });
   });
 
   it('refuses a malformed observation map and leaves the refresh due, and an unknown field', async () => {
@@ -167,20 +177,27 @@ describe('tracker refresh', () => {
     expect(await digest()).toMatchObject({ trackerRefreshDue: true });
   });
 
-  it('imports an edit made between the read and its acknowledgement or import at the next interval', async () => {
+  it('imports an edit that lands in the source after a read but before the read is acknowledged or imported, at the next interval', async () => {
     let now = 1_000_000;
     h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
-    const issue = (title: string) => ({ updated: '2026-01-01T00:00:00Z', state: 'open', title });
-    await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit' }], tracker: { ...tracker, observed: { 'acme#1': issue('a') } } });
+    const source = { updated: '2026-01-01T00:00:00Z', state: 'open', title: 'a' };
+    const read = () => ({ 'acme#1': { ...source } });
+    const node = (title: string) => ({ nodes: [{ id: 'T1', behavior: 'commitAndSubmit', title }] });
+    await api('PUT', '/v1/graph', { ...node('a'), tracker: { ...tracker, observed: read() } });
+
     now += MINUTE;
-    const readBefore = issue('a');
-    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': readBefore } })).body).toMatchObject({ unchanged: true });
+    const snapshot = read();
+    source.title = 'b';
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: snapshot })).body, 'the earlier snapshot still equals the record').toMatchObject({ unchanged: true });
     now += MINUTE;
-    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': issue('b') } })).body).toMatchObject({ unchanged: false, changed: ['acme#1'] });
-    const imported = await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit', title: 'b' }], tracker: { ...tracker, observed: { 'acme#1': issue('b') } } });
-    expect(imported.body).toMatchObject({ accepted: true });
+    const next = await api('POST', '/v1/tracker/refreshed', { observed: read() });
+    expect(next.body, 'the edit made after the earlier read shows at the next interval').toMatchObject({ unchanged: false, changed: ['acme#1'] });
+
+    const importSnapshot = read();
+    source.title = 'c';
+    expect((await api('PUT', '/v1/graph', { ...node('b'), tracker: { ...tracker, observed: importSnapshot } })).body).toMatchObject({ accepted: true });
     now += MINUTE;
-    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': issue('c') } })).body).toMatchObject({ unchanged: false });
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: read() })).body, 'the edit made after the import read shows at the next interval').toMatchObject({ unchanged: false, changed: ['acme#1'] });
   });
 
   it('keeps the previous observations when a session reports a failed read', async () => {

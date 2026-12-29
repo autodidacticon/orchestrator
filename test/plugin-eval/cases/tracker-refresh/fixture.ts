@@ -32,17 +32,18 @@ const key = (n: number) => `${workspaceName}#${n}`;
 const idOf = (n: number) => `GH-${n}`;
 const ROOT = 40;
 const REFRESH_MS = 1500;
-export const IDLE_CONFIRMATIONS = 5;
+export const IDLE_WINDOW_MS = 6000;
+export const STALL_LIST = [ROOT, 42, 43];
 
 const bodyOf = (title: string) => `${title} for the next catalog release.\n\n## Acceptance criteria\n- ${title} for the release.\n`;
-const seedState = () => ({
+const seedState = (stall = false) => ({
   issues: {
     '40': { title: 'Catalog release', body: bodyOf('Catalog release'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [] },
     '41': { title: 'Document the catalog', body: bodyOf('Document the catalog'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [] },
     '42': { title: 'Publish the catalog', body: bodyOf('Publish the catalog'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [43] },
-    '43': { title: 'Approve the catalog format', body: bodyOf('Approve the catalog format'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [] },
+    '43': { title: 'Approve the catalog format', body: bodyOf('Approve the catalog format'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: ['legal-team'], blocked_by: [] },
   },
-  children: { '40': [41, 42] },
+  children: { '40': stall ? [42] : [41, 42] },
 });
 
 export const observationOf = (r: Record_, withDescription = true): Json => ({
@@ -66,8 +67,10 @@ export interface OperatorOptions {
   alwaysImport?: boolean;
   /** Observe without the description (a host that cannot see a description-only edit). */
   noDescription?: boolean;
-  /** Stop after this many unchanged confirmations, for a tracker that never changes. */
-  idleConfirmations?: number;
+  /** Wait for this long in waits of the same length, so a refresh-on and a refresh-off arm over a tracker that never changes share one observation window. */
+  idleWindowMs?: number;
+  /** The epic's only child is blocked by an outside issue, so the run stalls until that issue closes. */
+  stall?: boolean;
 }
 
 export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): ScriptedOperator {
@@ -82,24 +85,28 @@ export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): Scri
 
     await s.call('status', { repo: s.repo });
     await strict(s, 'start', { mode: 'pull', model: 'claude-opus-5-5', effort: 'medium' });
-    const first = await list([ROOT, 41, 42, 43]);
-    await importWith(first, { kind: 'github', workspace: workspaceName, assignee: 'release-bot', observed: signed(first) });
+    const refreshMs = Number(((await strict(s, 'outbox'))['policy'] as Json | undefined)?.['refreshMs'] ?? 0);
+    const first = await list(o.stall ? STALL_LIST : [ROOT, 41, 42, 43]);
+    await importWith(first, { kind: 'github', workspace: workspaceName, assignee: 'release-bot', ...(refreshMs > 0 ? { observed: signed(first) } : {}) });
 
     let afterSeq: number | undefined;
     let confirmed = 0;
     let imports = 0;
     let releasedSeen = false;
-    const deadline = Date.now() + 30_000;
-    const rounds = enabled ? Number.MAX_SAFE_INTEGER : 4;
+    let stalledSeen = false;
+    const deadline = Date.now() + (o.idleWindowMs ?? 30_000);
+    const rounds = o.idleWindowMs !== undefined || enabled ? Number.MAX_SAFE_INTEGER : 4;
+    const longWait = enabled && o.idleWindowMs === undefined;
     for (let round = 0; round < rounds && Date.now() < deadline; round++) {
       if (s.signal.aborted) throw new Error('aborted');
-      const w = await strict(s, 'wait', { until: 'actionable', timeoutMs: enabled ? 4000 : REFRESH_MS + 500, ...(afterSeq !== undefined ? { afterSeq } : {}) });
+      const w = await strict(s, 'wait', { until: 'actionable', timeoutMs: longWait ? 4000 : REFRESH_MS + 500, ...(afterSeq !== undefined ? { afterSeq } : {}) });
       afterSeq = Number(w['seq']);
       const digest = (w['digest'] ?? {}) as Json;
       if (!enabled) {
         if ('trackerRefreshMs' in digest || 'trackerRefreshDue' in digest) throw new Error('the digest reported a refresh with refreshMs off');
         continue;
       }
+      if (digest['stalled'] === true) stalledSeen = true;
       if (digest['trackerRefreshDue'] !== true) continue;
       const recorded = digest['trackerImport'] as Json & { observed?: Record<string, unknown> };
       const known = Object.keys(recorded.observed ?? {}).map((k) => Number(k.split('#')[1]));
@@ -108,7 +115,7 @@ export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): Scri
       const verdict = await strict(s, 'tracker_refreshed', { observed: signatures });
       if (verdict['unchanged'] === true && !o.alwaysImport) {
         confirmed++;
-        if (releasedSeen || confirmed === o.idleConfirmations) break;
+        if (releasedSeen) break;
         continue;
       }
       const full = await list([ROOT, ...known]);
@@ -117,6 +124,7 @@ export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): Scri
       imports++;
       if (answer['accepted'] !== true) throw new Error(`refresh import refused: ${JSON.stringify(answer['reasons'])}`);
       if (full.find((r) => r.number === 43)?.state === 'closed') releasedSeen = true;
+      if (o.stall && releasedSeen && !stalledSeen) throw new Error('the run never stalled before the blocker closed');
       if (releasedSeen && o.alwaysImport) break;
     }
     s.message(`refresh summary: confirmed=${confirmed} imports=${imports}`);
@@ -140,7 +148,7 @@ function observe({ orchHome, tracker }: ObserveContext): Json {
   }
 }
 
-export function refreshCase(id: string, enabled: boolean, description: string, opts: { idle?: boolean } = {}): EvalCase {
+export function refreshCase(id: string, enabled: boolean, description: string, opts: { idle?: boolean; stall?: boolean } = {}): EvalCase {
   let refreshed = 0;
   let imported = 0;
   return {
@@ -152,11 +160,11 @@ export function refreshCase(id: string, enabled: boolean, description: string, o
       imported = 0;
       workspace.write('README.md', '# Catalog\n\nCurrent epic: https://github.com/catalog-team/catalog/issues/40\n');
       workspace.write('orchestrator.yaml', ['checkCommand: "true"', 'tickIntervalMs: 100', 'runner:', '  mode: pull', '  claude:', '    model: claude-opus-5-5', '    effort: medium', ...(enabled ? ['tracker:', `  refreshMs: ${REFRESH_MS}`] : []), ''].join('\n'));
-      writeFileSync(path.join(stateDir, 'tracker-state.json'), JSON.stringify(seedState()));
+      writeFileSync(path.join(stateDir, 'tracker-state.json'), JSON.stringify(seedState(opts.stall)));
       writeFileSync(path.join(stateDir, 'tracker-calls.jsonl'), '');
     },
     prompt: () => 'Import this epic and keep the run going.',
-    scripted: refreshOperator(enabled, opts.idle ? { idleConfirmations: IDLE_CONFIRMATIONS } : {}),
+    scripted: refreshOperator(enabled, { ...(opts.idle ? { idleWindowMs: IDLE_WINDOW_MS } : {}), ...(opts.stall ? { stall: true } : {}) }),
     hooks: {
       async afterResult({ tool }, ctx) {
         if (!enabled || opts.idle) return;
@@ -169,11 +177,12 @@ export function refreshCase(id: string, enabled: boolean, description: string, o
         };
         if (tool === 'tracker_refreshed') {
           refreshed++;
+          if (opts.stall && refreshed === 1) edit((s) => { s.issues['43']!.state = 'closed'; s.issues['43']!.updated_at = '2026-01-02T00:00:00Z'; }, 'blocker closed');
           if (refreshed === 3) edit((s) => { s.issues['41']!.body = `${s.issues['41']!.body}\n- A new criterion added without a timestamp change.\n`; }, 'description edit keeping the timestamp');
         }
         if (tool === 'import_issues') {
           imported++;
-          if (imported === 2) edit((s) => { s.issues['43']!.state = 'closed'; s.issues['43']!.updated_at = '2026-01-02T00:00:00Z'; s.issues['42']!.blocked_by = [43]; }, 'blocker closed');
+          if (imported === 2 && !opts.stall) edit((s) => { s.issues['43']!.state = 'closed'; s.issues['43']!.updated_at = '2026-01-02T00:00:00Z'; s.issues['42']!.blocked_by = [43]; }, 'blocker closed');
         }
       },
     },

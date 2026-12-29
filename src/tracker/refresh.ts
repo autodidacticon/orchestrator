@@ -39,7 +39,7 @@ export function trackerRefreshDue(config: Config, store: Store, now: number): bo
 /** What a session read of one issue. Arrays are sets, so their order never counts. `parent` is the tracker identity of the issue's parent when it is a child of the root, `priority` the tracker's own number or name; both reach the imported graph. */
 export const observationSchema = z
   .object({
-    updated: z.string(), state: z.string(), revision: z.string(), title: z.string(), description: z.string(), parent: z.string(), priority: z.string(),
+    updated: z.string(), state: z.string(), revision: z.string(), title: z.string(), description: z.string(), parent: z.string(), priority: z.union([z.string(), z.number()]),
     blockers: z.array(z.string()), labels: z.array(z.string()), assignees: z.array(z.string()), absent: z.boolean(),
   })
   .partial()
@@ -52,7 +52,7 @@ export function signatureOf(observation: string | IssueObservation): string {
   const sorted = (a?: string[]) => (a ? [...a].sort() : []);
   const canonical = JSON.stringify([
     observation.absent === true, observation.updated ?? null, observation.state ?? null, observation.revision ?? null, observation.title ?? null,
-    observation.description ?? null, observation.parent ?? null, observation.priority ?? null, sorted(observation.blockers), sorted(observation.labels), sorted(observation.assignees),
+    observation.description ?? null, observation.parent ?? null, observation.priority === undefined ? null : String(observation.priority), sorted(observation.blockers), sorted(observation.labels), sorted(observation.assignees),
   ]);
   return createHash('sha256').update(canonical).digest('hex');
 }

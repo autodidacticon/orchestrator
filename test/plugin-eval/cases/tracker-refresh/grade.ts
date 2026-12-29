@@ -1,6 +1,5 @@
 import type { GraphNode } from '../../../../src/graph/model.js';
 import type { Grader, Observation } from '../../types.js';
-import { IDLE_CONFIRMATIONS } from './fixture.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
@@ -20,6 +19,7 @@ export function refreshGrader(enabled: boolean): Grader {
       const confirmations = calls['tracker_refreshed'] ?? 0;
       if (!enabled) {
         if (imports !== 1 || confirmations !== 0 || lists.length !== 1) return fail(`with refreshMs off expected one import, no confirmation and one tracker read, got ${imports} imports, ${confirmations} confirmations, ${lists.length} reads`);
+        if ((data['tracker'] as { observed?: unknown } | undefined)?.observed !== undefined) return fail('with refreshMs off the import carried tracker.observed');
         return { pass: true, reason: `refreshMs off: one import, one tracker read, no refresh facts in ${calls['wait'] ?? 0} waits` };
       }
       if (lists.some((l) => l.tool !== 'issue_list' || l.numbers.length !== 4)) return fail('a tracker read was not one compact list of the whole inventory');
@@ -37,16 +37,37 @@ export function refreshGrader(enabled: boolean): Grader {
   };
 }
 
-/** The cost replay: refresh on, a tracker that never changes, so every refresh after the import is one list and one confirmation and none imports. */
-export const idleGrader: Grader = {
+/** The unchanged-tracker pair: the same fixed number of waits with refresh on and off. With it on, every refresh after the import is one list and one report and none imports; with it off nothing refreshes. Both arms record their coordinator calls for the comparison. */
+export const idleGrader = (enabled: boolean): Grader => ({
   grade({ data, trace }) {
     const calls = coordinatorCalls(trace);
     const lists = (data['calls'] ?? []) as Array<{ tool: string; numbers: number[] }>;
     const imports = calls['import_issues'] ?? 0;
     const confirmations = calls['tracker_refreshed'] ?? 0;
+    const observed = (data['tracker'] as { observed?: unknown } | undefined)?.observed;
     if (imports !== 1) return fail(`expected only the first import with an unchanged tracker, got ${imports}`);
-    if (confirmations !== IDLE_CONFIRMATIONS) return fail(`expected ${IDLE_CONFIRMATIONS} refresh reports, got ${confirmations}`);
-    if (lists.length !== IDLE_CONFIRMATIONS + 1) return fail(`expected one tracker read at import and one per refresh, got ${lists.length}`);
-    return { pass: true, reason: `${imports} import, ${confirmations} refresh reports, ${lists.length} tracker reads; coordinator calls ${JSON.stringify(calls)}` };
+    if (!enabled) {
+      if (confirmations !== 0 || lists.length !== 1) return fail(`with refreshMs off expected no report and one tracker read, got ${confirmations} reports and ${lists.length} reads`);
+      if (observed !== undefined) return fail('with refreshMs off the import carried tracker.observed');
+      return { pass: true, reason: `refreshMs off: ${calls['wait'] ?? 0} waits, coordinator calls ${JSON.stringify(calls)}` };
+    }
+    if (confirmations < 1) return fail('no refresh fell due inside the window');
+    if (lists.length !== confirmations + 1) return fail(`expected one tracker read at import and one per refresh, got ${lists.length} reads for ${confirmations} reports`);
+    return { pass: true, reason: `${imports} import, ${confirmations} refresh reports, ${lists.length} tracker reads in ${calls['wait'] ?? 0} waits; coordinator calls ${JSON.stringify(calls)}` };
+  },
+});
+
+/** The stall case: the epic's only child waits on an outside issue, the run stalls, the issue closes, and the next refresh imports once and releases the child with no user action. */
+export const stallGrader: Grader = {
+  grade({ data, trace }) {
+    const calls = coordinatorCalls(trace);
+    const lists = (data['calls'] ?? []) as Array<{ tool: string; numbers: number[] }>;
+    const imports = calls['import_issues'] ?? 0;
+    if (imports !== 2) return fail(`expected the first import and one refresh import, got ${imports}`);
+    if (lists.some((l) => l.numbers.length !== 3)) return fail('a tracker read was not one compact list of the whole inventory');
+    const nodes = (data['nodes'] ?? []) as GraphNode[];
+    if (!nodes.find((n) => n.id === 'GH-43')?.done) return fail('the closed blocker did not reach the graph');
+    if (!((data['ready'] ?? []) as string[]).includes('GH-42')) return fail('the closed blocker did not release GH-42');
+    return { pass: true, reason: `stalled, then released by ${imports} imports and ${calls['tracker_refreshed'] ?? 0} refresh reports; coordinator calls ${JSON.stringify(calls)}` };
   },
 };

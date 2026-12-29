@@ -15,5 +15,6 @@
 - [x] 3.1 Slice tests: default off, due after the interval, wake, done without import, closed blocker releases dependents, refused reload names `depsChangedStarted` and restarts the interval.
 - [x] 3.2 Journey tests through a scripted reference host against an in-memory tracker: off, unchanged, closed blocker, one `payloadChanged`, one refusal report per set, failed reads.
 - [x] 3.3 Plugin-eval case `tracker-refresh`: a fixture GitHub tracker with call counters, an operator that applies the run skill's section 2d through the installed plugin's tools, the disabled and unchanged call counts, a timestamp-tie edit, a closed blocker, and the idle replay's coordinator calls.
-- [x] 3.3b Plugin-eval case `tracker-refresh-idle`: refresh on with an unchanged tracker, one import and one list and one report per refresh; a host that imports every time is rejected.
+- [x] 3.3b Plugin-eval cases `tracker-refresh-idle` and `tracker-refresh-idle-off`: the same window over an unchanged tracker with refresh on and off; on makes one import and one list and one report per refresh and a host that imports every time is rejected, off sends no observations.
+- [x] 3.3c Plugin-eval case `tracker-refresh-stall`: a run stalled on an outside blocker is released by the refresh when it closes.
 - [ ] 3.4 Not done: the same case with a live Codex operator, which is the only way to measure tokens.

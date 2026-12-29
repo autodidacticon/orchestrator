@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import idleCase from './cases/tracker-refresh-idle/case.js';
+import idleOffCase from './cases/tracker-refresh-idle-off/case.js';
+import stallCase from './cases/tracker-refresh-stall/case.js';
 import offCase from './cases/tracker-refresh-off/case.js';
 import enabledCase from './cases/tracker-refresh/case.js';
 import { refreshOperator } from './cases/tracker-refresh/fixture.js';
@@ -28,13 +30,23 @@ describe('tracker refresh through the installed plugin', () => {
     expect(record.cleanup.ok).toBe(true);
   }, 120_000);
 
-  it('with refreshMs on and a tracker that never changes: one import, then one list and one report per refresh, and no further import', async () => {
+  it('with refreshMs on and a tracker that never changes: one import, then one list and one report per refresh inside the same window as the refresh-off arm', async () => {
     const record = await attempt(idleCase.id);
     expect(record.outcome, record.reason).toBe('passed');
   }, 120_000);
 
+  it('with refreshMs off over the same window and the same unchanged tracker: one import, no refresh, no observations sent', async () => {
+    const record = await attempt(idleOffCase.id);
+    expect(record.outcome, record.reason).toBe('passed');
+  }, 120_000);
+
+  it('releases a run stalled on an outside blocker when it closes, with no user action', async () => {
+    const record = await attempt(stallCase.id);
+    expect(record.outcome, record.reason).toBe('passed');
+  }, 120_000);
+
   it('rejects a host that imports at every refresh of an unchanged tracker', async () => {
-    const record = await attempt(idleCase.id, refreshOperator(true, { alwaysImport: true, idleConfirmations: 5 }));
+    const record = await attempt(idleCase.id, refreshOperator(true, { alwaysImport: true, idleWindowMs: 6000 }));
     expect(record.outcome).toBe('failed');
   }, 120_000);
 
