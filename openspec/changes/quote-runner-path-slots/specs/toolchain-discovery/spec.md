@@ -15,6 +15,14 @@ Every runner template's path slots (`{brief}`, `{briefJson}`, `{mcpConfig}`, `{w
 - **WHEN** a template has a here document whose body holds a lone `"` or `'`, writes `run\ #1` or a line continuation before a `#`, and reads the brief with `"$(cat "{brief}")"`, for a worktree whose path holds a space and a quote
 - **THEN** every slot after them gets the quotes the shell reads there, each argument is the path or the brief exactly, and a slot in a here document body reaches its program as the path
 
+#### Scenario: Template with a `#` in a parameter default
+- **WHEN** a template writes `: ${LABEL:-release #1}; agent < "{brief}" {worktree}` for a worktree whose path holds a space and a quote
+- **THEN** the agent reads the brief on stdin and gets the worktree as one argument
+
 #### Scenario: Ordinary path
 - **WHEN** every character of a worktree's path is a letter, a digit or one of `_@%+=:,./-`
 - **THEN** the composed command is the template with the paths pasted in as written
+
+#### Scenario: Template neither shell parses
+- **WHEN** a template is not valid POSIX sh or bash, such as `prog "{worktree}" {worktree} (`
+- **THEN** every slot is filled with its value as written, as before path slots were words

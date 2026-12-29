@@ -6,7 +6,7 @@
  */
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
-import { arithmeticEnd, backtickEnd, type Heredoc, heredocOperator, heredocsEnd, substitutionEnd } from './shell-patterns.js';
+import { type SlotContext, slotContexts } from './slot-context.js';
 
 export const ALLOWED_TOOLS_SLOT = '{allowedTools}';
 export const MODEL_SLOT = '{model}';
@@ -94,143 +94,74 @@ export function shellWord(word: string): ShellWord {
 /** The characters a word may hold and still stay one word unquoted, as Python's `shlex.quote` leaves them. */
 const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
-/** Where a slot stands: `heredoc` is an expanded here document body, `literal` one whose delimiter is quoted. */
-type QuoteState = 'unquoted' | 'single' | 'double' | 'comment' | 'heredoc' | 'literal';
-
-function fillWord(word: string, state: QuoteState): string {
-  switch (state) {
+/** `word` escaped for the quotes it stands in, then for each backquoted command around it, which removes one backslash before a backslash, a backquote and `$`. */
+function fillWord(word: string, { quote, backquotes }: SlotContext): string {
+  if (quote === 'as-written') return word;
+  let filled: string;
+  switch (quote) {
     case 'single':
-      return word.replace(/'/g, `'\\''`);
+      filled = word.replace(/'/g, `'\\''`);
+      break;
+    case 'ansi':
+      filled = word.replace(/[\\']/g, '\\$&');
+      break;
     case 'double':
-      return word.replace(/[\\"$`]/g, '\\$&');
+      filled = word.replace(/[\\"$`]/g, '\\$&');
+      break;
     case 'heredoc':
-      return word.replace(/[\\$`]/g, '\\$&');
-    case 'literal':
-      return word;
+      filled = word.replace(/[\\$`]/g, '\\$&');
+      break;
+    case 'heredoc-literal':
+      filled = word;
+      break;
     case 'unquoted':
-    case 'comment':
-      return SHELL_SAFE_WORD.test(word) ? word : shQuote(word);
+      filled = SHELL_SAFE_WORD.test(word) ? word : shQuote(word);
+      break;
   }
+  for (let i = 0; i < backquotes; i++) filled = filled.replace(/[\\`$]/g, '\\$&');
+  return filled;
 }
-
-/** `text` with each slot's value as written, as a here document's delimiter needs: the shell matches it as text. */
-function asWritten(text: string, vars: Readonly<Record<string, SlotValue>>): string {
-  return text.replace(/\{(\w+)\}/g, (slot, name: string) => {
-    const value = Object.hasOwn(vars, name) ? vars[name] : undefined;
-    return value === undefined ? slot : typeof value === 'string' ? value : value.word;
-  });
-}
-
-/** A backquoted command loses one backslash before a backslash, a backquote and `$` before its shell reads it. */
-function backquoted(filled: string): string {
-  return filled.replace(/[\\`$]/g, '\\$&');
-}
-
-const SLOT = /\{(\w+)\}/y;
-/** The characters that end a word, so a `#` after one starts a comment. */
-const ENDS_A_WORD = /[ \t\n;&|()<>]/;
 
 /**
  * Fill a template's `{name}` slots from `vars`; a slot with no value is left as written. Every runner and the remote
  * worker loop (src/worker/loop.ts) compose their command through this one function. See specs/worker-pool "Agent command".
  *
  * A string value is pasted as written. A `ShellWord` reaches `/bin/sh` as one word whatever its characters, escaped for
- * the quotes the slot stands in: unquoted it is single-quoted unless every character is shell-safe (so an ordinary path
- * composes exactly as before); inside double quotes a backslash, `"`, `$` and a backquote are escaped; inside single
- * quotes each `'` closes, escapes and reopens the quote; in a here document body a backslash, `$` and a backquote are
- * escaped, or nothing when its delimiter is quoted; in a here document's delimiter, which the shell matches as text, the
- * value is pasted as written on both of its lines. A template may therefore write `{brief}`, `"{brief}"` or
- * `'{brief}'`. The template is read as POSIX sh reads it: quotes, backslash escapes and line continuations, `#`
- * comments, here documents, `$((...))` arithmetic, which ends at its own closing parentheses, and `$(...)` and
- * backquoted commands, whose text starts unquoted for the shell they run in and whose end `substitutionEnd` finds past
- * case patterns, comments, here document bodies, arithmetic and nested commands. A slot inside a string
- * another shell reads, such as `sh -c "..."`, is escaped for this template's quotes only.
- * See specs/toolchain-discovery "Path slots reach the shell as one word".
+ * the quotes the slot stands in, as the shell parser in `slotContexts` reads the template once the string values are
+ * pasted: unquoted it is single-quoted unless every character is shell-safe (so an ordinary path composes exactly as
+ * before); inside double quotes a backslash, `"`, `$` and a backquote are escaped; inside single quotes each `'` closes,
+ * escapes and reopens the quote; in a here document body a backslash, `$` and a backquote are escaped, or nothing when
+ * its delimiter is quoted; inside a backquoted command each of those escapes is escaped once more. In a comment or a
+ * here document's delimiter, which the shell matches as text on both of its lines, the value is pasted as written, as
+ * every value is in a template the parser reads as neither POSIX sh nor bash. A template may therefore write
+ * `{brief}`, `"{brief}"` or `'{brief}'`. A slot inside a string another shell reads, such as `sh -c "..."`, is escaped
+ * for this template's quotes only. See specs/toolchain-discovery "Path slots reach the shell as one word".
  */
 export function substitute(template: string, vars: Readonly<Record<string, SlotValue>>): string {
-  return fill(template, vars, 'unquoted', (filled) => filled);
-}
-
-/** `substitute` for `text` read from `start`; `layer` escapes a filled word for the backquotes around `text`. */
-function fill(text: string, vars: Readonly<Record<string, SlotValue>>, start: QuoteState, layer: (filled: string) => string): string {
-  let out = '';
-  let state = start;
-  let wordStart = true;
-  let heredocs: Heredoc[] = [];
-  let i = 0;
-  while (i < text.length) {
-    const ch = text[i]!;
-    const next = text[i + 1];
-    if (ch === '{') {
-      SLOT.lastIndex = i;
-      const m = SLOT.exec(text);
-      const value = m && Object.hasOwn(vars, m[1]!) ? vars[m[1]!] : undefined;
-      if (m && value !== undefined) {
-        const filled = typeof value === 'string' ? value : layer(fillWord(value.word, state));
-        if (filled) wordStart = ENDS_A_WORD.test(filled.at(-1)!);
-        out += filled;
-        i += m[0].length;
-        continue;
-      }
+  const words: Array<{ readonly start: number; readonly end: number; readonly word: string }> = [];
+  let text = '';
+  let copied = 0;
+  for (const m of template.matchAll(/\{(\w+)\}/g)) {
+    const value = Object.hasOwn(vars, m[1]!) ? vars[m[1]!] : undefined;
+    if (value === undefined) continue;
+    text += template.slice(copied, m.index);
+    if (typeof value === 'string') text += value;
+    else {
+      words.push({ start: text.length, end: text.length + m[0].length, word: value.word });
+      text += m[0];
     }
-    const expands = state === 'unquoted' || state === 'double' || state === 'heredoc';
-    if (expands && ch === '\\' && next !== undefined && next !== '{') {
-      if (next !== '\n') wordStart = false;
-      out += ch + next;
-      i += 2;
-      continue;
-    }
-    if (expands && (ch === '`' || (ch === '$' && next === '('))) {
-      const backquote = ch === '`';
-      const arithmetic = !backquote && text[i + 2] === '(';
-      const open = backquote ? 1 : 2;
-      const end = backquote ? backtickEnd(text, i + 1) : arithmetic ? arithmeticEnd(text, i + 3) : substitutionEnd(text, i + 2);
-      const close = end > i + open && text[end - 1] === (backquote ? '`' : ')') ? end - 1 : end;
-      const inner = backquote ? (filled: string) => layer(backquoted(filled)) : layer;
-      out += text.slice(i, i + open) + fill(text.slice(i + open, close), vars, 'unquoted', inner) + text.slice(close, end);
-      wordStart = false;
-      i = end;
-      continue;
-    }
-    if (state === 'unquoted' && ch === '<' && next === '<') {
-      const { doc, end } = heredocOperator(text, i);
-      if (doc) heredocs.push(doc);
-      out += asWritten(text.slice(i, end), vars);
-      wordStart = false;
-      i = end;
-      continue;
-    }
-    if (ch === '\n' && heredocs.length && (state === 'unquoted' || state === 'comment')) {
-      out += ch;
-      i++;
-      for (const doc of heredocs) {
-        const end = heredocsEnd(text, i, [doc]);
-        const lastLine = Math.max(i, text.lastIndexOf('\n', end - 2) + 1);
-        const line = text.slice(lastLine, end).replace(/\n$/, '');
-        const bodyEnd = (doc.strip ? line.replace(/^\t+/, '') : line) === doc.word ? lastLine : end;
-        out += fill(text.slice(i, bodyEnd), vars, doc.quoted ? 'literal' : 'heredoc', layer) + asWritten(text.slice(bodyEnd, end), vars);
-        i = end;
-      }
-      heredocs = [];
-      state = 'unquoted';
-      wordStart = true;
-      continue;
-    }
-    if (state === 'unquoted') {
-      if (ch === "'") state = 'single';
-      else if (ch === '"') state = 'double';
-      else if (ch === '#' && wordStart) state = 'comment';
-      wordStart = ENDS_A_WORD.test(ch);
-    } else if ((state === 'single' && ch === "'") || (state === 'double' && ch === '"')) {
-      state = 'unquoted';
-    } else if (state === 'comment' && ch === '\n') {
-      state = 'unquoted';
-      wordStart = true;
-    }
-    out += ch;
-    i++;
+    copied = m.index + m[0].length;
   }
-  return out;
+  text += template.slice(copied);
+  if (!words.length) return text;
+  const contextAt = slotContexts(text);
+  let out = '';
+  let at = 0;
+  for (const { start, end, word } of words) {
+    out += text.slice(at, start) + (contextAt ? fillWord(word, contextAt(start, end)) : word);
+    at = end;
+  }
+  return out + text.slice(at);
 }
 
 /** The slots every template gets from the launch alone: paths under `.orchestrator/` as shell words, ids, model, and effort. */

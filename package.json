@@ -54,6 +54,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
     "pg": "^8.23.1",
+    "sh-syntax": "^0.8.7",
     "yaml": "^2.6.0",
     "zod": "^3.24.0"
   },
