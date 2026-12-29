@@ -11,12 +11,11 @@ import { health, listRuns, startDaemon, stopDaemon } from '../../src/runs/lifecy
 import { parseSetFlags } from '../../src/runs/resolve.js';
 import { readConfigJson, runPaths } from '../../src/runs/runDir.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
-import { gitIn, makeRepo, makeSlice, scriptedAgent, single, tsxLoader, type SliceHarness } from './harness.js';
+import { gitIn, makeRepo, makeSlice, scriptedCommand, single, type SliceHarness } from './harness.js';
 
 let h: SliceHarness | undefined;
 let dirs: string[] = [];
 let env: NodeJS.ProcessEnv | undefined;
-const scripted = `node --import ${tsxLoader} ${scriptedAgent} {briefJson}`;
 
 afterEach(async () => {
   await h?.cleanup();
@@ -325,7 +324,7 @@ describe('orchestrator-ctl config', () => {
   it('GET /v1/config, config.json and config.resolved carry the limit leaves under budgets and health', async () => {
     env = { ...process.env, ORCH_HOME: fresh('orch-limits-home-') };
     const repo = realpathSync(makeRepo(fresh('orch-limits-repo-')));
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\nhealth:\n  stuckFailAfterMs: 1800000\n`);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\nhealth:\n  stuckFailAfterMs: 1800000\n`);
     const paths = runPaths(repo, env);
     const started = await startDaemon({ repo, env, overrides: { budgets: { maxLaunchMs: 10_800_000 } } });
     const leaves = {
@@ -350,7 +349,7 @@ describe('orchestrator-ctl config', () => {
   it('start accepts --set runnerKind=opencode and reports the opencode leaves with their sources', async () => {
     env = { ...process.env, ORCH_HOME: fresh('orch-kind-home-') };
     const repo = realpathSync(makeRepo(fresh('orch-kind-repo-')));
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\n`);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\n`);
     const started = await startDaemon({ repo, env, overrides: parseSetFlags(['runnerKind=opencode']) });
     const status = await http(started.url, 'GET', '/v1/status');
     expect(status.body['config']).toMatchObject({
@@ -363,7 +362,7 @@ describe('orchestrator-ctl config', () => {
   it('start accepts --set runnerKind=codex and the dotted codex keys', async () => {
     env = { ...process.env, ORCH_HOME: fresh('orch-kind-home-') };
     const repo = realpathSync(makeRepo(fresh('orch-kind-repo-')));
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\n`);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\n`);
     const overrides = parseSetFlags(['runnerKind=codex', 'codex.model=gpt-6-pro', 'codex.sandbox=read-only', 'effort=ultra']);
     expect(overrides).toEqual({ runnerKind: 'codex', codex: { model: 'gpt-6-pro', sandbox: 'read-only', effort: 'ultra' } });
     const started = await startDaemon({ repo, env, overrides });
@@ -376,7 +375,7 @@ describe('orchestrator-ctl config', () => {
     env = { ...process.env, ORCH_HOME: fresh('orch-kind-home-') };
     for (const value of [true, false]) {
       const repo = realpathSync(makeRepo(fresh('orch-kind-repo-')));
-      writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\nrunner: { codex: { networkAccess: ${!value} } }\n`);
+      writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\nrunner: { codex: { networkAccess: ${!value} } }\n`);
       const overrides = parseSetFlags(['runnerKind=codex', `codex.networkAccess=${value}`]);
       expect(overrides).toEqual({ runnerKind: 'codex', codex: { networkAccess: value } });
       const started = await startDaemon({ repo, env, overrides });
@@ -456,14 +455,14 @@ describe('the daemon resolves, records, and pins', () => {
     mkdirSync(paths.runDir, { recursive: true });
     writeFileSync(paths.graphPath, 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit, description: d, acceptanceCriteria: [a] }\n');
     // A bad selector is refused before any daemon is spawned; a good one becomes a `--set` flag. See specs/operator-control "Start arguments".
-    await expect(startDaemon({ repo, env, overrides: { runnerCommand: scripted, effort: 'huge' as never } })).rejects.toThrow(/effort/);
-    const first = await startDaemon({ repo, env, overrides: { runnerCommand: scripted, model: 'claude-sonnet-5-5' } });
+    await expect(startDaemon({ repo, env, overrides: { runnerCommand: scriptedCommand, effort: 'huge' as never } })).rejects.toThrow(/effort/);
+    const first = await startDaemon({ repo, env, overrides: { runnerCommand: scriptedCommand, model: 'claude-sonnet-5-5' } });
     expect(first.started).toBe(true);
     expect(first.config?.model).toEqual({ value: 'claude-sonnet-5-5', source: 'argument', applied: false });
     expect(first.config?.effort).toEqual({ value: 'medium', source: 'default', applied: false });
     expect(first.config?.checkCommand).toEqual({ value: 'make test', source: 'detected' });
     expect(first.config?.integrationBranch).toEqual({ value: 'main', source: 'detected' });
-    expect(first.config?.runnerCommand).toEqual({ value: scripted, source: 'argument' });
+    expect(first.config?.runnerCommand).toEqual({ value: scriptedCommand, source: 'argument' });
     expect(first.config?.allowedTools).toMatchObject({ applied: false, parts: { detected: ['Bash(make:*)'] } });
     expect(first.toolchain).toMatchObject({ kinds: ['make'], manifests: ['Makefile'], checkCommand: 'make test' });
     expect(first.needsConfig).toEqual([]);
@@ -492,7 +491,7 @@ describe('the daemon resolves, records, and pins', () => {
     expect(second.config?.model).toEqual({ value: 'claude-sonnet-5-5', source: 'argument', applied: false });
     expect(second.started).toBe(true);
     expect(second.config?.capacity).toEqual({ value: 3, source: 'argument' });
-    expect(second.config?.runnerCommand).toEqual({ value: scripted, source: 'argument' });
+    expect(second.config?.runnerCommand).toEqual({ value: scriptedCommand, source: 'argument' });
     await stopDaemon({ repo, env });
 
     // origin/HEAD re-pointed and another branch checked out: the pin wins silently.
@@ -511,14 +510,14 @@ describe('the daemon resolves, records, and pins', () => {
     expect(log).toContain('fresh run directory');
     const fourth = await startDaemon({ repo, env });
     expect(fourth.config?.integrationBranch).toEqual({ value: 'main', source: 'pinned' });
-    expect(readConfigJson(paths.runDir)?.overrides).toEqual({ runnerCommand: scripted, capacity: 3, claude: { model: 'claude-sonnet-5-5' } });
+    expect(readConfigJson(paths.runDir)?.overrides).toEqual({ runnerCommand: scriptedCommand, capacity: 3, claude: { model: 'claude-sonnet-5-5' } });
     await stopDaemon({ repo, env });
   }, 180_000);
 
   it('the file naming another branch on an untouched run re-pins it with a new baselineHead', async () => {
     env = { ...process.env, ORCH_HOME: fresh('orch-pin-home-') };
     const repo = realpathSync(makeRepo(fresh('orch-pin-repo-')));
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\n`);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\n`);
     const paths = runPaths(repo, env);
     const first = await startDaemon({ repo, env });
     expect(first.config?.integrationBranch).toEqual({ value: 'main', source: 'detected' });
@@ -530,7 +529,7 @@ describe('the daemon resolves, records, and pins', () => {
     gitIn(repo, 'add', '.');
     gitIn(repo, 'commit', '-q', '-m', 'dev');
     gitIn(repo, 'checkout', '-q', 'main');
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\nintegrationBranch: develop\n`);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\nintegrationBranch: develop\n`);
     const second = await startDaemon({ repo, env });
     expect(second.config?.integrationBranch).toEqual({ value: 'develop', source: 'file' });
     await stopDaemon({ repo, env });
@@ -545,7 +544,7 @@ describe('the daemon resolves, records, and pins', () => {
   it('selects codex through the route and a namespaced start argument, records the codex leaves, and refuses an unknown kind or an effort the kind lacks', async () => {
     env = { ...process.env, ORCH_HOME: fresh('orch-kind-home-') };
     const repo = realpathSync(makeRepo(fresh('orch-kind-repo-')));
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\n`);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\n`);
     const paths = runPaths(repo, env);
     const first = await startDaemon({ repo, env, overrides: { codex: { model: 'gpt-6-pro' } } });
     expect(first.config?.runnerKind).toEqual({ value: 'claude-code', source: 'default' });
@@ -573,7 +572,7 @@ describe('the daemon resolves, records, and pins', () => {
   it('selects opencode in the file, resolves its defaults, takes the dotted opencode keys at start and a provider/model through the route, and refuses one for claude-code', async () => {
     env = { ...process.env, ORCH_HOME: fresh('orch-oc-home-') };
     const repo = realpathSync(makeRepo(fresh('orch-oc-repo-')));
-    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: "${scripted}"\ncheckCommand: "true"\nrunner:\n  kind: opencode\n`);
+    writeFileSync(path.join(repo, 'orchestrator.yaml'), `runnerCommand: ${JSON.stringify(scriptedCommand)}\ncheckCommand: "true"\nrunner:\n  kind: opencode\n`);
     const paths = runPaths(repo, env);
     const plain = await startDaemon({ repo, env });
     expect(plain.config?.runnerKind).toEqual({ value: 'opencode', source: 'file' });

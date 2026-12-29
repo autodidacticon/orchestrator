@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { agentFailuresFile, fakeCodexCommand, loopDiagnostics, makeSlice, type SliceHarness, tsxLoader } from '../slice/harness.js';
+import { agentFailuresFile, fakeCodexCommand, loopDiagnostics, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from '../slice/harness.js';
 // @ts-expect-error a plain .mjs host script without type declarations
 import { authHeaders, ownershipOf, RELEASE_GONE_REASON, usableStatus } from '../../hosts/codex/bin/work.mjs';
 
@@ -73,7 +73,7 @@ function binDir(h: SliceHarness): string {
   const dir = path.join(h.dir, 'bin');
   mkdirSync(dir, { recursive: true });
   writeFileSync(path.join(dir, 'fake-opencode.mjs'), FAKE);
-  writeFileSync(path.join(dir, 'opencode'), `#!/bin/sh\nexec node --import ${tsxLoader} ${path.join(dir, 'fake-opencode.mjs')} "$@"\n`, { mode: 0o755 });
+  writeFileSync(path.join(dir, 'opencode'), `#!/bin/sh\nexec ${tsxCommand(path.join(dir, 'fake-opencode.mjs'))} "$@"\n`, { mode: 0o755 });
   return dir;
 }
 

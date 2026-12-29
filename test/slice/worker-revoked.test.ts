@@ -12,7 +12,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runWorkerLoop, type WorkerSettings } from '../../src/worker/loop.js';
-import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
+import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
@@ -175,8 +175,8 @@ async function oneTask(config: ReturnType<typeof remoteRun> | ((bare: string) =>
   return { f, h, agentDir, pid, launch: () => h.store.listLaunches({ taskId: 'T1' })[0]! };
 }
 
-const slowCommand = (agentDir: string, steps: string[] = []) => `SLOW_AGENT_DIR=${agentDir} node --import ${tsxLoader} ${slowAgent} ${steps.join(' ')}`;
-const lingerCommand = (agentDir: string, print = false) => `LINGER_AGENT_DIR=${agentDir} node --import ${tsxLoader} ${lingerAgent}${print ? ' print' : ''}`;
+const slowCommand = (agentDir: string, steps: string[] = []) => `SLOW_AGENT_DIR=${agentDir} ${tsxCommand(slowAgent)} ${steps.join(' ')}`;
+const lingerCommand = (agentDir: string, print = false) => `LINGER_AGENT_DIR=${agentDir} ${tsxCommand(lingerAgent)}${print ? ' print' : ''}`;
 
 /** Tick the daemon every 200 ms until `pred` holds. */
 async function tickUntil(h: SliceHarness, pred: () => boolean, what: string, timeoutMs = 30_000): Promise<void> {

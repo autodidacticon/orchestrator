@@ -11,7 +11,7 @@ import { promisify } from 'node:util';
 import { listRuns, startDaemon, stopDaemon } from '../../src/runs/lifecycle.js';
 import { runPaths } from '../../src/runs/runDir.js';
 import { pidAlive } from '../../src/runner/subprocess.js';
-import { freePort, gitIn, makeRepo, scriptedAgent, tsxLoader } from './harness.js';
+import { freePort, gitIn, makeRepo, scriptedCommand, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const entry = path.resolve(here, '../../src/operator/mcp.ts');
@@ -205,7 +205,7 @@ describe('operator MCP server', () => {
     dirs.push(home, base);
     const repo = realpathSync(makeRepo(base));
     writeFileSync(path.join(repo, 'orchestrator.yaml'), [
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'runner: { mode: spawn }',
       'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'retryWindowMs: 5000', 'capacity: 2',
     ].join('\n'));
@@ -383,7 +383,7 @@ describe('operator MCP server', () => {
     dirs.push(home, base);
     const repo = realpathSync(makeRepo(base));
     writeFileSync(path.join(repo, 'orchestrator.yaml'), [
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'runner: { mode: spawn }',
       'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'capacity: 2',
     ].join('\n'));
@@ -407,7 +407,7 @@ describe('operator MCP server', () => {
     dirs.push(home, base);
     const repo = realpathSync(makeRepo(base));
     writeFileSync(path.join(repo, 'orchestrator.yaml'), [
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'runner: { mode: spawn }',
       'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'capacity: 1',
       'budgets: { maxLaunchMs: 600000 }',
@@ -870,7 +870,7 @@ describe('operator MCP server', () => {
     dirs.push(home, base);
     const repo = realpathSync(makeRepo(base));
     writeFileSync(path.join(repo, 'orchestrator.yaml'), [
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'runner: { mode: spawn }',
       'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'retryWindowMs: 5000', 'capacity: 2',
     ].join('\n'));
@@ -921,7 +921,7 @@ describe('operator MCP server', () => {
     dirs.push(home, base);
     const repo = realpathSync(makeRepo(base));
     writeFileSync(path.join(repo, 'orchestrator.yaml'), [
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'runner: { mode: spawn }',
       'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'retryWindowMs: 5000', 'capacity: 3',
     ].join('\n'));
@@ -970,7 +970,7 @@ describe('operator MCP server', () => {
     dirs.push(home, base);
     const repo = realpathSync(makeRepo(base));
     writeFileSync(path.join(repo, 'orchestrator.yaml'), [
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'runner: { mode: spawn }',
       'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'retryWindowMs: 5000', 'capacity: 2',
       'health:', '  stuckAfterMs: 1500', '  stuckFailAfterMs: 0',

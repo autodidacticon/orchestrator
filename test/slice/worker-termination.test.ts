@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { runWorkerLoop, workerSettings } from '../../src/worker/loop.js';
-import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
+import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
@@ -130,7 +130,7 @@ async function startCase(steps: string[], env: Record<string, string> = {}): Pro
   const w = startLoop(h, {
     POD_NAME: 'w-1',
     ORCH_WORKER_AGENT: 'command',
-    ORCH_WORKER_COMMAND: `node --import ${tsxLoader} ${slowAgent} ${steps.join(' ')}`,
+    ORCH_WORKER_COMMAND: `${tsxCommand(slowAgent)} ${steps.join(' ')}`,
     ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
     SLOW_AGENT_DIR: agentDir,
     // The agent's own variable reaches it only through the runner allowlist (GH-36).

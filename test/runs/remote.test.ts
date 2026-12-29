@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isLoopbackUrl, listRuns, remoteDaemonUrl, reviveDaemon, startDaemon, stopDaemon } from '../../src/runs/lifecycle.js';
 import { runPaths } from '../../src/runs/runDir.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
-import { makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { makeRepo, scriptedCommand } from '../slice/harness.js';
 
 let dirs: string[] = [];
 let env: NodeJS.ProcessEnv | undefined;
@@ -20,7 +20,7 @@ function fresh(): string {
 /** A run whose daemon crashed: a store and no exit record, so revival would start a daemon. */
 function crashedRun(): { repo: string; runDir: string } {
   const repo = realpathSync(makeRepo(fresh()));
-  writeFileSync(path.join(repo, 'orchestrator.yaml'), [`runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`, 'checkCommand: "true"', 'tickIntervalMs: 150'].join('\n') + '\n');
+  writeFileSync(path.join(repo, 'orchestrator.yaml'), [`runnerCommand: ${JSON.stringify(scriptedCommand)}`, 'checkCommand: "true"', 'tickIntervalMs: 150'].join('\n') + '\n');
   const runDir = runPaths(repo, env).runDir;
   mkdirSync(runDir, { recursive: true });
   new SqliteStore(path.join(runDir, 'store.sqlite')).close();

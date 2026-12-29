@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { TOOL_NAMES } from '../../src/operator/mcp-server.js';
 import { listRuns, stopDaemon } from '../../src/runs/lifecycle.js';
-import { gitIn, makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { gitIn, makeRepo, scriptedCommand } from '../slice/harness.js';
 
 const enabled = process.env['ORCH_E2E_CODEX_OPERATOR'] === '1';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -106,7 +106,7 @@ describe.skipIf(!enabled)('e2e with Codex as the operator', () => {
     const base = mkdtempSync(path.join(tmpdir(), 'orch-codex-op-repo-'));
     const repo = realpathSync(makeRepo(base));
     writeFileSync(path.join(repo, 'orchestrator.yaml'), [
-      `runnerCommand: "node --import ${tsxLoader} ${scriptedAgent} {briefJson}"`,
+      `runnerCommand: ${JSON.stringify(scriptedCommand)}`,
       'checkCommand: "true"', 'tickIntervalMs: 150', 'leaseTtlMs: 60000', 'retryWindowMs: 5000', 'capacity: 2',
     ].join('\n'));
     gitIn(repo, 'add', 'orchestrator.yaml');

@@ -20,7 +20,7 @@ import { listRuns, stopDaemon } from '../../src/runs/lifecycle.js';
 import { pidAlive } from '../../src/runner/subprocess.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import { FakeTracker } from '../slice/fake-tracker.js';
-import { makeRepo, scriptedAgent, tsxLoader } from '../slice/harness.js';
+import { makeRepo, scriptedAgent, tsxCommand } from '../slice/harness.js';
 import type { PluginIdentity, Revision } from './install.js';
 import type { EvalCase, FixtureServer, Grader, HookContext, Observation, Outcome, ResultEvent, TraceEntry, TraceSource, TrackerFixture, TrackerIssueView, TrackerMutation, Usage, Workspace } from './types.js';
 import { runPrelude } from './prelude.js';
@@ -415,7 +415,7 @@ export async function runAttempt(opts: AttemptOptions): Promise<AttemptRecord> {
   // The scripted-worker wrapper: logs its pid, then runs test/agents/scripted.ts in-process.
   const agent = path.join(toolsDir, 'agent.mjs');
   writeFileSync(agent, `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(pidlog)}, process.pid + ' ' + Date.now() + '\\n');\nawait import(${JSON.stringify(pathToFileURL(scriptedAgent).href)});\n`);
-  const scriptedRunnerCommand = `node --import ${tsxLoader} ${agent} {briefJson}`;
+  const scriptedRunnerCommand = `${tsxCommand(agent)} {briefJson}`;
 
   const abort = new AbortController();
   let outcome: Outcome = 'error';
