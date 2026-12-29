@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { OPENSPEC_CHANGE_RULE } from '../../src/brief/compose.js';
 import { recover } from '../../src/launch/recovery.js';
-import { shQuote } from '../../src/runner/agy.js';
+import { shQuote } from '../../src/runner/command.js';
 import { DEFAULT_OPENCODE_COMMAND, OpenCodeRunner } from '../../src/runner/opencode.js';
 import { pidAlive } from '../../src/runner/subprocess.js';
 import { commitTrailers } from '../../src/workspace/git.js';

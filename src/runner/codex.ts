@@ -10,7 +10,7 @@ import path from 'node:path';
 import { TOOL_NAMES } from '../agent/mcp-shim.js';
 import type { Launch } from '../state/store.js';
 import type { CodexSandbox } from './selection.js';
-import { DEFAULT_CODEX_COMMAND } from './command.js';
+import { DEFAULT_CODEX_COMMAND, shellWord } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
 import { formatEnvFile, isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
@@ -124,7 +124,7 @@ export interface CodexCommandPolicy {
 export function composeCodexCommand(launch: Pick<Launch, 'worktree' | 'launchId' | 'taskId' | 'model' | 'effort'>, policy: CodexCommandPolicy): string {
   return substitute(policy.template ?? DEFAULT_CODEX_COMMAND, {
     ...fixedSlots(launch),
-    ...(policy.brief ? { brief: policy.brief } : {}),
+    ...(policy.brief ? { brief: shellWord(policy.brief) } : {}),
     allowedTools: '',
     ...codexSlots(launch, policy.settings, policy.maxWaitMs, policy.shim),
   });

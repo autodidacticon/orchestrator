@@ -20,7 +20,7 @@ import {
   resolveAgySelection,
   UnsupportedAgySelectionError,
 } from './agy-parse.js';
-import { DEFAULT_AGY_COMMAND, fixedSlots, substitute } from './command.js';
+import { DEFAULT_AGY_COMMAND, fixedSlots, shellWord, substitute } from './command.js';
 import type { RunnerFailure, Usage } from './runner.js';
 import type { CommitPolicy, Effort } from './selection.js';
 import { bashPatterns, checkCommandPatterns } from './shell-patterns.js';
@@ -81,11 +81,6 @@ export function agyScratchPaths(worktree: string, launchId: string): AgyScratchP
     envFile: path.join(stateDir, 'shim.env'),
     briefFile: path.join(stateDir, 'brief.jsonl'),
   };
-}
-
-/** Shell single-quote a string safely for `/bin/sh -c`. */
-export function shQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 /** Per-tool MCP timeout in seconds, above `ceil(maxWaitMs / 1000)` with a 60 s margin (`3660` at default 1 h). */
@@ -311,9 +306,9 @@ export function composeAgyCommand(
     effort: selection.effective.effort ?? '',
     agyEffort: selection.effective.effortArg,
     printTimeout,
-    agyAddDir: shQuote(policy.paths.addDir),
-    agySettings: shQuote(policy.settingsJson),
-    agyBrief: shQuote(policy.paths.briefFile),
+    agyAddDir: shellWord(policy.paths.addDir),
+    agySettings: shellWord(policy.settingsJson),
+    agyBrief: shellWord(policy.paths.briefFile),
   });
 }
 

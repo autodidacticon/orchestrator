@@ -6,6 +6,7 @@
  */
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
+import { type SlotContext, slotContexts } from './slot-context.js';
 
 export const ALLOWED_TOOLS_SLOT = '{allowedTools}';
 export const MODEL_SLOT = '{model}';
@@ -73,24 +74,127 @@ export function quoteRules(rules: readonly string[]): string {
   return rules.map((r) => `"${r}"`).join(' ');
 }
 
+/** Shell single-quote a string safely for `/bin/sh -c`. */
+export function shQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A slot value the shell must receive as one word, such as a path: `substitute` escapes it for where the slot stands. */
+export interface ShellWord {
+  readonly word: string;
+}
+
+/** A slot's value: a shell fragment pasted as written (an option list, a flag, a validated token), or one word. */
+export type SlotValue = string | ShellWord;
+
+export function shellWord(word: string): ShellWord {
+  return { word };
+}
+
+/** The characters a word may hold and still stay one word unquoted, as Python's `shlex.quote` leaves them. */
+const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/**
+ * `c` as `printf` writes it, for a `${...}` word in double quotes or a here document, where no escape means the same to
+ * bash 3.2 and dash: bash reads a quote character there as the start of a quoted string and dash reads it as itself, and
+ * bash keeps the backslash of `\}`, the escape a `}` needs there not to end the word.
+ */
+function printed(c: string): string {
+  return `$(printf \\\\${c.charCodeAt(0).toString(8).padStart(3, '0')})`;
+}
+
+/** `word` escaped for the quotes it stands in, then for each backquoted command around it, which removes one backslash before a backslash, a backquote and `$`. */
+function fillWord(word: string, { quote, backquotes }: SlotContext): string {
+  if (quote === 'as-written') return word;
+  let filled: string;
+  switch (quote) {
+    case 'single':
+      filled = word.replace(/'/g, `'\\''`);
+      break;
+    case 'ansi':
+      filled = word.replace(/[\\']/g, '\\$&');
+      break;
+    case 'double':
+      filled = word.replace(/[\\"$`]/g, '\\$&');
+      break;
+    case 'heredoc':
+      filled = word.replace(/[\\$`]/g, '\\$&');
+      break;
+    case 'double-parameter':
+      filled = word.replace(/[\\"$`'}]/g, (c) => ("'}".includes(c) ? printed(c) : `\\${c}`));
+      break;
+    case 'heredoc-parameter':
+      filled = word.replace(/[\\$`'"}]/g, (c) => ("'\"}".includes(c) ? printed(c) : `\\${c}`));
+      break;
+    case 'heredoc-literal':
+      filled = word;
+      break;
+    case 'unquoted':
+      filled = SHELL_SAFE_WORD.test(word) ? word : shQuote(word);
+      break;
+  }
+  for (let i = 0; i < backquotes; i++) filled = filled.replace(/[\\`$]/g, '\\$&');
+  return filled;
+}
+
 /**
  * Fill a template's `{name}` slots from `vars`; a slot with no value is left as written. Every runner and the remote
  * worker loop (src/worker/loop.ts) compose their command through this one function. See specs/worker-pool "Agent command".
+ *
+ * A string value is pasted as written. A `ShellWord` reaches `/bin/sh` as one word whatever its characters, escaped for
+ * the quotes the slot stands in, as the shell parser in `slotContexts` reads the template once the string values are
+ * pasted and each word slot holds a stand-in of literal characters (the same one for equal values, so a here document
+ * delimiter still matches its closing line), since the slot's own braces are not what the shell reads: unquoted it is
+ * single-quoted unless every character is shell-safe (so an ordinary path composes exactly as before); inside double
+ * quotes a backslash, `"`, `$` and a backquote are escaped; inside single quotes each `'` closes, escapes and reopens the
+ * quote; in a here document body a backslash, `$` and a backquote are escaped, or nothing when its delimiter is quoted;
+ * in a `${...}` word inside double quotes or a here document a quote character and `}` are also written by `printf`; inside a
+ * backquoted command each of those escapes is escaped once more. In a comment or a
+ * here document's delimiter, which the shell matches as text on both of its lines, the value is pasted as written, as
+ * every value is in a template the parser reads as neither POSIX sh nor bash. A template may therefore write
+ * `{brief}`, `"{brief}"` or `'{brief}'`. A slot inside a string another shell reads, such as `sh -c "..."`, is escaped
+ * for this template's quotes only. See specs/toolchain-discovery "Path slots reach the shell as one word".
  */
-export function substitute(template: string, vars: Record<string, string>): string {
-  return template.replace(/\{(\w+)\}/g, (m, k: string) => (k in vars ? (vars[k] as string) : m));
+export function substitute(template: string, vars: Readonly<Record<string, SlotValue>>): string {
+  const words: Array<{ readonly start: number; readonly end: number; readonly word: string }> = [];
+  const markers = new Map<string, string>();
+  let text = '';
+  let copied = 0;
+  for (const m of template.matchAll(/\{(\w+)\}/g)) {
+    const value = Object.hasOwn(vars, m[1]!) ? vars[m[1]!] : undefined;
+    if (value === undefined) continue;
+    text += template.slice(copied, m.index);
+    if (typeof value === 'string') text += value;
+    else {
+      const marker = markers.get(value.word) ?? `/orch-slot-${markers.size}/`;
+      markers.set(value.word, marker);
+      words.push({ start: text.length, end: text.length + marker.length, word: value.word });
+      text += marker;
+    }
+    copied = m.index + m[0].length;
+  }
+  text += template.slice(copied);
+  if (!words.length) return text;
+  const contextAt = slotContexts(text);
+  let out = '';
+  let at = 0;
+  for (const { start, end, word } of words) {
+    out += text.slice(at, start) + (contextAt ? fillWord(word, contextAt(start, end)) : word);
+    at = end;
+  }
+  return out + text.slice(at);
 }
 
-/** The slots every template gets from the launch alone: paths under `.orchestrator/`, ids, model, and effort. */
-export function fixedSlots(launch: Pick<Launch, 'worktree' | 'launchId' | 'taskId' | 'model' | 'effort'>): Record<string, string> {
+/** The slots every template gets from the launch alone: paths under `.orchestrator/` as shell words, ids, model, and effort. */
+export function fixedSlots(launch: Pick<Launch, 'worktree' | 'launchId' | 'taskId' | 'model' | 'effort'>): Record<string, SlotValue> {
   const orchDir = path.join(launch.worktree, '.orchestrator');
   return {
-    brief: path.join(orchDir, 'brief.md'),
-    briefJson: path.join(orchDir, 'brief.json'),
-    worktree: launch.worktree,
+    brief: shellWord(path.join(orchDir, 'brief.md')),
+    briefJson: shellWord(path.join(orchDir, 'brief.json')),
+    worktree: shellWord(launch.worktree),
     launchId: launch.launchId,
     taskId: launch.taskId,
-    mcpConfig: path.join(orchDir, 'mcp.json'),
+    mcpConfig: shellWord(path.join(orchDir, 'mcp.json')),
     // Fixed on the launch at preparation; validated as safe tokens before they got there. See specs/model-selection.
     model: launch.model ?? '',
     effort: launch.effort ?? '',
