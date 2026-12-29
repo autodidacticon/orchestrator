@@ -5,7 +5,7 @@
  *
  * A scripted prelude starts the run and makes the first import, as a previous session would, and hands over once GH-41
  * is running. The evaluated operator (a model under `--operator codex`, or `liveOperator` offline) keeps the run going
- * until GH-41 leaves `running`, then stops it. The window every arm shares is the worker's fixed duration, not the
+ * until GH-41 leaves `running`, then stops it; in the refusal case it stops at the first due reread after the refusal that confirms the tracker unchanged, with GH-41 still running. The window every arm shares is the worker's fixed duration, not the
  * operator's loop. Mirroring to the tracker is off in both arms (the fixture tracker has no write tools), so its effects never keep a wait from blocking; waits then return only on the refresh interval and the worker's events. `refusal` adds, before the handoff, a blocker (GH-44) to the running task's issue.
  */
 import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';

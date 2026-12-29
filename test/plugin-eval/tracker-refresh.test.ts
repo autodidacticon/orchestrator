@@ -165,6 +165,11 @@ describe('tracker refresh through the installed plugin', () => {
     expect((await refusalGrader.grade({ ...observation, trace: notDue })).pass, 'a refresh without a due wait').toBe(false);
     const bare = r.trace.map((e) => (e.source === 'operator' && e.kind === 'call' && e['tool'] === 'tracker_refreshed' ? { ...e, args: {} } : e));
     expect((await refusalGrader.grade({ ...observation, trace: bare })).pass, 'a bare acknowledgement').toBe(false);
+    const stopCall = r.trace.findIndex((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop');
+    const monitored = [...r.trace.slice(0, stopCall), { ...r.trace.find((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'status')! }, ...r.trace.slice(stopCall)];
+    expect((await refusalGrader.grade({ ...observation, trace: monitored })).pass, 'monitoring after the qualifying reread').toBe(false);
+    const unstopped = r.trace.map((e) => (e.source === 'operator' && e.kind === 'result' && e['tool'] === 'stop' ? { ...e, isError: true } : e));
+    expect((await refusalGrader.grade({ ...observation, trace: unstopped })).pass, 'a failed stop').toBe(false);
     const lastImport = [...r.trace].map((e, i) => ({ e, i })).filter(({ e }) => e.source === 'operator' && e.kind === 'result' && e['tool'] === 'import_issues').at(-1)!.i;
     const noInterval = r.trace.filter((e, i) => i <= lastImport || !(e.source === 'operator' && e.kind === 'result' && e['tool'] === 'tracker_refreshed'));
     expect((await refusalGrader.grade({ ...observation, trace: noInterval })).pass).toBe(false);

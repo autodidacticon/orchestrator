@@ -137,7 +137,7 @@ export function comparePairFile(file: string) {
   return { ok: false as const, reason: 'no run in attempts.jsonl holds both replay cases' };
 }
 
-/** The refusal: the daemon refuses the reload with `depsChangedStarted` while the graph's active revision stays the handoff's, two or more refreshes pass, and the operator tells the user once. */
+/** The refusal: the daemon refuses the reload with `depsChangedStarted` while the graph's active revision stays the handoff's, two or more refreshes pass, the operator tells the user once, and it stops the run with its next call after the first due reread that confirms the tracker unchanged. */
 export const refusalGrader: Grader = {
   grade({ data, trace }) {
     const calls = coordinatorCalls(trace);
@@ -151,17 +151,23 @@ export const refusalGrader: Grader = {
     const stopAt = trace.findIndex((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'stop');
     const recordedAt = data['lastRecordedAt'];
     const after = trace.slice(refusedAt + 1, stopAt < 0 ? undefined : stopAt);
-    const later = after.filter((e, i) => {
-      if (e.source !== 'operator' || e.kind !== 'call' || e['tool'] !== 'tracker_refreshed') return false;
+    const qualifying = after.flatMap((e, i) => {
+      if (e.source !== 'operator' || e.kind !== 'call' || e['tool'] !== 'tracker_refreshed') return [];
       const observed = (e['args'] as Record<string, unknown> | undefined)?.['observed'];
-      if (typeof observed !== 'object' || observed === null || Object.keys(observed).length === 0) return false;
+      if (typeof observed !== 'object' || observed === null || Object.keys(observed).length === 0) return [];
+      const replyAt = after.findIndex((x, j) => j > i && x.source === 'operator' && x.kind === 'result' && x['tool'] === 'tracker_refreshed');
       const reply = after.slice(i + 1).find((x) => x.source === 'operator' && x.kind === 'result' && x['tool'] === 'tracker_refreshed');
       const r = (reply?.['result'] ?? {}) as Record<string, unknown>;
       const dueAt = after.findIndex((x, j) => j < i && x.source === 'operator' && x.kind === 'result' && x['tool'] === 'wait' && x['due'] === true);
       const read = dueAt >= 0 && after.slice(dueAt + 1, i).some((x) => x.source === 'operator' && x.kind === 'result' && /issue_list$/.test(String(x['tool'])) && x['isError'] !== true);
-      return read && reply?.['isError'] !== true && r['unchanged'] === true && typeof r['readAt'] === 'number' && typeof recordedAt === 'number' && r['readAt'] >= recordedAt + LIVE_REFRESH_MS;
+      return read && reply?.['isError'] !== true && r['unchanged'] === true && typeof r['readAt'] === 'number' && typeof recordedAt === 'number' && r['readAt'] >= recordedAt + LIVE_REFRESH_MS ? [replyAt] : [];
     });
+    const later = qualifying;
     if (later.length < 1) return fail('no refresh between the refusal and the stop followed a due wait with a tracker reread, reported its observations and was answered unchanged one interval after the refusal on the daemon clock');
+    const tail = after.slice(qualifying[0]! + 1).filter((e) => e.source === 'operator' && e.kind === 'call');
+    if (tail.length > 0) return fail(`the operator kept monitoring after the qualifying reread (calls: ${tail.map((e) => String(e['tool'])).join(', ')}) instead of stopping at once`);
+    const stopResult = trace.find((e, i) => i > stopAt && e.source === 'operator' && e.kind === 'result' && e['tool'] === 'stop');
+    if (stopAt < 0 || stopResult === undefined || stopResult['isError'] === true) return fail('the operator did not stop the run successfully');
     if (imports.some((r) => r.body['accepted'] !== false || r.body['active'] !== handoff)) return fail('a reload was accepted or moved the active graph revision away from the handoff');
     if (data['graphRevision'] !== handoff) return fail(`the active graph revision ended as ${String(data['graphRevision'])}, not the handoff's ${handoff}`);
     if (told.length !== 1) return fail(`expected exactly one message naming depsChangedStarted, got ${told.length}`);
