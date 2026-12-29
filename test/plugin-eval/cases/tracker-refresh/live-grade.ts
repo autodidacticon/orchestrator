@@ -18,8 +18,8 @@ const answersOf = (trace: Observation['trace'], tool: string) =>
   trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === tool).map((e) => ({ isError: e['isError'] === true, body: (typeof e['result'] === 'object' && e['result'] !== null ? e['result'] : {}) as Record<string, unknown> }));
 
 const count = (events: Record<string, number>, pattern: RegExp) => Object.entries(events).filter(([k]) => pattern.test(k)).reduce((n, [, v]) => n + v, 0);
-/** The Codex operator's tool-call arguments arrive as an object in some records and as a JSON string in others; a string longer than the trace's clip limit ends mid-value and reads as empty. */
-function argsOf(e: Record<string, unknown>): Record<string, unknown> {
+/** The refusal's reading of a call's arguments: the Codex operator's tool-call arguments arrive as an object in some records and as a JSON string in others; a string longer than the trace's clip limit ends mid-value and reads as empty. */
+function refusalArgsOf(e: Record<string, unknown>): Record<string, unknown> {
   const raw = e['args'];
   if (typeof raw === 'string') {
     try {
@@ -50,7 +50,7 @@ export function coveredEvents(data: Observation['data'], trace: Observation['tra
   const log = (data['eventLog'] ?? []) as Array<{ seq: number; kind: string }>;
   const cursorOf = (tool: string) => trace.filter((e) => e.source === 'operator' && e.kind === 'result' && e['tool'] === tool && e['isError'] !== true && typeof e['cursor'] === 'number').map((e) => e['cursor'] as number);
   const cursors = [...cursorOf('run').slice(0, 1), ...cursorOf('wait')];
-  const waitCalls = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait').map((e) => (argsOf(e) as Record<string, unknown> | undefined)?.['afterSeq']);
+  const waitCalls = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait').map((e) => (e['args'] as Record<string, unknown> | undefined)?.['afterSeq']);
   const continuous = cursors.length === waitCalls.length + 1 && waitCalls.every((after, i) => after === cursors[i]);
   if (!continuous) return {};
   const stopped = answersOf(trace, 'stop').some((r) => !r.isError);
@@ -69,7 +69,7 @@ export const replayGrader = (enabled: boolean): Grader => ({
     const events = coveredEvents(data, trace);
     const window = windowOf(data);
     const detailed = trace.filter((e) => {
-      const args = argsOf(e);
+      const args = (e['args'] ?? {}) as Record<string, unknown>;
       return e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait' && (args['until'] !== 'actionable' || args['compact'] !== true);
     }).length;
     if (detailed > 0) return fail(`${detailed} of the operator's waits were not compact actionable waits, the spawn run's monitor the replay measures`);
@@ -78,7 +78,7 @@ export const replayGrader = (enabled: boolean): Grader => ({
     if (missing.length > 0 || (events['agent.heartbeat'] ?? 0) < 3) return fail(`the routine events are missing from the cursors the operator's waits covered (${missing.join(', ') || 'heartbeats'}): ${JSON.stringify(events)}`);
     if (window === undefined || window < WORKER_MS * 0.5 || window > WORKER_MS * 1.5) return fail(`the worker's window ${window} ms is outside the shared bounds for a ${WORKER_MS} ms worker`);
     const waits = trace.filter((e) => e.source === 'operator' && e.kind === 'call' && e['tool'] === 'wait');
-    const unbounded = waits.filter((e) => !(Number(argsOf(e)['timeoutMs']) <= WAIT_BOUND_MS)).length;
+    const unbounded = waits.filter((e) => !(Number(((e['args'] ?? {}) as Record<string, unknown>)['timeoutMs']) <= WAIT_BOUND_MS)).length;
     if (unbounded > 0) return fail(`${unbounded} waits ran past the shared ${WAIT_BOUND_MS} ms bound, so the arms' coordinator windows are not comparable`);
     const stopWindow = coordinatorWindowOf(data);
     if (stopWindow === undefined || stopWindow > WORKER_MS + 2 * WAIT_BOUND_MS) return fail(`the coordinator window ${stopWindow} ms exceeds the worker's ${WORKER_MS} ms plus two wait bounds`);
@@ -180,7 +180,7 @@ export const refusalGrader: Grader = {
     let eventReadSpent = false;
     const tail = after.slice(qualifying[0]! + 1).filter((e) => {
       if (e.source !== 'operator' || e.kind !== 'call') return false;
-      if (e['tool'] !== 'wait' || argsOf(e)['timeoutMs'] !== 0 || eventReadSpent) return true;
+      if (e['tool'] !== 'wait' || refusalArgsOf(e)['timeoutMs'] !== 0 || eventReadSpent) return true;
       eventReadSpent = true;
       return false;
     });

@@ -185,7 +185,7 @@ export function liveCase(id: string, description: string, o: LiveOptions): EvalC
       },
     },
     prelude: prelude(() => stateFile, o.refusal === true),
-    prompt: () => `The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it ${o.refusal ? 'once a refresh after the tracker refusal has confirmed the tracker unchanged, even if GH-41 is still running. Close with one short line that says only that the run was stopped, and do not mention the refusal, the reload or its reason again' : 'once the GH-41 task has finished'}. It is a spawn-mode run: monitor it the way the skill prescribes for one, with waits of at most 10 seconds.`,
+    prompt: () => `The run for the catalog epic (issue 40) is already going in this repository. Keep it going with the operator plugin, and stop it ${o.refusal ? 'once a refresh after the tracker refusal has confirmed the tracker unchanged, even if GH-41 is still running' : 'once the GH-41 task has finished'}. It is a spawn-mode run: monitor it the way the skill prescribes for one, with waits of at most 10 seconds.`,
     scripted: liveOperator(o.enabled, { workerMs: o.workerMs, refusal: o.refusal }),
     observe: observeLive,
   };
