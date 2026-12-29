@@ -12,6 +12,7 @@ import type { Launch } from '../state/store.js';
 import type { CodexSandbox } from './selection.js';
 import { DEFAULT_CODEX_COMMAND, shellWord } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
+import { LIMIT, type LimitFailure, providerLimitOf } from '../limits/index.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
 import { formatEnvFile, isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
@@ -154,9 +155,9 @@ export class CodexRunner extends SubprocessRunner {
     });
   }
 
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
+  async spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult> {
     await writeCodexShimEnv(launch, env, this.cxOpts.retryWindowMs);
-    const res = await super.spawn(launch, env);
+    const res = await super.spawn(launch, env, admit);
     return { ...res, shimAnnounces: isAnnouncingShim(this.cxOpts.shim) };
   }
 
@@ -214,7 +215,7 @@ function lineOf(text: string, re?: RegExp): string {
  *   when no turn ever started.
  * `detail` is the message or log line that shows it. See specs/task-lifecycle "Health failure reasons".
  */
-export function classifyCodexFailure(text: string): { reason: CodexFailureReason; detail?: string } | undefined {
+export function classifyCodexFailure(text: string): { reason: CodexFailureReason; detail?: string } | LimitFailure | undefined {
   const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
   const errors: string[] = [];
   const stderr: string[] = [];
@@ -223,6 +224,7 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
   let deniedMessage: string | undefined;
   let started = false;
   let completed = false;
+  let terminalError: string | undefined;
   for (const line of tail.split('\n')) {
     const trimmed = line.trim();
     if (!trimmed) continue;
@@ -240,20 +242,33 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
       continue;
     }
     const type = o['type'];
-    if (type === 'turn.started') started = true;
-    else if (type === 'turn.completed') completed = true;
-    else if (type === 'error') {
+    if (type === 'turn.started') {
+      started = true;
+      terminalError = undefined;
+    } else if (type === 'turn.completed') {
+      completed = true;
+      terminalError = undefined;
+    } else if (type === 'error') {
       const m = errorText(o['message']) ?? errorText(o['error']);
-      if (m) errors.push(m);
+      if (m) {
+        errors.push(m);
+        terminalError = m;
+      }
     } else if (type === 'turn.failed') {
       started = true;
       const m = errorText(o['error']) ?? errorText(o['message']);
-      if (m) errors.push(m);
+      if (m) {
+        errors.push(m);
+        terminalError = m;
+      }
     } else if (type === 'item.completed' && o['item'] && typeof o['item'] === 'object') {
       const item = o['item'] as Record<string, unknown>;
       if (item['type'] === 'error') {
         const m = errorText(item['message']) ?? errorText(item['error']);
-        if (m) errors.push(m);
+        if (m) {
+          errors.push(m);
+          terminalError = m;
+        }
       } else if (item['type'] === 'mcp_tool_call' && item['status'] === 'failed') {
         const m = errorText(item['error']) ?? str(item['result']) ?? '';
         if (APPROVAL.test(m)) refused = `${String(item['server'] ?? '')}.${String(item['tool'] ?? '')}: ${m}`;
@@ -277,6 +292,8 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
   };
   const fromErrors = named(errors);
   if (fromErrors) return fromErrors;
+  // INVARIANT: only the error that ends the run, with no later turn, is a provider limit; a recovered 429 is not.
+  if (terminalError && LIMIT.test(terminalError)) return providerLimitOf(lineOf(terminalError, LIMIT), terminalError);
   if (refused) return { reason: 'mcpApprovalRefused', detail: refused };
   if (deniedCommand) {
     return { reason: 'sandboxDenied', detail: `${deniedCommand.command}: ${lineOf(deniedCommand.output, NOT_PERMITTED)}` };
@@ -286,6 +303,9 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
   if (completed) return undefined;
   const fromStderr = named(stderr);
   if (fromStderr) return fromStderr;
+  const lastStderr = stderr[stderr.length - 1];
+  const stderrLimit = started || lastStderr === undefined || !LIMIT.test(lastStderr) ? undefined : lastStderr;
+  if (stderrLimit) return providerLimitOf(stderrLimit);
   const denied = stderr.find((l) => NOT_PERMITTED.test(l));
   if (denied) return { reason: 'sandboxDenied', detail: denied };
   if (!started) {

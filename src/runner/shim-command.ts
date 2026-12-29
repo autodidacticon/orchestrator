@@ -81,6 +81,7 @@ export const STRONG_SHIM_FAILURE_REASONS: ReadonlySet<string> = new Set([
   'unknownFlag',
   'printTimeout',
   'startupContended',
+  'providerLimit',
   'permissionDenied',
   'sandboxDenied',
   'mcpApprovalRefused',

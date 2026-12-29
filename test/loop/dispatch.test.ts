@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { markExhausted } from '../../src/limits/index.js';
 import { recover } from '../../src/launch/recovery.js';
 import { readyDispatch, type Consumer } from '../../src/launch/dispatch.js';
 import { selectDestination, type Destination } from '../../src/runs/destination.js';
@@ -117,6 +118,38 @@ describe('daemon destination dispatch', () => {
     expect((await h.orch.agentCall(launchId, token, 'report', { kind: 'submit', seq: 1 })).status).toBe(401);
     expect((await claim(wave[0]!, 'worker-a')).status).toBe(409);
     expect(h.store.getLaunch(launchId)?.usageUnavailableReason).toBeDefined();
+  });
+
+  it('answers hold to a first start on a pool that ran out, repeats it, and offers the task again at the reset with no stale offer left', async () => {
+    h = makeHarness({ graph: 'nodes:\n  - { id: A, deps: [], acceptanceCriteria: [a] }', config: { capacity: 1 } });
+    cleanup = h.cleanup;
+    await h.orch.loadGraph();
+    setRunId(h.store, 'test');
+    const claudeOwner = { ...owner, id: 'claude-owner', session: { host: 'claude-code' as const, id: '22222222-2222-4222-8222-222222222222' } };
+    h.store.putAttachment(claudeOwner);
+    expect(selectDestination(h.store, h.orch.config, { destination: 'this-session', runId: 'test', repo: h.orch.config.repoPath }, claudeOwner).status).toBe(200);
+    const consumer: Consumer = { runner: 'claude-code', native: true, attachment: 'claude-owner' };
+    const nativeClaim = (offer: Offer) => h.orch.claim({ ...consumer, offerId: offer.offerId, receiptKey: 'private-receipt-value', workerId: 'worker-a' });
+    await h.orch.tick();
+    const [first] = poll(consumer);
+    expect((await nativeClaim(first!)).status).toBe(200);
+    const { launchId, token } = h.launchOf('A');
+    markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 30_000, reason: 'usage limit reached' }, h.now.value);
+    const receipt = (op: string) => h.orch.dispatchReceipt(launchId, token, op, undefined);
+    expect(receipt('begin')).toMatchObject({ status: 200, body: { action: 'hold' } });
+    expect(h.orch.pendingRemovals.has(launchId)).toBe(true);
+    expect(h.orch.dispatchReceipt(launchId, 'wrong-token', 'begin', undefined).status).toBe(401);
+    expect(receipt('begin')).toMatchObject({ status: 200, body: { action: 'hold' } });
+    expect(h.orch.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    await h.orch.tick();
+    expect(poll(consumer)).toEqual([]);
+    h.advance(31_000);
+    await h.orch.tick();
+    const [again] = poll(consumer);
+    expect(again).toMatchObject({ taskId: 'A' });
+    expect(again!.launchId).not.toBe(launchId);
+    expect((await nativeClaim(again!)).status).toBe(200);
+    expect(h.orch.dispatchReceipt(h.launchOf('A').launchId, h.launchOf('A').token, 'begin', undefined).body).toMatchObject({ action: 'spawn' });
   });
 
   it('withdraws a handoff if cancellation lands while the grant is reading the worktree', async () => {

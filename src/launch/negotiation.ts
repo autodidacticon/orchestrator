@@ -51,6 +51,8 @@ export type NegotiationCode =
   | 'stalePolicy'
   | 'disallowedTarget'
   | 'workerHoldsLaunch'
+  /** The launch's pool is held after a provider limit; see specs/scheduling-policy "Exhausted pool holds new launches". */
+  | 'poolExhausted'
   | 'claimNotOwned'
   | 'profileChanged'
   | 'reserved'

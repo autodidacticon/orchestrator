@@ -3,6 +3,7 @@
  * See specs/worker-runners "OpenCode usage parsing" and specs/task-lifecycle "Health failure reasons".
  */
 import { createReadStream } from 'node:fs';
+import { LIMIT, type LimitFailure, providerLimitOf } from '../limits/index.js';
 import type { TokenUsage, Usage } from './runner.js';
 
 export const OPENCODE_MCP_ID = 'orchestrator';
@@ -46,13 +47,14 @@ function logError(line: string): string {
  * Why an OpenCode launch ended without a report, from its combined stdout JSONL and stderr log tail.
  * See specs/task-lifecycle "Health failure reasons".
  */
-export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailureReason; detail?: string } | undefined {
+export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailureReason; detail?: string } | LimitFailure | undefined {
   const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
   const stderr: string[] = [];
   const errors: Array<{ message?: string; ref?: string }> = [];
   const rejected: string[] = [];
   let events = 0;
   let completed = false;
+  let terminal: { message?: string; ref?: string; rateLimited?: boolean; provider?: boolean } | undefined;
   for (const line of tail.split('\n')) {
     const trimmed = line.replace(ANSI, '').trim();
     if (!trimmed) continue;
@@ -76,6 +78,8 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
       const message = nonEmpty(data?.['message']) ?? nonEmpty(err?.['message']) ?? nonEmpty(o['error']) ?? nonEmpty(err?.['name']);
       const ref = nonEmpty(data?.['ref']);
       errors.push({ ...(message ? { message } : {}), ...(ref ? { ref } : {}) });
+      const provider = err?.['name'] === 'APIError';
+      terminal = { ...(message ? { message } : {}), ...(ref ? { ref } : {}), ...(provider ? { provider } : {}), ...(provider && data?.['statusCode'] === 429 ? { rateLimited: true } : {}) };
     } else if (o['type'] === 'tool_use' && part) {
       const state = record(part['state']);
       const error = nonEmpty(state?.['error']);
@@ -83,8 +87,11 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
         const command = nonEmpty(record(state['input'])?.['command']);
         rejected.push(`${String(part['tool'] ?? 'tool')}${command ? ` (${command})` : ''}: ${error}`);
       }
+    } else if (o['type'] === 'step_start') {
+      terminal = undefined;
     } else if (o['type'] === 'step_finish' && part?.['reason'] === 'stop') {
       completed = true;
+      terminal = undefined;
     }
   }
   const mcp = stderr.find((l) => MCP_UNAVAILABLE.test(l));
@@ -99,6 +106,11 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
     const message = messages.find((m) => re.test(m));
     if (message) return { reason, detail: message };
   }
+  // INVARIANT: only the error that ends the run, with no completed step after it, is a provider limit; a recovered 429 is not.
+  const refLine = terminal?.provider && terminal.ref ? errorLines.find((l) => l.includes(terminal?.ref as string)) : undefined;
+  const limited = [terminal?.provider ? terminal.message : undefined, refLine].find((t) => t !== undefined && LIMIT.test(t));
+  if (limited) return providerLimitOf(logError(limited), limited);
+  if (terminal?.rateLimited) return providerLimitOf(terminal.message ?? 'HTTP 429');
   if (events === 0) {
     const locked = stderr.find((l) => DB_LOCKED.test(l));
     if (locked) return { reason: 'startupContended', detail: locked };

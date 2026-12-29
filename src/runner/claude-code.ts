@@ -7,6 +7,7 @@ import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Launch } from '../state/store.js';
 import { logPath, SubprocessRunner, type SubprocessRunnerOptions } from './subprocess.js';
+import { LIMIT, type LimitFailure, providerLimitOf } from '../limits/index.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
 import { isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
@@ -23,7 +24,7 @@ export class ClaudeCodeRunner extends SubprocessRunner {
     super(ccOpts);
   }
 
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
+  async spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult> {
     const orchDir = path.join(launch.worktree, '.orchestrator');
     await mkdir(orchDir, { recursive: true });
     const shim = this.ccOpts.shim ?? shimCommand();
@@ -41,7 +42,7 @@ export class ClaudeCodeRunner extends SubprocessRunner {
     await writeFile(mcpPath, JSON.stringify(mcp, null, 2), { encoding: 'utf8', mode: 0o600 });
     await chmod(mcpPath, 0o600);
     // Do not inherit a parent Claude Code session's marker; the agent is its own session.
-    const res = await super.spawn(launch, { ...env, CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: '' });
+    const res = await super.spawn(launch, { ...env, CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: '' }, admit);
     return { ...res, shimAnnounces: isAnnouncingShim(shim) };
   }
 
@@ -66,7 +67,18 @@ const CLAUDE_AUTH_FAILED = /\b401\b|unauthori[sz]ed|not logged in|claude login|i
 const CLAUDE_MCP_STARTUP = /mcp server\b.*\b(failed to start|failed to connect|failed to initiali[sz]e)/i;
 const CLAUDE_PERMISSION_DENIED = /\bpermission denied\b|tool\b.*\bis not allowed\b/i;
 
-export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReason; detail?: string } | undefined {
+/** The provider error a final output line carries: only the CLI's JSON error result, never a plain line another process could have printed. */
+function terminalErrorOf(line: string): string | undefined {
+  if (!line.startsWith('{')) return undefined;
+  try {
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    return parsed['type'] === 'result' && parsed['is_error'] === true && typeof parsed['result'] === 'string' ? parsed['result'] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReason; detail?: string } | LimitFailure | undefined {
   const tail = text.length > 256 * 1024 ? text.slice(text.length - 256 * 1024) : text;
   const lines = tail
     .split('\n')
@@ -96,7 +108,10 @@ export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReas
     const hit = candidates.find((c) => re.test(c));
     if (hit) return { reason, detail: hit.split('\n')[0]?.trim() ?? hit };
   }
-  return undefined;
+  // INVARIANT: only a final JSON error result is a provider limit; a plain line shares the log with tool and agent output and stays an ordinary failure.
+  const lastLine = lines[lines.length - 1];
+  const terminal = lastLine === undefined ? undefined : terminalErrorOf(lastLine);
+  return terminal && LIMIT.test(terminal) ? providerLimitOf(terminal.split('\n').find((l) => LIMIT.test(l)) ?? terminal, terminal) : undefined;
 }
 
 /**

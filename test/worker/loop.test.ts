@@ -193,6 +193,7 @@ function grantingDaemon() {
       n++;
       return new Response(JSON.stringify({ ok: true, launchId: `L${n}`, taskId: body['taskId'] ?? `T${n}`, token: 't', branch: `task/T${n}/l1`, baseSha: 'a'.repeat(40) }), { status: 200 });
     }
+    if (route.endsWith('/dispatch-receipt')) return new Response(JSON.stringify({ ok: true, action: 'spawn' }), { status: 200 });
     if (route.endsWith('/release')) return new Response(JSON.stringify({ ok: true, outcome: 'unstarted' }), { status: 200 });
     if (route === '/v1/status') return new Response(JSON.stringify({ finished: false, byStatus: {} }), { status: 200 });
     return new Response('{}', { status: 500 });
@@ -633,5 +634,32 @@ describe('profile negotiation (provider-profile-equivalence 4.2)', async () => {
     expect(bodies).toHaveLength(2);
     expect(bodies[0]).toMatchObject({ claimKey: KEY });
     expect(bodies[1]).toEqual({ workerId: 'w-1', access: 'remote', runner: 'codex' });
+  });
+});
+
+describe('launchStatusUsable: only consistent ownership fields can say a launch ended', async () => {
+  const { launchOwnershipOpen, launchStatusUsable } = await import('../../src/worker/loop.js');
+  const claim = { launchId: 'L1', taskId: 'T1' };
+  const by = (over: Record<string, string[]>) => ({ running: [], waiting: [], submitted: [], done: [], ...over });
+  it('accepts a status that lists the task and the launch consistently', () => {
+    expect(launchStatusUsable({ workers: [{ id: 'w-1', launchId: 'L1', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim, 'w-1')).toBe(true);
+    expect(launchStatusUsable({ workers: [], byStatus: by({ submitted: ['T1'] }) }, claim, 'w-1')).toBe(true);
+  });
+  it('rejects our worker listed without a launch, and our launch held while its task is in no live status', () => {
+    expect(launchStatusUsable({ workers: [{ id: 'w-1' }], byStatus: by({ running: ['T1'] }) }, claim, 'w-1')).toBe(false);
+    expect(launchStatusUsable({ workers: [{ id: 'w-1', launchId: 'L1', taskId: 'T1' }], byStatus: { ...by({}), blocked: ['T1'] } }, claim, 'w-1')).toBe(false);
+  });
+  it('leaves ownership open unless the status names another live launch for the task', () => {
+    expect(launchOwnershipOpen({ workers: [], byStatus: by({ running: ['T1'] }) }, claim)).toBe(true);
+    expect(launchOwnershipOpen({ workers: [{ id: 'w-2', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(true);
+    expect(launchOwnershipOpen({ workers: [], liveLaunches: [{ launchId: 'L1', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(true);
+    expect(launchOwnershipOpen({ workers: [], byStatus: by({ submitted: ['T1'] }) }, claim)).toBe(false);
+  });
+  it('treats a live launch ID of another launch for the task as a confirmed successor', () => {
+    expect(launchOwnershipOpen({ workers: [], liveLaunches: [{ launchId: 'L2', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(false);
+    expect(launchOwnershipOpen({ workers: [{ id: 'w-2', launchId: 'L2', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(false);
+  });
+  it('rejects an empty status that lists the task nowhere', () => {
+    expect(launchStatusUsable({ workers: [], byStatus: {} }, claim, 'w-1')).toBe(false);
   });
 });

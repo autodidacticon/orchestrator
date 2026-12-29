@@ -51,6 +51,11 @@ if (brief.task.opencodeMode === 'locked') {
   process.stderr.write(readFileSync(${JSON.stringify(path.join(events, 'K2.err'))}, 'utf8'));
   process.exit(1);
 }
+if (brief.task.opencodeMode === 'limited') {
+  process.stdout.write(JSON.stringify({ type: 'step_start', part: {} }) + '\\n');
+  process.stdout.write(JSON.stringify({ type: 'error', error: { name: 'APIError', data: { message: 'Rate limit reached. Please try again in 600s' } } }) + '\\n');
+  process.exit(1);
+}
 // hang: the first launch of the task never writes and never exits (a provider stream error, ORC-79); later launches run normally.
 const hung = path.join(process.env.FAKE_OPENCODE_CAPTURE, 'hung-' + brief.taskId);
 if (brief.task.opencodeMode === 'hang' && !existsSync(hung)) {
@@ -226,6 +231,23 @@ describe('work loop --runner opencode (work.mjs, fake opencode on PATH)', () => 
     expect(result.runner).toBe('opencode');
     expect(result.outcomes.map((o) => o.result)).toEqual(['contended', 'contended']);
   }, 90_000);
+
+  it('a release the daemon confirms as a provider limit holds the pool and does not count toward --max-failures', async () => {
+    h = await makeSlice({ graph: one(', opencodeMode: limited'), config: opencodePull });
+    await h.waitFor(() => h!.store.listLaunches({ status: 'claimable' }).length === 1);
+    const loop = startLoop(h, binDir(h), ['--runner', 'opencode', '--workers', '1', '--run-tag', 'lm', '--max-failures', '1', '--idle-exit-ms', '1500']);
+    const timer = setInterval(() => void h?.orch.tick(), 100);
+    try {
+      await h.waitFor(() => h!.orch.limitPools().length === 1, 20_000);
+      await new Promise((r) => setTimeout(r, 2500));
+      expect(child?.exitCode, loop.stderr()).toBeNull();
+      expect(loop.stderr()).not.toMatch(/launches in a row ended without/);
+      expect(h.orch.limitPools()).toMatchObject([{ name: 'opencode' }]);
+      expect(h.orch.entry('T1').attempts ?? 0).toBe(0);
+    } finally {
+      clearInterval(timer);
+    }
+  }, 60_000);
 
   it('against a daemon with no opencode launches, --runner opencode exits by the idle rule naming opencode', async () => {
     h = await makeSlice({ graph: one(), config: { runner: { mode: 'pull', kind: 'codex' } } });
@@ -848,6 +870,7 @@ describe('work.mjs lease renewal (ORC-85)', () => {
     let claims = 0;
     const agent = async (prompt: string, opts: { label: string; schema?: { properties?: Record<string, unknown> } }) => {
       prompts.push({ label: opts.label, prompt, schema: opts.schema });
+      if (opts.label.startsWith('begin')) return { status: 200, action: 'spawn' };
       if (opts.label.startsWith('claim')) {
         return claims++ === 0
           ? { claimed: true, launchId: 'L1', taskId: 'T1', token: 'tok', worktree: '/wt', briefPath: '/wt/b.md', leaseTtlMs: 90_000, renewEveryMs: 30_000 }
@@ -879,7 +902,7 @@ describe('work.mjs lease renewal (ORC-85)', () => {
 type Prompt = { label: string; prompt: string; schema?: { properties?: Record<string, unknown>; required?: string[] }; model?: string };
 type Claim = Record<string, unknown> | null;
 const workJs = () => readFileSync(path.resolve(here, '../../hosts/claude-code/workflows/work.js'), 'utf8');
-async function runWorkflow(o: { workers?: number; claims?: Claim[]; claimer?: (workerId: string, n: number) => Promise<Claim>; worker?: (taskId: string) => Promise<unknown> }) {
+async function runWorkflow(o: { begin?: unknown; workers?: number; claims?: Claim[]; claimer?: (workerId: string, n: number) => Promise<Claim>; worker?: (taskId: string) => Promise<unknown> }) {
   const src = workJs().replace(/^export const meta/m, 'const meta');
   const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor as new (...a: string[]) => (...v: unknown[]) => Promise<unknown>;
   const run = new AsyncFunction('args', 'agent', 'parallel', 'log', src);
@@ -888,6 +911,8 @@ async function runWorkflow(o: { workers?: number; claims?: Claim[]; claimer?: (w
   const perWorker: Record<string, number> = {};
   const agent = async (prompt: string, opts: { label: string; schema?: Prompt['schema']; model?: string }) => {
     prompts.push({ label: opts.label, prompt, schema: opts.schema, model: opts.model });
+    if (opts.label.startsWith('begin')) return 'begin' in o ? o.begin : { status: 200, action: 'spawn' };
+    if (opts.label.startsWith('release')) return '200';
     if (opts.label.startsWith('claim')) {
       const id = opts.label.slice('claim '.length);
       const n = (perWorker[id] = (perWorker[id] ?? 0) + 1);
@@ -1008,6 +1033,22 @@ describe('work.js claimer by path (GH-182) and stop on the daemon verdict (GH-19
       expect(perWorker['work-1']).toBe(1);
       expect(result['digest']).toEqual({});
     }
+  });
+
+  it.each([
+    ['hold', { status: 200, action: 'hold' }, false, false],
+    ['a lost reply', null, false, true],
+    ['a 401', { status: 401 }, false, true],
+    ['a 503', { status: 503 }, false, true],
+    ['a 200 with no action', { status: 200 }, false, true],
+    ['a legacy 404', { status: 404 }, true, false],
+    ['reconcile: a start already authorized, left to its owner', { status: 200, action: 'reconcile' }, false, false],
+    ['observe: a worker already bound, left to its owner', { status: 200, action: 'observe' }, false, false],
+  ])('first start: %s', async (_name, begin, works, releases) => {
+    const r = await runWorkflow({ claims: [launch], begin });
+    expect(r.prompts.some((p) => p.label === 'work work-1 T1')).toBe(works);
+    expect(r.prompts.some((p) => p.label === 'release work-1 T1')).toBe(releases);
+    expect(r.prompts.find((p) => p.label === 'begin work-1 T1')!.prompt).toContain('"begin"');
   });
 
   it('5: a claimer that returns nothing is retried once, and two in a row end the loop', async () => {

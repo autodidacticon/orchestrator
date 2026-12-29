@@ -352,7 +352,7 @@ describe('the worker loop with a claim in flight', () => {
     expect(await loop).toBe(0);
     expect(calls.filter((c) => c.route === '/v1/claims')).toHaveLength(1);
     const releases = calls.filter((c) => c.route.endsWith('/release'));
-    expect(releases).toEqual([{ method: 'POST', route: '/v1/launches/L1/release', body: { workerId: 'w-1', reason: 'podTerminating' } }]);
+    expect(releases).toEqual([{ method: 'POST', route: '/v1/launches/L1/release', body: { workerId: 'w-1', reason: 'podTerminating', unstarted: true } }]);
     expect(out.some((l) => l.includes(' agent-start ') || l.includes(' checkout '))).toBe(false);
     expect(out).toContain('worker w-1 terminating - -');
     expect(out).toContain('worker w-1 released L1 T1');

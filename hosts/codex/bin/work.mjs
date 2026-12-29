@@ -4,6 +4,7 @@
  * See specs/host-integration "Work loop by runner kind" and "Work loop ends a hung agent".
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createWriteStream, readFileSync, realpathSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -37,6 +38,7 @@ import {
   OWNERSHIP_READS,
   ownershipDetail,
   ownershipOf,
+  startVerdict,
   PACKAGE_NAME,
   packageModules,
   parseWorkArgs,
@@ -82,6 +84,7 @@ export {
   noteEveryMs,
   OWNERSHIP_BACKOFF_MS,
   OWNERSHIP_READS,
+  ownershipDetail,
   ownershipOf,
   PACKAGE_NAME,
   packageModules,
@@ -126,6 +129,7 @@ export async function runWork(opts, mods) {
   };
   const warned = new Set();
   const executed = new Set();
+  const spawned = new Set();
   const releasedKeep = new Map();
   let previewMissing = false;
 
@@ -155,11 +159,11 @@ export async function runWork(opts, mods) {
     return { state: 'unknown' };
   }
 
-  async function release(c, reason, keep) {
+  async function release(c, reason, keep, limit, unstarted, attempt) {
     let r;
     try {
       releasedKeep.set(c.launchId, keep);
-      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep });
+      r = await http('POST', `/v1/launches/${c.launchId}/release`, { reason, keep, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}), ...(attempt ? { attempt } : {}) });
     } catch (err) {
       r = { status: 0, body: { reason: String(err) } };
     }
@@ -170,12 +174,12 @@ export async function runWork(opts, mods) {
   async function work(workerId, c) {
     const named = c.binding?.target?.runner ?? c.runner;
     if (named !== undefined && named !== kind) {
-      await release(c, `the claim is for runner ${named}; this loop runs ${kind}`, true);
+      await release(c, `the claim is for runner ${named}; this loop runs ${kind}`, true, undefined, true);
       return 'startFailed';
     }
     const blk = adapter.block(c);
     if (!blk) {
-      await release(c, `the daemon sent no ${kind} settings with the claim (an older daemon)`, false);
+      await release(c, `the daemon sent no ${kind} settings with the claim (an older daemon)`, false, undefined, true);
       return 'startFailed';
     }
     const warning = translationWarning(c.binding);
@@ -198,8 +202,25 @@ export async function runWork(opts, mods) {
       await adapter.cleanup?.(launch);
       const why = err?.message ?? String(err);
       log(`${workerId}: ${c.taskId} refused before ${adapter.label} started: ${why}`);
-      await release(c, `${kind} was not started: ${why}`, false);
+      await release(c, `${kind} was not started: ${why}`, false, undefined, true);
       return 'refused';
+    }
+    // INVARIANT: the pool is rechecked here, after all setup and directly before the process exists; an older daemon that does not answer the receipt leaves the claim as the authorization.
+    const attempt = randomUUID();
+    const gate = startVerdict(await http('POST', `/v1/launches/${c.launchId}/dispatch-receipt`, { operation: 'begin', attempt }, { authorization: `Bearer ${c.token}` }).catch(() => undefined));
+    if (gate !== 'start') {
+      await adapter.cleanup?.(launch);
+      if (gate === 'hold') {
+        log(`${workerId}: ${c.taskId} held: its pool ran out after the claim; the launch went back uncharged`);
+        return 'limited';
+      }
+      if (gate === 'bound') {
+        log(`${workerId}: ${c.taskId} a start was already authorized for this launch; leaving it to its owner`);
+        return 'repeated';
+      }
+      log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; handing the launch back`);
+      await release(c, `${kind} was not started: the daemon did not confirm that the launch may start`, false, undefined, true, attempt);
+      return 'unconfirmed';
     }
     const logFile = path.join(orchDir, `${kind}-work.log`);
     const out = createWriteStream(logFile, { flags: 'a' });
@@ -212,6 +233,7 @@ export async function runWork(opts, mods) {
     const exit = await new Promise((resolve) => {
       let child;
       try {
+        spawned.add(c.launchId);
         child = spawn('/bin/sh', ['-c', `${cmd}\n# orch-launch:${c.launchId}`], { cwd: c.worktree, env: launchProcessEnv(blk, extraEnv), detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
       } catch (err) {
         spawnError = err;
@@ -265,8 +287,8 @@ export async function runWork(opts, mods) {
           let state;
           try {
             const s = await http('GET', '/v1/status');
-            state = s.status === 200 && usableStatus(s.body) ? launchState(s.body, workerId, c) : 'running';
-            if (s.status === 200 && usableStatus(s.body)) {
+            state = s.status === 200 && usableStatus(s.body, workerId, c, false) ? launchState(s.body, workerId, c) : 'running';
+            if (s.status === 200 && usableStatus(s.body, workerId, c, false)) {
               const limit = silenceLimitMs(opts.maxSilenceMs, c, s.body, maxSilenceMs);
               if (limit !== maxSilenceMs) log(`${workerId}: ${c.taskId} silence limit ${maxSilenceMs}ms -> ${limit}ms (the daemon's health.stuckFailAfterMs)`);
               maxSilenceMs = limit;
@@ -320,8 +342,11 @@ export async function runWork(opts, mods) {
         : rawFailure;
     log(`${workerId}: ${c.taskId} ${kind} exited (code ${exit.code}${exit.signal ? `, ${exit.signal}` : ''})${terminated ? ` terminated: ${terminated.why}` : failure ? ` ${failure.reason}${failure.detail ? `: ${failure.detail}` : ''}` : ''}${own === 'held' ? '; no report' : own === 'unknown' ? '; ownership unknown' : ''}`);
     const settle = async (reason, keep, heldResult, goneResult) => {
-      const r = await release(c, reason, keep);
-      if (own === 'held' || r.status === 200) return heldResult;
+      const limit = failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined;
+      const r = await release(c, reason, keep, limit);
+      if (r.status === 200) return limit && r.body?.limit ? 'limited' : heldResult;
+      if (own === 'held') return heldResult;
+      if (ownInfo.open) return goneResult;
       if (r.status === 409 && RELEASE_GONE_REASON.test(String(r.body?.reason ?? ''))) return goneResult;
       log(`${workerId}: ${c.taskId} launch ${c.launchId.slice(0, 8)} is unconfirmed: neither status nor the release could confirm who holds it; counted as a failure`);
       return 'unconfirmed';
@@ -331,7 +356,7 @@ export async function runWork(opts, mods) {
       if (own === 'gone') return result;
       return settle(`${kind} was terminated by the work loop: ${terminated.why}`, false, result, result);
     }
-    if (own === 'gone') return 'started';
+    if (own === 'gone' && !(ownInfo.open && failure?.reason === 'providerLimit')) return 'started';
     if (stopping) return settle(`the ${kind} work loop was stopped`, true, 'started', 'started');
     if (startFailed) {
       return settle(`${kind} failed to start${failure ? `: ${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}` : ''}`, true, failure?.reason === 'startupContended' ? 'contended' : 'startFailed', 'started');
@@ -413,14 +438,15 @@ export async function runWork(opts, mods) {
     let result;
     if (executed.has(body.launchId)) {
       log(`${workerId}: ${body.taskId} launch ${body.launchId.slice(0, 8)} was already run by this loop; not running it again`);
-      await release(body, `the ${kind} work loop already ran launch ${body.launchId} and could not confirm its end`, releasedKeep.get(body.launchId) ?? true);
+      await release(body, `the ${kind} work loop already ran launch ${body.launchId} and could not confirm its end`, releasedKeep.get(body.launchId) ?? true, undefined, !spawned.has(body.launchId));
       result = 'repeated';
     } else {
       executed.add(body.launchId);
       result = await work(workerId, body);
     }
     outcomes.push({ worker: workerId, taskId: body.taskId, launchId: body.launchId, result, ...(body.binding ? { bindingId: body.binding.bindingId, outcome: body.binding.outcome } : {}) });
-    st.failures = result === 'started' ? 0 : st.failures + 1;
+    // INVARIANT: a release the daemon confirmed as a provider limit is the pool's cooldown, not this loop's failure: it neither counts toward the stop threshold nor resets it.
+    if (result !== 'limited') st.failures = result === 'started' ? 0 : st.failures + 1;
     if (st.failures >= opts.maxFailures) {
       log(`${workerId}: ${st.failures} launches in a row ended without ${kind} running or reporting; this loop stops`);
       return 'stop';

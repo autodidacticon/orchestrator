@@ -3,6 +3,7 @@
  * See specs/worker-pool and specs/worker-runners "Unannounced shim startup classification".
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { allowedEnv, sshEnv, withoutStore } from '../runs/childEnv.js';
@@ -19,7 +20,7 @@ import {
 } from '../runner/opencode.js';
 import { isAnnouncingShim, resolveShimStartupFailure, shimCommand, shimEnv, type ShimSpec } from '../runner/shim-command.js';
 import { FALLBACK_FILE, gitOut, ORCH_DIR, prepareClone } from './clone.js';
-import { composeAgentCommand, heartbeatEveryMs, launchState, type RemoteClaim, type Schedule, startLoopHeartbeat, startOf } from './claim-plan.js';
+import { composeAgentCommand, heartbeatEveryMs, launchOwnershipOpen, launchState, launchStatusUsable, type RemoteClaim, type Schedule, startLoopHeartbeat, startOf } from './claim-plan.js';
 import type { ApiCall, ApiResult } from './http.js';
 import { runScriptedAgent } from './scripted.js';
 import { TailKeeper, type UsagePostBody, usagePostBody } from './usage.js';
@@ -264,6 +265,7 @@ async function workClaimed(
   let usage: UsagePostBody | undefined;
   let run: AgentRun | undefined;
   let commandCode: number | undefined;
+  let started = false;
   const combined = new TailKeeper();
   try {
     if (!claim.repoUrl) throw new Error('the claim carries no repoUrl (set git.workerOriginUrl or git.originUrl on the daemon)');
@@ -277,7 +279,7 @@ async function workClaimed(
   } catch (e) {
     log('checkout-failed', claim, e instanceof Error ? e.message : String(e));
     await stopHeartbeat();
-    await release(call, s, claim, `the worker could not prepare its clone: ${e instanceof Error ? e.message : String(e)}`, t);
+    await release(call, s, claim, `the worker could not prepare its clone: ${e instanceof Error ? e.message : String(e)}`, t, undefined, true);
     return ending();
   }
   log('checkout', claim, `${clone} on ${claim.branch} at ${startOf(claim)}`);
@@ -295,10 +297,21 @@ async function workClaimed(
         log('route-refused', claim, e.detail);
         t.onRouteRefused?.();
         await stopHeartbeat();
-        await release(call, s, claim, e.message, t);
+        await release(call, s, claim, e.message, t, undefined, true);
         return ending();
       }
     }
+    // INVARIANT: the pool is rechecked after the clone and every other setup step, directly before the agent starts; an older daemon that does not answer leaves the claim as the authorization.
+    const attempt = randomUUID();
+    const gate = startVerdict(await call('POST', `/v1/launches/${claim.launchId}/dispatch-receipt`, { operation: 'begin', attempt }, claim.token).catch(() => undefined));
+    if (gate !== 'start') {
+      const said = { hold: 'its pool ran out after the claim; the launch went back uncharged', bound: 'a start was already authorized for this launch; leaving it to its owner', unconfirmed: 'the first-start check got no answer that allows a start; the launch is handed back' };
+      log(gate === 'hold' ? 'held' : 'start-' + gate, claim, said[gate]);
+      await stopHeartbeat();
+      if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t, undefined, true, attempt);
+      return ending();
+    }
+    started = true;
     log('agent-start', claim);
     if (s.agent === 'scripted') {
       const res = await runScriptedAgent({
@@ -343,6 +356,11 @@ async function workClaimed(
     log('agent-exit', claim);
   } catch (e) {
     log('agent-error', claim, e instanceof Error ? e.message : String(e));
+    if (!started) {
+      await stopHeartbeat();
+      await release(call, s, claim, `the worker could not set up the agent: ${e instanceof Error ? e.message : String(e)}`, t, undefined, true);
+      return ending();
+    }
   } finally {
     await run?.cleanup?.();
   }
@@ -352,11 +370,13 @@ async function workClaimed(
   let state: 'reported' | 'held' | 'ended' = 'ended';
   let statusBody: Record<string, unknown> | undefined;
   let read = false;
+  let open = false;
   try {
     const st = await call('GET', '/v1/status');
-    if (st.status === 200) {
+    if (st.status === 200 && launchStatusUsable(st.body, claim, s.workerId)) {
       statusBody = st.body;
       state = launchState(st.body, s.workerId, claim);
+      open = state === 'ended' && launchOwnershipOpen(st.body, claim);
       read = true;
     } else t.err(`worker ${s.workerId} status: ${st.status} ${JSON.stringify(st.body).slice(0, 200)}\n`);
   } catch (e) {
@@ -372,9 +392,12 @@ async function workClaimed(
     if (handed.answered) await postUsage(call, claim, usage, t);
     return handed.code;
   }
-  if (state === 'held') {
-    const reason = heldReleaseReason(s, claim, run, statusBody, combined.text(), commandCode);
-    await release(call, s, claim, reason, t);
+  const failure = state === 'held' || !read || open ? classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, combined.text(), commandCode) : undefined;
+  const limit = failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined;
+  // INVARIANT: an unreadable status is unknown ownership, not a lost launch; a verified limit is still settled through the scoped release, which the daemon refuses when the launch is no longer this worker's.
+  if (state === 'held' || ((!read || open) && limit)) {
+    const reason = state === 'held' ? heldReleaseReason(s, claim, run, statusBody, combined.text(), commandCode) : 'the agent exited on a provider limit';
+    await release(call, s, claim, reason, t, limit);
   } else {
     log('ended', claim);
   }
@@ -452,7 +475,7 @@ async function handBackLaunch(s: WorkerLaunchConfig, call: ApiCall, claim: Remot
 
 export async function releaseUnstarted(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, t: LaunchTools): Promise<number> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason: POD_TERMINATING });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason: POD_TERMINATING, unstarted: true }, { launch: claim.token });
     if (r.status === 200) {
       t.log('released', claim, `${POD_TERMINATING} -> ${r.status} ${String(r.body['outcome'] ?? '')}`);
       return 0;
@@ -566,9 +589,23 @@ async function postFallback(call: ApiCall, claim: RemoteClaim, clone: string, te
   return kind === 'submit' && isAccepted(res);
 }
 
-export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools): Promise<void> {
+/**
+ * What the first-start receipt allows. Only a positive answer (a new start, or a start it already authorized) starts the
+ * agent; a 404 is a daemon without the route and leaves the claim as the authorization. `reconcile` and `observe` mean a
+ * start was already authorized, possibly to another consumer that is running it: this one starts nothing and releases
+ * nothing. A lost reply, a refusal or a server error is unconfirmed and starts nothing.
+ */
+export function startVerdict(res: ApiResult | undefined): 'start' | 'hold' | 'bound' | 'unconfirmed' {
+  if (res === undefined) return 'unconfirmed';
+  if (res.status === 404) return 'start';
+  if (res.status !== 200) return 'unconfirmed';
+  const action = res.body['action'];
+  return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : action === 'reconcile' || action === 'observe' ? 'bound' : 'unconfirmed';
+}
+
+export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }, unstarted?: boolean, attempt?: string): Promise<void> {
   try {
-    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason });
+    const r = await call('POST', `/v1/launches/${claim.launchId}/release`, { workerId: s.workerId, reason, ...(limit ? { limit } : {}), ...(unstarted ? { unstarted } : {}), ...(attempt ? { attempt } : {}) }, { launch: claim.token });
     t.log('released', claim, `${reason} -> ${r.status} ${String(r.body['outcome'] ?? r.body['reason'] ?? '')}`);
   } catch (e) {
     t.log('release-failed', claim, e instanceof Error ? e.message : String(e));

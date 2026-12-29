@@ -2,6 +2,7 @@
  * Pure model/effort selection, stream-json usage parser, and exit failure classifier for `agy` (Google Antigravity CLI).
  * Re-exported by `src/runner/agy.ts`. See specs/worker-runners, specs/model-selection, and specs/health-monitoring.
  */
+import { LIMIT, providerLimitOf } from '../limits/index.js';
 import type { RunnerFailure, TokenUsage, Usage } from './runner.js';
 import type { Effort } from './selection.js';
 
@@ -237,6 +238,7 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
   let errorDetail: string | undefined;
   let printTimeoutDetail: string | undefined;
   const diagLines: string[] = [];
+  let terminalDiag: string | undefined;
 
   for (const rawLine of trimmed.split('\n')) {
     const lineTrimmed = rawLine.trim();
@@ -249,7 +251,10 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
       continue;
     }
     const kind = ev['event'];
-    if (kind === 'init' || kind === 'step_update' || kind === 'agent_step') sawInitOrStep = true;
+    if (kind === 'init' || kind === 'step_update' || kind === 'agent_step') {
+      sawInitOrStep = true;
+      terminalDiag = undefined;
+    }
     if (kind === 'error' || agyErrIdx >= 0) {
       const reason = typeof ev['reason'] === 'string' ? ev['reason'] : '';
       const msg =
@@ -259,6 +264,7 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
             ? ev['message']
             : JSON.stringify(ev);
       diagLines.push(msg);
+      terminalDiag = msg;
       if (reason === 'print_timeout' || PRINT_TIMEOUT_RE.test(msg)) printTimeoutDetail ??= msg.slice(0, 240);
       else errorDetail ??= msg.slice(0, 240);
     }
@@ -280,7 +286,10 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
       if (finishedReason === 'print_timeout') printTimeoutDetail ??= `result finished_reason: ${finishedReason}`;
       if (res['status'] === 'ERROR' && typeof res['error'] === 'string') {
         diagLines.push(res['error']);
+        terminalDiag = res['error'];
         errorDetail ??= res['error'].slice(0, 240);
+      } else if (res['status'] !== 'ERROR') {
+        terminalDiag = undefined;
       }
     }
   }
@@ -295,6 +304,8 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
   if (AUTH_FAILED_RE.test(diagText)) {
     return { reason: 'authFailed', detail: firstMatchingLine(diagText, AUTH_FAILED_RE) };
   }
+  // INVARIANT: only the last structured error record, with no agent step or successful result after it, is a provider limit; a plain line or an earlier 429 the agent recovered from is not.
+  if (terminalDiag && LIMIT.test(terminalDiag)) return providerLimitOf(firstMatchingLine(terminalDiag, LIMIT), terminalDiag);
   if (printTimeoutDetail || exitCode === 3 || PRINT_TIMEOUT_RE.test(diagText)) {
     return { reason: 'printTimeout', detail: printTimeoutDetail ?? firstMatchingLine(diagText || trimmed, PRINT_TIMEOUT_RE) };
   }

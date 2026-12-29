@@ -27,6 +27,7 @@ export const HELD_EXACT_CODES = new Set(['workerHoldsLaunch', 'negotiationUnavai
 
 const STRONG_FAILURE_REASONS = new Set([
   'mcpStartupFailed',
+  'providerLimit',
   'authFailed',
   'unknownModel',
   'unknownFlag',
@@ -495,20 +496,27 @@ export function authHeaders(route, env = process.env) {
   return token ? { authorization: `Bearer ${token}` } : {};
 }
 
-export function usableStatus(body) {
+export function usableStatus(body, workerId, c, heldNeedsLiveTask = true) {
   if (!body || typeof body !== 'object' || !Array.isArray(body.workers)) return false;
   const by = body.byStatus;
-  return Boolean(by) && typeof by === 'object' && !Array.isArray(by) && ['running', 'waiting', 'submitted', 'done'].every((k) => by[k] === undefined || Array.isArray(by[k]));
+  if (!by || typeof by !== 'object' || Array.isArray(by) || !['running', 'waiting', 'submitted', 'done'].every((k) => by[k] === undefined || Array.isArray(by[k]))) return false;
+  if (!c) return true;
+  const live = ['running', 'waiting', 'submitted', 'done'].some((k) => (by[k] ?? []).includes(c.taskId));
+  const listed = Object.values(by).some((l) => Array.isArray(l) && l.includes(c.taskId));
+  return listed && body.workers.every((w) => (w.id !== workerId || typeof w.launchId === 'string') && (w.launchId !== c.launchId || live || !heldNeedsLiveTask));
 }
 
 export const RELEASE_GONE_REASON = /^launch \S+ is (not a live claimed launch|superseded; task is \w+)$/;
 
 export function ownershipDetail(s, workerId, c) {
-  if (!s || s.status !== 200 || !usableStatus(s.body)) return { state: 'unknown' };
+  if (!s || s.status !== 200 || !usableStatus(s.body, workerId, c)) return { state: 'unknown' };
   const entry = (s.body.workers ?? []).find((w) => w.id === workerId && w.launchId === c.launchId);
   const by = s.body.byStatus ?? {};
   const state = entry && ((by.running ?? []).includes(c.taskId) || (by.waiting ?? []).includes(c.taskId)) ? 'held' : 'gone';
-  return { state, shimReady: entry?.shimReady, shimContacted: entry?.shimContacted, native: Boolean(entry?.native) };
+  const active = (by.running ?? []).includes(c.taskId) || (by.waiting ?? []).includes(c.taskId);
+  const ids = [s.body.liveLaunches, s.body.workers].flatMap((l) => (Array.isArray(l) ? l : [])).filter((e) => e.taskId === c.taskId && typeof e.launchId === 'string').map((e) => e.launchId);
+  const open = state === 'gone' && active && (ids.length === 0 || ids.includes(c.launchId));
+  return { state, open, shimReady: entry?.shimReady, shimContacted: entry?.shimContacted, native: Boolean(entry?.native) };
 }
 
 export function ownershipOf(s, workerId, c) {
@@ -526,6 +534,18 @@ export function resolveWorkShimFailure(failure, facts) {
     return failure;
   }
   return { reason: 'mcpStartupFailed', ...(failure?.detail ? { detail: failure.detail } : {}) };
+}
+
+/**
+ * What a first-start receipt answer allows: only a positive answer starts the agent. A 404 is a daemon without the
+ * route, which leaves the claim as the authorization; a lost reply, a refusal or a server error starts nothing.
+ */
+export function startVerdict(res) {
+  if (res === undefined) return 'unconfirmed';
+  if (res.status === 404) return 'start';
+  if (res.status !== 200) return 'unconfirmed';
+  const action = res.body?.action;
+  return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : action === 'reconcile' || action === 'observe' ? 'bound' : 'unconfirmed';
 }
 
 export function makeClient(base, retryWindowMs = 60_000) {

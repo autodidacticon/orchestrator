@@ -133,3 +133,59 @@ When `scheduling.scopes` is disabled, nothing SHALL be deferred.
 #### Scenario: Overlapping tasks admitted together
 - **WHEN** `scheduling.scopes` is false, capacity is free for all three, and A, B and E with overlapping scopes are ready
 - **THEN** A, B and E are all launched and the deferred list is empty
+
+### Requirement: Provider limit pools
+Launches that share a provider account or API limit SHALL draw from a named pool. A launch SHALL belong to the first pool of `limits.pools` whose `runners` and `models` lists it matches (an omitted list matches all), else to a pool named by its runner kind.
+
+#### Scenario: Pool of a launch
+- **WHEN** `limits.pools` names `shared` for runners `claude-code` and `codex`
+- **THEN** launches of either kind draw from `shared`, and an `opencode` launch draws from the pool `opencode`
+
+### Requirement: Exhausted pool holds new launches
+A death diagnosed `providerLimit` SHALL mark its pool exhausted until the reset time the log named, else until `limits.defaultResetMs` (default 15 minutes) after the death. The mark SHALL be durable, appended as a `pool.exhausted` event, and a later reset SHALL replace an earlier one but never shorten a hold. Until the reset time admission SHALL NOT launch a task on the pool and a parked launch on it SHALL NOT be spawned.
+
+#### Scenario: One pool is exhausted
+- **WHEN** a `claude-code` launch dies on a limit that resets in 90 seconds and a `codex` task is ready
+- **THEN** the `codex` task launches, no further `claude-code` task launches until the reset, and held tasks launch at the next tick after it
+
+### Requirement: A held pool is enforced at every start boundary
+Every path that starts or hands out a launch SHALL decide the hold on the pool it would execute on, a negotiated target's when bound: claims, previews, offers, prepared spawn, recovery relaunch. The final spawn SHALL check again directly before the process exists, and a native or pull worker's first-start receipt, asked after its setup, SHALL settle alike; on a held pool, end the launch and return its task to `unstarted` with no attempt spent.
+
+#### Scenario: Pool exhausted between admission and spawn
+- **WHEN** a prepared launch's pool becomes exhausted before the runner spawns it
+- **THEN** the launch ends as `poolExhausted`, its task is `unstarted` with `attempts` unchanged, and it is admitted again after the reset
+
+#### Scenario: A pull worker begins after its pool ran out
+- **WHEN** a claimed pull worker asks to begin after its setup and its pool is exhausted
+- **THEN** the daemon ends the launch as `poolExhausted` uncharged and answers `hold`, and the worker starts nothing
+
+#### Scenario: A pull worker gets no positive answer
+- **WHEN** a pull worker's first-start request is lost, refused or answered with a server error
+- **THEN** the worker starts no agent and hands the launch back, while an older daemon answering 404 leaves the claim as the authorization
+
+#### Scenario: A pull worker finds a start already authorized
+- **WHEN** a pull worker's first-start request is answered `reconcile` or `observe`
+- **THEN** the worker starts no agent and releases nothing, leaving the launch to the consumer that holds the authorization
+
+#### Scenario: A pre-start handback after an authorized start
+- **WHEN** a release marked `unstarted` arrives for a launch whose first-start receipt exists
+- **THEN** the daemon refuses it with `startAuthorized` and the launch stays live, unless it names the attempt id the grant was issued to
+
+#### Scenario: A lost first-start reply
+- **WHEN** the consumer that was granted a first start repeats its begin or hands the grant back, naming the attempt id it sent with the first begin
+- **THEN** the repeat is told to spawn again and the handback returns the unused grant uncharged, while a begin or handback with another attempt id changes nothing
+
+#### Scenario: A verified limit when status cannot show ownership
+- **WHEN** a pull worker's agent exits on a verified provider limit and status shows its task running with no live launch ID that names it
+- **THEN** the worker sends the scoped limit release and the daemon records it only for the launch that worker holds, while a live launch ID of another launch for the task confirms a successor and any other exit leaves it alone
+
+#### Scenario: A preview names the hold
+- **WHEN** a worker previews claims while the pool of a parked launch's target is exhausted
+- **THEN** the launch is listed as incompatible with reason `poolExhausted`, as a claim would refuse it
+
+### Requirement: A held pool costs nothing else
+A launch not yet started on an exhausted pool SHALL end as `poolExhausted` at the next tick and return its task to `unstarted`, so a held task takes no capacity or scope and spends no attempt; after the reset it re-enters normal admission, and tasks on other pools SHALL be admitted as usual. The daemon SHALL NOT count itself quiescent while a pool holds a task.
+
+#### Scenario: A held task defers nothing
+- **WHEN** capacity is 1 and the only ready task is held by an exhausted pool
+- **THEN** no launch is created, no attempt is spent and the status report counts the task as held

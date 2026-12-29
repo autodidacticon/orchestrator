@@ -16,6 +16,7 @@ import { resetEnvPolicy, setEnvPolicy } from '../../../src/runs/childEnv.js';
 import { parseExecutionProfile } from '../../../src/runner/equivalence.js';
 import { parseOpenCodeRouteMaterial } from '../../../src/runner/opencode.js';
 import { runWorkerLoop, workerSettings, type WorkerSettings } from '../../../src/worker/loop.js';
+import { gitIn, makeRepo, makeSlice, type SliceHarness } from '../../slice/harness.js';
 import { CAPTURE_PORT } from '../task-4.4/cases.js';
 import {
   bindingOf,
@@ -61,6 +62,14 @@ interface Scenario {
   exact?: boolean;
   /** How many launches the daemon hands out (and the loop works) before it stops; default 1. */
   launches?: number;
+  /** What the daemon answers the first-start receipt with; undefined is a lost reply. Default: a 200 spawn. */
+  /** A status answer other than the usual 200 (the loop then cannot read who holds the launch). */
+  statusCode?: number;
+  emptyStatus?: boolean;
+  successorStatus?: boolean | 'confirmed';
+  receipt?: { status: number; body: Record<string, unknown> } | 'lost';
+  /** A real daemon holding the claim: the receipt and release calls reach it, and a 'lost' receipt loses only the reply it already recorded. */
+  daemon?: { base: string; launchId: string; token: string };
 }
 
 interface Outcome {
@@ -69,6 +78,10 @@ interface Outcome {
   err: string;
   calls: Invocation[];
   releases: Array<Record<string, unknown>>;
+  releaseHeaders: Array<string | null>;
+  begins: Array<Record<string, unknown>>;
+  /** The daemon's own answer to each forwarded receipt, whether or not the worker read it. */
+  granted: unknown[];
   clone: string;
   /** Every pause the loop took, in ms. */
   sleeps: number[];
@@ -103,9 +116,9 @@ async function runScenario(s: Scenario): Promise<Outcome> {
   const claim: Record<string, unknown> = {
     ok: true,
     access: 'remote',
-    launchId: 'L1',
+    launchId: s.daemon?.launchId ?? 'L1',
     taskId: 'T1',
-    token: 'launch-token',
+    token: s.daemon?.token ?? 'launch-token',
     repoUrl: repo,
     branch: 'task/T1/l1',
     baseSha,
@@ -119,6 +132,9 @@ async function runScenario(s: Scenario): Promise<Outcome> {
     opencode: { settings: openCodeSettings(s.settings ?? {}), allowedTools: [], maxWaitMs: 60_000, retryWindowMs: 1000, env: {}, ...(s.exact ? {} : { profile: claimedProfile(s.name) }) },
   };
   const releases: Array<Record<string, unknown>> = [];
+  const releaseHeaders: Array<string | null> = [];
+  const begins: Array<Record<string, unknown>> = [];
+  const granted: unknown[] = [];
   let claims = 0;
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
     const route = String(url).replace('http://daemon.test', '').split('?')[0]!;
@@ -139,9 +155,30 @@ async function runScenario(s: Scenario): Promise<Outcome> {
         reserved: [],
       });
     if (route === '/v1/claims') return claims++ < (s.launches ?? 1) ? json(200, claim) : json(404, { ok: false });
-    if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1' }] });
+    if (route === '/v1/status' && s.statusCode) return json(s.statusCode, { error: 'unavailable' });
+    if (route === '/v1/status' && s.emptyStatus) return json(200, { workers: [], byStatus: {} });
+    if (route === '/v1/status' && s.successorStatus) return json(200, { workers: [], liveLaunches: s.successorStatus === 'confirmed' ? [{ launchId: 'L2', taskId: 'T1' }] : [], byStatus: { running: ['T1'], waiting: [], submitted: [], done: [] } });
+    if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1', taskId: 'T1' }] });
+    if (s.daemon && /\/v1\/launches\/[^/]+\/(dispatch-receipt|release)$/.test(route)) {
+      const real = await fetch(`${s.daemon.base}${route}`, init);
+      if (route.endsWith('/dispatch-receipt')) {
+        begins.push(body);
+        granted.push(await real.clone().json());
+        if (s.receipt === 'lost') throw new TypeError('fetch failed');
+      } else {
+        releases.push(body);
+        releaseHeaders.push(new Headers(init?.headers).get('x-orch-launch-token'));
+      }
+      return real;
+    }
+    if (route.endsWith('/dispatch-receipt')) {
+      begins.push(body);
+      if (s.receipt === 'lost') throw new TypeError('fetch failed');
+      return s.receipt ? json(s.receipt.status, s.receipt.body) : json(200, { ok: true, action: 'spawn' });
+    }
     if (route.endsWith('/release')) {
       releases.push(body);
+      releaseHeaders.push(new Headers(init?.headers).get('x-orch-launch-token'));
       return json(200, { ok: true, outcome: 'released' });
     }
     return json(200, { ok: true });
@@ -170,7 +207,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
   const sleep = (ms: number) => (sleeps.push(ms), new Promise<void>((r) => setTimeout(r, 1)));
   const code = await runWorkerLoop(settings, { fetch: fetchFn, sleep, out: (l) => out.push(l), err: (t) => void (err += t), claimKey: 'remote-claim-key-0123456789' });
   const clone = out.find((l) => / checkout /.test(l)) ? (err.match(/checkout: (\S+) on /)?.[1] ?? '') : '';
-  return { code, out, err, calls: invocations(log), releases, clone, sleeps };
+  return { code, out, err, calls: invocations(log), releases, releaseHeaders, begins, granted, clone, sleeps };
 }
 
 describe('orchestrator-worker (runWorkerLoop): a bound OpenCode route is enforced in the clone before the agent starts', () => {
@@ -217,6 +254,101 @@ describe('orchestrator-worker (runWorkerLoop): a bound OpenCode route is enforce
     expect(runs).toHaveLength(1);
     expect(runs[0]!.config).toBeUndefined();
     expect(runs[0]!.argv).toEqual(['run', '--model', 'openrouter/deepseek/deepseek-v4.1-flash-1017', '--effort', 'high']);
+  }, 60_000);
+});
+
+describe('orchestrator-worker (runWorkerLoop): the first-start receipt after setup decides the start', () => {
+  const cases: Array<[string, Scenario['receipt'], boolean, boolean]> = [
+    ['a hold', { status: 200, body: { action: 'hold' } }, false, false],
+    ['a lost reply', 'lost', false, true],
+    ['a 401', { status: 401, body: {} }, false, true],
+    ['a 503', { status: 503, body: {} }, false, true],
+    ['an older daemon with no route (404)', { status: 404, body: {} }, true, false],
+    ['a reconcile answer (a start already authorized to another consumer)', { status: 200, body: { action: 'reconcile' } }, false, false],
+    ['an observe answer (an already-bound worker)', { status: 200, body: { action: 'observe' } }, false, false],
+  ];
+  for (const [name, receipt, starts, releases] of cases) {
+    it(`${name}: ${starts ? 'starts the agent' : 'starts no agent'}${releases ? ' and hands the launch back' : ''}`, async () => {
+      const o = await runScenario({ name: 'gateway-controlled-high', receipt });
+      expect(o.out.some((l) => / agent-start /.test(l))).toBe(starts);
+      expect(o.calls.filter((c) => c.kind === 'run')).toHaveLength(starts ? 1 : 0);
+      const reasons = o.releases.map((r) => String(r['reason']));
+      expect(reasons.includes('the daemon did not confirm that the launch may start')).toBe(releases);
+      if (!starts && !releases) expect(reasons).toEqual([]);
+      if (releases) expect(o.releaseHeaders).toEqual(['launch-token']);
+      if (releases) expect(o.releases[0]).toMatchObject({ unstarted: true, attempt: o.begins[0]!['attempt'] });
+      if (releases) expect(String(o.begins[0]!['attempt'])).toMatch(/^[A-Za-z0-9._:-]{8,100}$/);
+    }, 60_000);
+  }
+});
+
+describe('orchestrator-worker (runWorkerLoop): a lost reply to a first start the daemon granted', () => {
+  let slice: SliceHarness | undefined;
+  afterEach(async () => {
+    await slice?.cleanup();
+    slice = undefined;
+  });
+  it('hands the grant back unstarted with its own attempt, and the daemon returns the task uncharged', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'ppe-7-1-daemon-'));
+    const repo = makeRepo(root);
+    const bare = path.join(root, 'origin.git');
+    gitIn(root, 'clone', '-q', '--bare', repo, bare);
+    slice = await makeSlice({
+      graph: 'nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n',
+      dir: root,
+      repo,
+      config: {
+        leaseTtlMs: 60_000,
+        apiBaseUrl: 'http://orchestrator.example:8080',
+        runner: { mode: 'pull', access: 'remote', claimWindowMs: 60_000 },
+        git: { pushIntegration: true, originUrl: bare, fetchIntervalMs: 0 },
+        health: { stuckAfterMs: 0, stuckFailAfterMs: 0, reportGraceMs: 0 },
+      } as never,
+    });
+    slice.store.setKv('run.destination', JSON.stringify({ value: 'remote-pool', source: 'file' }));
+    await slice.orch.tick();
+    const base = slice.orch.apiBaseUrl;
+    const res = await fetch(`${base}/v1/claims`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workerId: 'w-1', access: 'remote', runner: 'claude-code', receiptKey: 'remote-receipt-key-0123456789' }) });
+    const real = (await res.json()) as Record<string, unknown>;
+    expect(res.status).toBe(200);
+    const o = await runScenario({ name: 'gateway-controlled-high', receipt: 'lost', daemon: { base, launchId: String(real['launchId']), token: String(real['token']) } });
+    expect(o.granted.length).toBeGreaterThan(0);
+    expect(o.granted.every((g) => (g as Record<string, unknown>)['action'] === 'spawn')).toBe(true);
+    expect(new Set(o.begins.map((b) => b['attempt'])).size).toBe(1);
+    expect(o.calls.filter((c) => c.kind === 'run')).toEqual([]);
+    expect(o.releases).toHaveLength(1);
+    expect(o.releases[0]).toMatchObject({ unstarted: true, attempt: o.begins[0]!['attempt'] });
+    expect(slice.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(slice.store.getLaunch(String(real['launchId']))).toMatchObject({ status: 'ended' });
+  }, 60_000);
+});
+
+describe('orchestrator-worker (runWorkerLoop): a verified provider limit when the status cannot be read', () => {
+  const limited = (bin: string) => `${bin} run --model {model} --effort {effort} < {brief} | cat >/dev/null; printf '%s\\n' '{"type":"error","error":{"name":"APIError","data":{"statusCode":429,"message":"Rate limit reached. Please try again in 20s"}}}'`;
+  it('still sends the scoped limit release, with the reset the message names', async () => {
+    const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, statusCode: 503, template: limited });
+    expect(o.releases).toHaveLength(1);
+    expect(o.releases[0]).toMatchObject({ limit: { detail: expect.stringContaining('Rate limit reached') } });
+    expect(o.releases[0]!['limit']).toMatchObject({ resetAfterMs: 20_000 });
+    expect(o.releaseHeaders).toEqual(['launch-token']);
+  }, 60_000);
+  it('treats a 200 status with no worker or status data as unknown, not as an ended launch', async () => {
+    const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, emptyStatus: true, template: limited });
+    expect(o.releases).toHaveLength(1);
+    expect(o.releases[0]!['limit']).toMatchObject({ resetAfterMs: 20_000 });
+  }, 60_000);
+  it('hands a verified limit to the daemon when the task runs with no launch listed for it, but sends nothing for another exit', async () => {
+    const limit = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, successorStatus: true, template: limited });
+    expect(limit.releases).toHaveLength(1);
+    expect(limit.releases[0]!['limit']).toMatchObject({ resetAfterMs: 20_000 });
+    const plain = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, successorStatus: true });
+    expect(plain.releases).toEqual([]);
+    const confirmed = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, successorStatus: 'confirmed', template: limited });
+    expect(confirmed.releases).toEqual([]);
+  }, 60_000);
+  it('sends nothing for an exit that is no limit', async () => {
+    const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, statusCode: 503 });
+    expect(o.releases).toEqual([]);
   }, 60_000);
 });
 

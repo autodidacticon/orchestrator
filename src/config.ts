@@ -17,6 +17,9 @@ export type StageName = (typeof stageNames)[number];
 /** `health.contendedRetries` when unset. */
 export const DEFAULT_CONTENDED_RETRIES = 3;
 
+/** `limits.defaultResetMs` when unset: how long a pool is held when the limit's log line names no reset. See specs/scheduling-policy "Provider limit pools". */
+export const DEFAULT_LIMIT_RESET_MS = 15 * 60_000;
+
 /** `health.gapAfterMs` when unset: two notes of the clock further apart than this are a gap. See specs/health-monitoring "Gap in the daemon's clock". */
 export const DEFAULT_GAP_AFTER_MS = 60_000;
 
@@ -311,6 +314,29 @@ export const configSchema = z.object({
       gapAfterMs: z.number().int().nonnegative().optional(),
       /** How long after a gap nothing is admitted, resumed, spawned or verified; 0 turns the hold off. Read at start. Unset is DEFAULT_GAP_HOLD_MS. See specs/health-monitoring "Hold after a gap". */
       gapHoldMs: z.number().int().nonnegative().optional(),
+    })
+    .default({}),
+  /**
+   * Launches that share a provider account or API limit draw from a named pool. A launch belongs to the first pool whose
+   * `runners` and `models` it matches (an omitted list matches all), else to a pool named by its runner kind.
+   * See specs/scheduling-policy "Provider limit pools".
+   */
+  limits: z
+    .object({
+      pools: z
+        .array(
+          z.object({
+            name: z.string().min(1),
+            runners: z.array(z.enum(RUNNER_KINDS)).optional(),
+            models: z.array(z.string().min(1)).optional(),
+          }),
+        )
+        .default([])
+        .refine((pools) => new Set(pools.map((p) => p.name)).size === pools.length, { message: 'limits.pools names must be unique' })
+        // INVARIANT: a runner-kind name is the fallback pool of launches no configured pool matches; a configured pool of that name would absorb them.
+        .refine((pools) => pools.every((p) => !(RUNNER_KINDS as readonly string[]).includes(p.name)), { message: 'limits.pools names must not be a runner kind; those name the fallback pools' }),
+      /** Hold applied when a limit failure names no reset time; 0 holds nothing. Unset is DEFAULT_LIMIT_RESET_MS. */
+      defaultResetMs: z.number().int().nonnegative().optional(),
     })
     .default({}),
   /** Wall time per launch and cost per run. */

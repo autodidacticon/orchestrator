@@ -11,13 +11,15 @@ import { remoteBrief } from '../launch/launch.js';
 import { scrubCarry } from '../brief/lost.js';
 import { checkSubmission, optionalFullSha, remoteSealedSha } from '../agent/seal.js';
 import { crashPoint } from '../crash.js';
-import { checkCommandForTask, commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, type RunnerAccess, storeDurabilityWarning } from '../config.js';
+import { checkCommandForTask, commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_LIMIT_RESET_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, type RunnerAccess, storeDurabilityWarning } from '../config.js';
 import { type Gap, GapClock, noteIntervalMs } from '../health/gaps.js';
 import { classifyReload, type ReloadReason } from '../graph/diff.js';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
 import type { Graph, GraphNode, Id } from '../graph/model.js';
 import * as q from '../graph/query.js';
 import type { GraphSource } from '../graph/source.js';
+import { limitFailureOf, limitResetAt } from '../limits/index.js';
+import { activeHolds, type ExhaustedPool, exhaustedPools, markExhausted, poolOf, runnerHold } from '../limits/index.js';
 import type { AgentRunner, RunnerFailure, TokenUsage, Usage } from '../runner/runner.js';
 import {
   type AttemptContext, failedWorkOf,
@@ -35,7 +37,7 @@ import {
 import { git } from '../workspace/git.js';
 import { destinationConflict, dispatchSlots, exactInventoryMatch, readTicket, type Consumer } from '../launch/dispatch.js';
 import { readDestination } from '../runs/destination.js';
-import { accessOf, type Attachment, commitPolicyOf, type Launch, type RunnerMode, runIdOf, runnerOf, setRunId, type Store, type TrackerRecord, trackerOf, type VerifierJob } from '../state/store.js';
+import { accessOf, cachedContext, type Attachment, commitPolicyOf, type Launch, type RunnerMode, runIdOf, runnerOf, setRunId, type Store, type TrackerRecord, trackerOf, type VerifierJob } from '../state/store.js';
 import { readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
@@ -62,7 +64,8 @@ import { applyFingerprint, recordSignal } from '../health/progress.js';
 import { agentIntegerError, announceLaunchShimReady, diagnoseLaunchExit, heartbeatFingerprintError, noteShimContact, workerShimFields } from './shim-ready.js';
 import { exceedsStuckFail, humanDiagnoser, idleMsOf, type StuckDiagnoser } from '../health/stuck.js';
 import { applyOverridePatch, type ConfigReport, configSummary, type OverridableKey, type Overrides, readOverrides, reportOf, type Resolved, resolveLayers, type SetConfigResult, START_ONLY_KEYS, type WouldEnd } from '../runs/resolve.js';
-import { exactSelection, resolveProfile, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
+import { buildAliasRegistry, mapEffort, targetModel } from '../runner/coding-v1.js';
+import { captureSource, declaredControl, exactSelection, matchRule, resolveProfile, routeKey, routeOf, type SourceDefault, spawnAlternatives, type SpawnAlternative, type SpawnUnmapped } from '../runner/resolve-profile.js';
 import type { ExecutionProfile, ResolutionResult } from '../runner/equivalence.js';
 import {
   activeBinding,
@@ -359,6 +362,11 @@ function withResolution(l: Launch): { profileResolution?: ProfileResolution } {
   return r ? { profileResolution: r } : {};
 }
 
+/** An exhausted pool with the count of tasks it holds back. */
+export interface LimitPoolReport extends ExhaustedPool {
+  held: number;
+}
+
 export interface StatusReport {
   finished: boolean;
   stalled: boolean;
@@ -449,6 +457,8 @@ export interface StatusReport {
   ownershipPending: Id[]; outOfScope: Array<{ taskId: Id; files: string[] }>;
   /** Candidates skipped by the scope filter in the last admission pass; empty while paused. See specs/operator-control "Status report: deferred candidates". */
   deferred: Deferral[];
+  /** Pools held by a provider limit until their reset; see `limitPools`. */
+  limitPools: LimitPoolReport[];
   /** The daemon's own life: quiescence, idle time, and the configured window. See specs/operator-control "Idle exit". */
   idle: { quiescent: boolean; idleMs: number; exitAfterMs: number };
   /** Live session attachments and the claimed launches each holds. See specs/operator-control "Session attachments". */
@@ -656,6 +666,8 @@ export class Orchestrator implements OrchestratorCore {
     if (this.effectiveMode() !== 'pull' && this.store.listLaunches({ status: 'claimable' }).length) return false;
     if (this.store.listJobs({ applied: false }).length) return false;
     if (this.pendingCascade()) return false;
+    // INVARIANT: tasks held by an exhausted pool start at its reset, so the daemon must still be there then.
+    if (this.limitPools().some((p) => p.held > 0)) return false;
     // A task waiting out a prepare retry will be launched by a tick, whatever its retryAt says. See specs/pull-runner "Prepare failure limit".
     if (this.config.prepareCommand !== undefined && pendingPrepareRetries(this).length) return false;
     return true;
@@ -1516,7 +1528,20 @@ export class Orchestrator implements OrchestratorCore {
       (entry.status.kind === 'running' || entry.status.kind === 'waiting');
   }
 
-  dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown, verifiedChild = false): ApiResponse {
+  /** Whether a first start was authorized and not handed back by the consumer that holds that grant (its own attempt id, before any child was bound). */
+  private startAuthorizedFor(launchId: Id, attempt: unknown): boolean {
+    const raw = this.store.getKv('dispatch.spawn.' + launchId);
+    if (!raw) return false;
+    const receipt = JSON.parse(raw) as { workerRef?: string; attempt?: string };
+    const mine = attemptOf(attempt);
+    return !(mine !== undefined && mine === receipt.attempt && !receipt.workerRef);
+  }
+
+  dispatchReceipt(launchId: string, token: string, operation: unknown, workerRef: unknown, verifiedChild = false, attempt?: unknown): ApiResponse {
+    const ended = this.store.getLaunch(launchId);
+    if (operation === 'begin' && ended?.status === 'ended' && ended.endReason === 'poolExhausted' && secretEquals(token, ended.token)) {
+      return { status: 200, body: { launchId, action: 'hold' } };
+    }
     const launch = this.authenticate(launchId, token);
     if (!launch || !this.ownsLaunch(launch) || !launch.worker || launch.status !== 'live') return { status: 401, body: { error: 'unauthorized' } };
     if (operation !== 'begin' && operation !== 'confirm') return { status: 400, body: { error: 'Expected begin or confirm.' } };
@@ -1526,18 +1551,22 @@ export class Orchestrator implements OrchestratorCore {
     const key = 'dispatch.spawn.' + launchId;
     return this.store.transaction(() => {
       const raw = this.store.getKv(key);
-      const receipt = raw ? JSON.parse(raw) as { workerRef?: string } : undefined;
+      const receipt = raw ? JSON.parse(raw) as { workerRef?: string; attempt?: string } : undefined;
+      const mine = attemptOf(attempt);
       if (receipt?.workerRef) {
         if (operation === 'confirm' && receipt.workerRef !== workerRef) return { status: 409, body: { error: 'A different worker is already bound.' } };
         return { status: 200, body: { launchId, action: 'observe', workerRef: receipt.workerRef } };
       }
-      if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: 'reconcile' } };
+      // INVARIANT: only the consumer that was granted the start, named by its own attempt id, is told to spawn again; any other begin reconciles.
+      if (operation === 'begin' && receipt) return { status: 200, body: { launchId, action: mine !== undefined && mine === receipt.attempt ? 'spawn' : 'reconcile' } };
+      // INVARIANT: a begin with no receipt issues a new spawn instruction; a pool exhausted since the claim settles the launch uncharged and withholds it, and the receipts above keep serving starts already authorized.
+      if (operation === 'begin' && this.releaseHeldLaunch(launch, true)) { this.pendingRemovals.add(launchId); return { status: 200, body: { launchId, action: 'hold' } }; }
       if (operation === 'confirm' && !receipt) return { status: 409, body: { error: 'Begin the spawn before confirming it.' } };
       if (operation === 'confirm' && launch.worker!.native) {
         const bound = this.bindNativeChild(launchId, launch.worker!.attachment!, launch.worker!.id, workerRef as string, verifiedChild);
         if (bound.status !== 200) return bound;
       }
-      this.store.setKv(key, JSON.stringify(operation === 'begin' ? {} : { workerRef }));
+      this.store.setKv(key, JSON.stringify(operation === 'begin' ? (mine !== undefined ? { attempt: mine } : {}) : { workerRef }));
       this.store.appendEvent({ kind: operation === 'begin' ? 'dispatch.spawning' : 'dispatch.confirmed', taskId: launch.taskId, launchId, payload: {} }, this.now());
       return { status: 200, body: { launchId, action: operation === 'begin' ? 'spawn' : 'observe', ...(operation === 'confirm' ? { workerRef } : {}) } };
     });
@@ -1790,7 +1819,8 @@ export class Orchestrator implements OrchestratorCore {
       const uncharged =
         failure?.reason === 'startupContended' &&
         this.store.listEvents({ kind: 'launch.failed', taskId: launch.taskId }).filter((e) => e.payload?.['reason'] === 'startupContended' && e.payload['charged'] === false).length < allowance;
-      const payload = { ...(failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}) } : {}), charged: !uncharged };
+      const limited = failure?.reason === 'providerLimit' ? this.markLimitPool(launch, failure) : undefined;
+      const payload = { ...(failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}) } : {}), ...(limited ? { pool: limited.name, resetAt: limited.resetAt } : {}), charged: !uncharged && !limited };
       this.store.appendEvent({ kind: 'launch.failed', taskId: launch.taskId, launchId: launch.launchId, payload }, this.now());
       // A spawned launch that failed on login or model access gets proposals too; normal health handling still decides
       // the retry, and nothing is rerouted (task 2.4, design §7).
@@ -1798,11 +1828,114 @@ export class Orchestrator implements OrchestratorCore {
         const { alternatives, unmapped } = this.spawnAlternativesFor(launch.taskId);
         this.store.appendEvent({ kind: 'launch.runnerAlternatives', taskId: launch.taskId, launchId: launch.launchId, payload: { reason: failure.reason, runner: runnerOf(launch), model: launch.model, effort: launch.effort, alternatives, unmapped, applied: false } }, this.now());
       }
-      if (!uncharged) return this.fail(launch.taskId, reason, 'orchestrator', trigger);
+      if (!uncharged && !limited) return this.fail(launch.taskId, reason, 'orchestrator', trigger);
       // The `released` row leaves attempts unchanged; the next brief still names the contended death.
       const entry = this.entry(launch.taskId);
-      return this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', { carry: { ...(entry.carry ?? {}), priorFailure: reason } }, { reason: 'startupContended' });
+      return this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', { carry: { ...(entry.carry ?? {}), priorFailure: reason } }, { reason: failure?.reason ?? 'startupContended', ...(limited ? { pool: limited.name, resetAt: limited.resetAt } : {}) });
     });
+  }
+
+  /**
+   * Mark the pool of a launch that died on a provider limit exhausted until the reset its log named, else for
+   * `limits.defaultResetMs`. Appends `pool.exhausted`; the caller holds the store transaction.
+   * See specs/scheduling-policy "Provider limit pools".
+   */
+  private markLimitPool(launch: Launch, failure: RunnerFailure): ExhaustedPool {
+    const now = this.now();
+    const wait = this.config.limits.defaultResetMs ?? DEFAULT_LIMIT_RESET_MS;
+    const resetAt = limitResetAt(failure, now, wait);
+    const target = negotiatedRecord(launch)?.target;
+    const name = poolOf(this.config, target ? (target.runner as RunnerKind) : runnerOf(launch), target ? target.model : launch.model);
+    const pool = markExhausted(this.store, { name, resetAt, reason: failure.detail ?? 'provider limit', launchId: launch.launchId }, now);
+    this.store.appendEvent({ kind: 'pool.exhausted', taskId: launch.taskId, launchId: launch.launchId, payload: { pool: pool.name, resetAt: pool.resetAt, reason: pool.reason } }, now);
+    return pool;
+  }
+
+  /**
+   * The limit a worker's release reports: marks the pool and records the uncharged `launch.failed` the daemon records
+   * for a spawned launch's limit death. The caller holds the store transaction.
+   */
+  private recordLimitRelease(launch: Launch, failure: RunnerFailure): ExhaustedPool {
+    const pool = this.markLimitPool(launch, failure);
+    this.store.appendEvent({ kind: 'launch.failed', taskId: launch.taskId, launchId: launch.launchId, payload: { reason: 'providerLimit', ...(failure.detail ? { detail: failure.detail } : {}), pool: pool.name, resetAt: pool.resetAt, charged: false } }, this.now());
+    return pool;
+  }
+
+  /** The exhausted pool a launch on `runner` and `model` would draw from, when its reset is still ahead; pass `holds` to reuse one read. */
+  limitHold(runner: RunnerKind, model: string | undefined, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now())): ExhaustedPool | undefined {
+    return holds.get(poolOf(this.config, runner, model));
+  }
+
+  /**
+   * `limitHold` for a launch, at the profile it executes: a negotiated binding's target, else the routes an unbound
+   * portable launch could still take (see `routeHold`), else its own runner and model. An `exact` start (an exact claim, its
+   * preview and its receipt) and a live launch run the source profile, so only the source's pool decides.
+   */
+  launchHold(l: Launch, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now()), exact = false): ExhaustedPool | undefined {
+    const target = exact ? undefined : (l.binding ?? activeBinding(l, this.now()))?.target;
+    if (target) return this.limitHold(target.runner as RunnerKind, target.model, holds);
+    if (l.portable && !exact && l.status !== 'live') return this.heldOnEveryRoute(l.taskId, { runner: runnerOf(l), model: l.model }, holds);
+    return this.limitHold(runnerOf(l), l.model, holds);
+  }
+
+  launchHeld(launch: Launch): boolean {
+    return this.launchHold(launch) !== undefined;
+  }
+
+  queueRemoval(launchId: string): void {
+    this.pendingRemovals.add(launchId);
+  }
+
+  releaseHeldLaunch(launch: Launch, atFirstStart = false): boolean {
+    const cur = this.store.getLaunch(launch.launchId);
+    return cur !== undefined && this.launchHold(cur) !== undefined && this.withholdLaunch(cur, atFirstStart);
+  }
+
+  /** The brief context a claim cleared from the entry, restored when the launch never used it. */
+  private unusedCarry(launch: Launch, entry: Entry): Partial<Entry> | undefined {
+    const unused = entry.carry === undefined ? cachedContext(launch) : undefined;
+    return unused && Object.keys(unused).length ? { carry: unused } : undefined;
+  }
+
+  /**
+   * End a launch that has not started and return its task to `unstarted` with no attempt spent, on the row as it stands
+   * now. A pre-start row is ended; a claimed row only at its worker's first-start receipt (`atFirstStart`), and it gets
+   * back the attempt context the claim cleared. Anything ended or superseded is left alone. Settles from a decision
+   * the caller already made, without re-deciding a hold that may have expired.
+   */
+  withholdLaunch(launch: Launch, atFirstStart = false): boolean {
+    return this.store.transaction(() => {
+      const cur = this.store.getLaunch(launch.launchId);
+      // INVARIANT: a claimed row is withheld only at its worker's own first-start receipt, never by a sweep that raced its claim.
+      const unstartedClaim = atFirstStart && cur?.status === 'live' && cur.worker !== undefined && cur.spawnedAt === undefined;
+      if (!cur || !(['claimable', 'preparing', 'launching'].includes(cur.status) || unstartedClaim)) return false;
+      const e = this.entry(cur.taskId);
+      if (e.status.kind === 'running' && e.lease?.launchId === cur.launchId) {
+        this.transition(cur.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', this.unusedCarry(cur, e));
+      }
+      this.endLaunch(cur, 'poolExhausted');
+      return true;
+    });
+  }
+
+  /**
+   * Pools exhausted by a provider limit and not yet reset, each with the unstarted tasks and parked launches it holds.
+   * See specs/operator-control "Status report: limit pools".
+   */
+  limitPools(): LimitPoolReport[] {
+    const now = this.now();
+    const pools = exhaustedPools(this.store, now);
+    if (!pools.length || !this.hasGraph()) return pools.map((p) => ({ ...p, held: 0 }));
+    const held = new Map<string, number>();
+    const holds = activeHolds(this.store, now);
+    const count = (hold: ExhaustedPool | undefined): void => {
+      if (hold) held.set(hold.name, (held.get(hold.name) ?? 0) + 1);
+    };
+    for (const node of this.graph().nodes.values()) {
+      if (node.kind === 'task' && this.entry(node.id).status.kind === 'unstarted') count(this.routeHold(node.id, holds));
+    }
+    for (const l of this.store.listLaunches({ status: 'claimable' })) count(this.launchHold(l, holds));
+    return pools.map((p) => ({ ...p, held: held.get(p.name) ?? 0 }));
   }
 
   /** Read a spawned launch's usage from its runner and store it once. A claimed launch has no log: its worker posts usage instead. */
@@ -2568,6 +2701,8 @@ export class Orchestrator implements OrchestratorCore {
       if (!latest) return { status: 404, body: { error: `task ${opts.taskId} has no launch`, paused: false } };
       if (latest.status !== 'claimable') return { status: 409, body: { ok: false, reason: `launch of ${opts.taskId} is ${latest.status}`, state: latest.status, launchId: latest.launchId } };
       // A launch a negotiated claim has reserved is not handed to anyone else while the reservation stands.
+      const cooling = this.launchHold(latest, undefined, true);
+      if (cooling) return refusal(409, 'poolExhausted', `launch of ${opts.taskId} is held until pool ${cooling.name} resets`, { launchId: latest.launchId, pool: cooling.name, resetAt: cooling.resetAt });
       if (activeBinding(latest, this.now())) return { status: 409, body: { ok: false, code: 'reserved', reason: `launch of ${opts.taskId} is reserved by a negotiated claim`, state: latest.status, launchId: latest.launchId } };
       if (!runs(latest)) {
         return { status: 409, body: { ok: false, reason: `launch of ${opts.taskId} is for runner ${runnerOf(latest)}; this worker runs ${kinds!.join(', ')}`, runner: runnerOf(latest), launchId: latest.launchId } };
@@ -2575,7 +2710,8 @@ export class Orchestrator implements OrchestratorCore {
       launch = latest;
     } else {
       const at = this.now();
-      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
+      const holds = activeHolds(this.store, at);
+      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at) && !this.launchHold(l, holds, true)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
       if (!launch) return { status: 404, body: { error: kinds ? `nothing is claimable for runner ${kinds.join(', ')}` : 'nothing is claimable', paused: false } };
     }
     const wait = claimGated(this, launch, () => this.grantClaim(opts)); const early = wait && await wait; if (early) return early;
@@ -2590,7 +2726,7 @@ export class Orchestrator implements OrchestratorCore {
       // Recheck inside the grant: still parked and not reserved by a negotiated claim (3.2). Nothing awaits between the
       // choice above and here, so this holds in one daemon; it keeps the grant exclusive if that ever changes.
       const cur = this.store.getLaunch(launch!.launchId);
-      if (cur?.status !== 'claimable' || activeBinding(cur, now)) return false;
+      if (cur?.status !== 'claimable' || activeBinding(cur, now) || this.launchHold(cur, undefined, true)) return false;
       // An expired reservation left on the row does not travel into a live exact launch; its rollback is recorded
       // here (task 3.4). It was never promoted (a promotion keeps it active), so the brief in place is the source's.
       lapsed = cur.pendingBinding;
@@ -2839,15 +2975,98 @@ export class Orchestrator implements OrchestratorCore {
     const omissionProblem = bound ? omissionRecordProblems(bound)[0] : undefined;
     if (omissionProblem) return { ok: false, reason: 'invalidOmission', detail: omissionProblem, alternatives: [] };
     if (bound && backedOff) return { ok: false, reason: 'bindingBackoff', detail: `preparing this launch for ${bound.target.runner} ${bound.target.model} failed repeatedly (${backedOff.reason}); it is not bound to that target again before ${new Date(backedOff.until).toISOString()}`, alternatives: [] };
+    // INVARIANT: the pool a negotiated launch draws from is its bound target's, so the hold is decided here for claim, preview and recheck alike.
+    const cooling = bound ? this.limitHold(bound.target.runner as RunnerKind, bound.target.model) : undefined;
+    if (bound && cooling) return { ok: false, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}`, alternatives: [] };
     if (bound) return { ok: true, result: r, bound };
     if (r.outcome === 'unavailable') return { ok: false, reason: r.reason, detail: r.detail, alternatives: r.alternatives };
     return { ok: false, reason: 'mode-not-pull', detail: `the ${r.outcome === 'exact' ? r.basis : r.outcome} selection is exact; this worker cannot bind it`, alternatives: [], ...(r.outcome === 'exact' ? { exact: true as const } : {}) };
   }
 
+  /** The hold on a task's routes: held only when every route it could execute on is. */
+  routeHold(taskId: Id, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now())): ExhaustedPool | undefined {
+    return this.heldOnEveryRoute(taskId, this.selectionFor(taskId), holds);
+  }
+
+  /**
+   * INVARIANT: one route rule for admission, sweep, claims, status and worker standby. A worker's advertised
+   * destination fixes the route; with equivalence on and no destination (a remote pool never advertises one, and no
+   * single replica's inventory stands for the pool) every allowed target runner is also a route. The task is held
+   * only when every route's pool is, and the hold named is the source's.
+   */
+  private heldOnEveryRoute(taskId: Id, source: { runner: string; model: string | undefined }, holds: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
+    const first = (r: { runner: string; model: string | undefined }) => this.limitHold(r.runner as RunnerKind, r.model, holds);
+    if (!this.parksPortable()) return first(source);
+    if (this.advertisedProfile()) return first(this.destinationTarget(taskId) ?? source);
+    const held = first(source);
+    if (!held || (this.payloadOf(this.requireNode(taskId)) as { profilePolicy?: unknown }).profilePolicy === 'exact') return held;
+    const policy = this.effective().profileEquivalence.value;
+    const routes = this.knownRoutes(taskId, source);
+    const open = routes.some((rt) => rt.models.some((m) => (m === undefined ? runnerHold(this.config, rt.runner as RunnerKind, holds) : this.limitHold(rt.runner as RunnerKind, m, holds)) === undefined));
+    return open ? undefined : held;
+  }
+
+  /** INVARIANT: a remote pool is served by replicas that advertise no destination, so a retained local advertisement never stands for it. */
+  private advertisedProfile(): string | undefined {
+    if (this.config.runner.access === 'remote' && readDestination(this.store)?.value === 'remote-pool') return undefined;
+    return this.store.getKv('dispatch.profile') ?? undefined;
+  }
+
+  /**
+   * INVARIANT: with no replica inventory, the routes a portable task could run on are the ones the resolver's own rules
+   * leave open: allowed routes its access and commit policy admit, the one rule that matches its source most
+   * specifically on each (an ambiguous match is no route), then the same target-model and effort steps a claim takes;
+   * a replica's inventory decides between the preserved
+   * model and the selected cell, so both stay open; an unselected cell never binds. A source the resolver cannot translate has no route but its own.
+   */
+  private knownRoutes(taskId: Id, source: { runner: string; model: string | undefined }): Array<{ runner: string; models: Array<string | undefined> }> {
+    const policy = this.effective().profileEquivalence.value;
+    const registry = buildAliasRegistry(policy.aliases);
+    const cap = registry.ok ? captureSource(this.payloadOf(this.requireNode(taskId)), this.effective().kind.value, this.sourceDefaults(), registry.value) : undefined;
+    const identity = cap?.identity;
+    if (!registry.ok || !cap || cap.unresolved || cap.missing.length > 0 || !identity) return [{ runner: source.runner, models: [source.model] }];
+    const out: Array<{ runner: string; models: Array<string | undefined> }> = [];
+    for (const t of policy.allowedTargets) {
+      const route = routeOf(t);
+      if (executionConstraintRefusal({ launchAccess: this.config.runner.access, target: { runner: t.runner, commitPolicy: this.commitPolicyFor(t.runner as RunnerKind) }, ...this.opencodeCommandFact() })) continue;
+      const ruled = matchRule(policy.rules, cap, identity, route, registry.value);
+      if (!ruled.ok) continue;
+      const matched = ruled.rule && { id: ruled.rule.id, target: ruled.rule.target };
+      const allowedAuthors = new Set(policy.allowedTargets.filter((c) => routeKey(routeOf(c)) === routeKey(route)).map((c) => c.provider));
+      const chosen = [targetModel(identity, route, policy.targets, matched ? { rule: matched } : {}), targetModel(identity, route, policy.targets, { ...(matched ? { rule: matched } : {}), inventoryModels: [] })];
+      const models: Array<string | undefined> = [];
+      for (const target of chosen) {
+        if (!target.ok || !allowedAuthors.has(target.value.author) || models.includes(target.value.model)) continue;
+        const control = declaredControl(policy, registry.value, route, target.value.model, target.value.cell);
+        const effort = control && mapEffort(cap.effort, { runner: route.runner, author: target.value.author, model: target.value.model, effortControl: control }, {
+          allowLossyEffort: policy.allowLossyEffort,
+          ...(ruled.rule ? { rule: { id: ruled.rule.id, ...(ruled.rule.target.effort !== undefined ? { effort: ruled.rule.target.effort } : {}), effortAction: ruled.rule.target.effortAction } } : {}),
+          omissionSupported: true,
+        });
+        if (effort?.ok === false || (!effort && !policy.allowLossyEffort && ruled.rule && (ruled.rule.target.effortAction === 'omit' || (ruled.rule.target.effort !== undefined && ruled.rule.target.effort !== cap.effort)))) continue;
+        const omitted = effort ? effort.ok && effort.action === 'omit' : ruled.rule?.target.effortAction === 'omit';
+        if (omitted && (executionConstraintRefusal({ launchAccess: this.config.runner.access, target: { runner: t.runner, commitPolicy: this.commitPolicyFor(t.runner as RunnerKind), effortAction: 'omit' }, ...this.opencodeCommandFact() }) || policy.endpointPolicies.find((e) => e.id === route.endpointPolicy)?.requiredControls.includes('reasoning'))) continue;
+        models.push(target.value.model);
+      }
+      if (models.length === 0) continue;
+      out.push({ runner: t.runner, models });
+    }
+    return out;
+  }
+
+  private destinationTarget(taskId: Id): { runner: string; model: string | undefined } | undefined {
+    const raw = this.advertisedProfile();
+    if (!raw || !this.parksPortable()) return undefined;
+    const profile = (JSON.parse(raw) as { executionProfile?: ExecutionProfile }).executionProfile;
+    if (!profile) return undefined;
+    const eq = this.effective().profileEquivalence;
+    return bindingOf(this.resolveForWorker(taskId, taskId, profile, { policy: eq.value, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile, kind => this.commitPolicyFor(kind))?.target;
+  }
+
   /** Test the advertised worker capability before a launch occupies a preparation slot. */
   destinationAccepts(taskId: Id): boolean {
-    const raw = this.store.getKv('dispatch.profile');
-    if (!raw || (this.config.runner.access === 'remote' && readDestination(this.store)?.value === 'remote-pool')) return true;
+    const raw = this.advertisedProfile();
+    if (!raw) return true;
     const { runner, executionProfile: profile } = JSON.parse(raw) as { runner?: RunnerKind | RunnerKind[]; executionProfile?: ExecutionProfile };
     const selected = this.selectionFor(taskId);
     const kinds = runner === undefined ? undefined : Array.isArray(runner) ? runner : [runner];
@@ -2856,21 +3075,25 @@ export class Orchestrator implements OrchestratorCore {
     if (this.parksPortable()) {
       const result = this.resolveForWorker(taskId, taskId, profile, { policy: eq.value, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' });
       const bound = bindingOf(result, profile, kind => this.commitPolicyFor(kind));
-      if (bound) return !executionConstraintRefusal({ launchAccess: this.config.runner.access, target: bound.target, ...this.opencodeCommandFact() });
+      if (bound) return !this.limitHold(bound.target.runner as RunnerKind, bound.target.model) && !executionConstraintRefusal({ launchAccess: this.config.runner.access, target: bound.target, ...this.opencodeCommandFact() });
       if (result.outcome !== 'exact') return false;
     }
     return (!kinds || kinds.includes(selected.runner)) && exactInventoryMatch(profile, selected);
   }
 
   /** The resolver's answer for one task (on the launch `bindingKey`) and a negotiating worker, under the policy in force. */
-  private resolveForWorker(bindingKey: string, taskId: Id, profile: ExecutionProfile, facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string }): ResolutionResult {
-    const eff = this.effective();
+  private sourceDefaults(): Record<RunnerKind, SourceDefault> {
     const hold = this.confirmProfile();
     // A leaf is confirmed exactly as the profile hold confirms it in pull mode: set by the operator, or the hold is off.
     const leaf = (kind: RunnerKind, d: { model: string; effort: Effort }): SourceDefault => {
       const f = this.kindFacts(kind);
       return { model: d.model, effort: d.effort, modelConfirmed: !hold || f.modelSource !== 'default', effortConfirmed: !hold || f.effortSource !== 'default' };
     };
+    return sourceDefaultsOf(this.effective().config, leaf);
+  }
+
+  private resolveForWorker(bindingKey: string, taskId: Id, profile: ExecutionProfile, facts: { policy: ReturnType<Orchestrator['effective']>['profileEquivalence']['value']; policyDigest: string; matrixDigest: string }): ResolutionResult {
+    const eff = this.effective();
     return resolveProfile({
       mode: this.effectiveMode(),
       policy: facts.policy,
@@ -2878,7 +3101,7 @@ export class Orchestrator implements OrchestratorCore {
       matrixDigest: facts.matrixDigest,
       task: this.payloadOf(this.requireNode(taskId)),
       runKind: eff.kind.value,
-      defaults: sourceDefaultsOf(eff.config, leaf),
+      defaults: this.sourceDefaults(),
       worker: profile,
       bindingKey,
     });
@@ -2974,12 +3197,20 @@ export class Orchestrator implements OrchestratorCore {
     const eligible: Array<Record<string, unknown>> = [];
     const incompatible: Array<Record<string, unknown>> = [];
     const reserved: Array<{ taskId: Id; launchId: string; expiresAt: number }> = [];
+    const heldRoutes = new Set<Id>();
+    const heldExact = new Set<Id>();
     // The claim's order: oldest parked first, then oldest created (the exact claim's and negotiableOrder's comparator).
     const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
     const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
     const addExactCandidate = (l: Launch): void => {
       if (pool && profile && !exactInventoryMatch(profile, { runner: runnerOf(l), model: l.model, effort: l.effort })) {
         incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'profile-mismatch', detail: 'The exact task profile is absent from this worker inventory.' });
+        return;
+      }
+      const cooling = this.launchHold(l, undefined, true);
+      if (cooling) {
+        heldExact.add(l.taskId);
+        incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}` });
         return;
       }
       eligible.push({
@@ -3007,6 +3238,7 @@ export class Orchestrator implements OrchestratorCore {
           continue;
         }
         if (!e.ok) {
+          if (e.reason === 'poolExhausted') heldRoutes.add(l.taskId);
           incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: e.reason, detail: e.detail, ...(e.alternatives.length ? { alternatives: e.alternatives } : {}) });
           continue;
         }
@@ -3023,21 +3255,29 @@ export class Orchestrator implements OrchestratorCore {
     // Working: live launches of its kinds, and its held launch whatever its kind. Its own reservation and a held launch
     // count as claimable, since the claim it is told to send answers with them: a held launch is handed back only by an
     // exact claim (a negotiated one is refused with workerHoldsLaunch), so a holder is told claimWith exact.
-    const pendingTasks = [...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.prepareRetry.map((r) => r.taskId)];
+    const pendingTasks = [...new Set([...facts.preparing.map((l) => l.taskId), ...facts.ownership, ...facts.heldTasks, ...facts.heldParked, ...heldRoutes, ...facts.prepareRetry.map((r) => r.taskId)])];
+    const heldExactExtra = [...heldExact].filter((id) => !pendingTasks.includes(id)).length;
     const preparingCount = recoveryOnly
       ? 0
       : negotiation.available
       ? pendingTasks.filter((id) => {
-          const bound = bindingOf(this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' }), profile!, (k) => this.commitPolicyFor(k));
+          const resolved = this.resolveForWorker(id, id, profile!, { policy, policyDigest: eq.digest, matrixDigest: eq.matrixDigest ?? '' });
+          const bound = bindingOf(resolved, profile!, (k) => this.commitPolicyFor(k));
           // Task 3.6: a target the run's access rules out is not work coming for this worker. No launch exists yet,
           // so the run's access stands for the launch's.
-          return bound !== undefined && !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target, ...this.opencodeCommandFact() });
+          if (!bound) {
+            if (heldExact.has(id)) return true;
+            if (resolved.outcome !== 'exact') return false;
+            const source = this.selectionFor(id);
+            return exactKinds.includes(source.runner as RunnerKind) && this.routeHold(id) !== undefined && (!pool || exactInventoryMatch(profile!, { runner: source.runner as RunnerKind, model: source.model, effort: source.effort }));
+          }
+          return !executionConstraintRefusal({ launchAccess: runAccess, target: bound.target, ...this.opencodeCommandFact() });
         }).length
       : exactKinds.reduce((n, k) => n + facts.preparingByKind[k], 0);
     const workingKinds = negotiation.available ? [profile!.runner] : exactKinds;
     const counts: WorkCounts = {
       claimable: eligible.length + (ownCounts ? 1 : 0) + (heldLaunch ? 1 : 0),
-      preparing: preparingCount + reserved.length,
+      preparing: preparingCount + heldExactExtra + reserved.length,
       working: facts.working.filter((l) => l === heldLaunch || workingKinds.includes(runnerOf(l))).length,
     };
     return {
@@ -3378,7 +3618,7 @@ export class Orchestrator implements OrchestratorCore {
       if (retargetRefusal(cur)) return undefined;
       // Task 3.6: the target still satisfies the launch's access and the commit policy its runner is authorized for.
       if (this.constraintProblem(cur, cb)) return undefined;
-      if (this.heldBy(b.workerId)) return undefined;
+      if (this.heldBy(b.workerId) || this.limitHold(b.target.runner as RunnerKind, b.target.model)) return undefined;
       const entry = this.entry(cur.taskId);
       const bound = completeBinding({ ...cb, artifacts: { ...artifacts, ...(stale.length ? { removed: stale } : {}) } }, now);
       // Task 5.1: the final provenance, projected once from the frozen record and written with it.
@@ -3743,8 +3983,14 @@ export class Orchestrator implements OrchestratorCore {
    * releases are under the bound: then the work is preserved on the branch and the
    * task returns to unstarted with an `interrupted` context. See specs/pull-runner "Release".
    */
-  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown } = {}): Promise<ApiResponse> {
+  async release(launchId: string, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean; attempt?: unknown } = {}): Promise<ApiResponse> {
     const launch = this.store.getLaunch(launchId);
+    // INVARIANT: a pre-start handback never ends a launch whose first-start receipt exists; a lost reply or a repeat claim does not prove the authorized start is idle.
+    const startRefused = (): ApiResponse | undefined => opts.unstarted && this.startAuthorizedFor(launchId, opts.attempt)
+      ? { status: 409, body: { ok: false, code: 'startAuthorized', reason: `a start was already authorized for launch ${launchId}` } }
+      : undefined;
+    const authorizedBefore = startRefused();
+    if (authorizedBefore) return authorizedBefore;
     if (!launch || launch.status !== 'live' || !launch.worker) {
       return { status: 409, body: { ok: false, reason: `launch ${launchId} is not a live claimed launch` } };
     }
@@ -3759,9 +4005,12 @@ export class Orchestrator implements OrchestratorCore {
     } catch {
       fingerprint = undefined;
     }
+    const authorizedDuring = startRefused();
+    if (authorizedDuring) return authorizedDuring;
     const touched = fingerprint !== undefined && launch.fingerprint !== undefined && fingerprint !== launch.fingerprint;
     const called = launch.lastSignal !== undefined && launch.lastSignal !== 'claimed' && launch.lastSignal !== 'spawned';
-    const progressed = touched || called;
+    // INVARIANT: a launch handed back as unstarted had no agent, so a heartbeat during its setup is not progress.
+    const progressed = !opts.unstarted && (touched || called);
     const bound = this.config.daemon.maxKeptReleases;
     const interruptions = entry.interruptions ?? 0;
     const wantsKeep = Boolean(opts.keep) && (progressed || entry.status.kind === 'waiting');
@@ -3778,6 +4027,8 @@ export class Orchestrator implements OrchestratorCore {
     } else if (wantsKeep) {
       keepError = `kept releases exhausted (${interruptions} of ${bound})`;
     }
+    const authorizedAfter = startRefused();
+    if (authorizedAfter) return authorizedAfter;
     const currentEntry = this.entry(launch.taskId);
     if (this.store.getLaunch(launchId)?.status !== 'live' || currentEntry.lease?.launchId !== launchId ||
         currentEntry.status.kind !== entry.status.kind) {
@@ -3787,15 +4038,20 @@ export class Orchestrator implements OrchestratorCore {
     const interrupted: InterruptedContext | undefined = kept
       ? { priorLaunchId: launchId, priorBranch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}), reason: opts.reasonCode ?? reason, interruptions: interruptions + 1 }
       : undefined;
+    const limit = limitFailureOf(opts.limit);
     let outcome: 'unstarted' | 'failed' | 'blocked';
+    const recorded: Array<{ pool: string; resetAt: number }> = [];
     this.store.transaction(() => {
+      const limited = limit ? this.recordLimitRelease(launch, limit) : undefined;
+      if (limited) recorded.push({ pool: limited.name, resetAt: limited.resetAt });
       this.store.appendEvent({ kind: 'launch.released', taskId: launch.taskId, launchId, payload: { reason, progressed, keep: Boolean(opts.keep), kept, workerId: launch.worker?.id } }, this.now());
       const keptPatch: Partial<Entry> = interrupted ? { carry: { ...(entry.carry ?? {}), interrupted }, interruptions: interrupted.interruptions } : {};
       if (entry.status.kind === 'waiting') {
         this.transition(launch.taskId, { kind: 'blocked', reason: { ...entry.status.question, answer: entry.status.answer } }, 'orchestrator', 'maxWaitOrDead', keptPatch);
         outcome = 'blocked';
-      } else if (!progressed) {
-        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+      } else if (!progressed || limited) {
+        // INVARIANT: a limit hit never charges an attempt, with or without progress; kept work still rides in the carry.
+        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', progressed ? keptPatch : { ...this.unusedCarry(launch, entry), ...keptPatch }, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
         outcome = 'unstarted';
       } else if (kept) {
         this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', keptPatch);
@@ -3810,7 +4066,7 @@ export class Orchestrator implements OrchestratorCore {
     this.wake();
     return {
       status: 200,
-      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}) },
+      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}), ...(recorded.length ? { limit: recorded[0] } : {}) },
     };
   }
 
@@ -3822,7 +4078,7 @@ export class Orchestrator implements OrchestratorCore {
    * A keep without `headSha` cannot be kept and is released without keep, with `keepError` naming the field.
    * See specs/pull-runner "Release".
    */
-  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown }): Promise<ApiResponse> {
+  private async releaseRemote(launch: Launch, reason: string, opts: { keep?: boolean; reasonCode?: string; headSha?: unknown; wipCommit?: unknown; limit?: unknown; unstarted?: boolean; attempt?: unknown }): Promise<ApiResponse> {
     const launchId = launch.launchId;
     const head = optionalFullSha(opts.headSha, 'headSha');
     if (!head.ok) return { status: 400, body: { error: head.error, field: head.field } };
@@ -3831,7 +4087,7 @@ export class Orchestrator implements OrchestratorCore {
     const headSha = head.sha;
     let entry = this.entry(launch.taskId);
     const called = launch.lastSignal !== undefined && launch.lastSignal !== 'claimed' && launch.lastSignal !== 'spawned';
-    const progressed = called || (headSha !== undefined && headSha !== launch.baseSha.toLowerCase());
+    const progressed = !opts.unstarted && (called || (headSha !== undefined && headSha !== launch.baseSha.toLowerCase()));
     const bound = this.config.daemon.maxKeptReleases;
     const interruptions = entry.interruptions ?? 0;
     const wantsKeep = Boolean(opts.keep) && (progressed || entry.status.kind === 'waiting');
@@ -3854,19 +4110,25 @@ export class Orchestrator implements OrchestratorCore {
     } else if (wantsKeep) {
       keepError = `kept releases exhausted (${interruptions} of ${bound})`;
     }
+    if (opts.unstarted && this.startAuthorizedFor(launchId, opts.attempt)) return { status: 409, body: { ok: false, code: 'startAuthorized', reason: `a start was already authorized for launch ${launchId}` } };
     const kept = preserved !== undefined;
     const interrupted: InterruptedContext | undefined = kept
       ? { priorLaunchId: launchId, priorBranch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}), reason: opts.reasonCode ?? reason, interruptions: interruptions + 1 }
       : undefined;
+    const limit = limitFailureOf(opts.limit);
     let outcome: 'unstarted' | 'failed' | 'blocked';
+    const recorded: Array<{ pool: string; resetAt: number }> = [];
     this.store.transaction(() => {
+      const limited = limit ? this.recordLimitRelease(launch, limit) : undefined;
+      if (limited) recorded.push({ pool: limited.name, resetAt: limited.resetAt });
       this.store.appendEvent({ kind: 'launch.released', taskId: launch.taskId, launchId, payload: { reason, progressed, keep: Boolean(opts.keep), kept, workerId: launch.worker?.id, access: 'remote', ...(headSha ? { headSha } : {}) } }, this.now());
       const keptPatch: Partial<Entry> = interrupted ? { carry: { ...(entry.carry ?? {}), interrupted }, interruptions: interrupted.interruptions } : {};
       if (entry.status.kind === 'waiting') {
         this.transition(launch.taskId, { kind: 'blocked', reason: { ...entry.status.question, answer: entry.status.answer } }, 'orchestrator', 'maxWaitOrDead', keptPatch);
         outcome = 'blocked';
-      } else if (!progressed) {
-        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+      } else if (!progressed || limited) {
+        // INVARIANT: a limit hit never charges an attempt, with or without progress; kept work still rides in the carry.
+        this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', progressed ? keptPatch : { ...this.unusedCarry(launch, entry), ...keptPatch }, limited ? { reason: 'providerLimit', pool: limited.name, resetAt: limited.resetAt } : undefined);
         outcome = 'unstarted';
       } else if (kept) {
         this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', keptPatch);
@@ -3881,7 +4143,7 @@ export class Orchestrator implements OrchestratorCore {
     this.wake();
     return {
       status: 200,
-      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}) },
+      body: { ok: true, launchId, taskId: launch.taskId, outcome: outcome!, progressed, kept, ...(kept ? { branch: launch.branch, headSha: preserved!.headSha, ...(preserved!.wipCommit ? { wipCommit: preserved!.wipCommit } : {}) } : {}), ...(keepError ? { keepError } : {}), ...(recorded.length ? { limit: recorded[0] } : {}) },
     };
   }
 
@@ -3988,6 +4250,9 @@ export class Orchestrator implements OrchestratorCore {
     preparing: Launch[];
     prepareRetry: ReturnType<typeof pendingPrepareRetries>;
     ownership: Id[];
+    /** Ready tasks whose pool is exhausted: pending work for a worker of their kind, not idle. */
+    heldTasks: Id[];
+    heldParked: Id[];
     preparingByKind: Record<RunnerKind, number>;
     claimableByKind: Record<RunnerKind, number>;
     working: Launch[];
@@ -4013,7 +4278,18 @@ export class Orchestrator implements OrchestratorCore {
     const ownership = ownershipPending(this);
     for (const id of ownership) preparingByKind[this.selectionFor(id).runner] += 1;
     for (const r of prepareRetry) preparingByKind[this.selectionFor(r.taskId).runner] += 1;
-    const claimableByKind = countByKind(claimable);
+    // INVARIANT: work held by an exhausted pool is pending for its kind, never claimable and never idle: the worker waits for the reset instead of stopping.
+    const holds = activeHolds(this.store, this.now());
+    const heldTasks = holds.size
+      ? q.ready(g, o).filter((id) => {
+          return this.routeHold(id, holds);
+        })
+      : [];
+    for (const id of heldTasks) preparingByKind[this.selectionFor(id).runner] += 1;
+    const heldParked = claimable.filter((l) => holds.size > 0 && this.launchHold(l, holds));
+    for (const l of heldParked) preparingByKind[runnerOf(l)] += 1;
+    const heldParkedTasks = heldParked.map((l) => l.taskId);
+    const claimableByKind = countByKind(claimable.filter((l) => !heldParked.includes(l)));
     // Working: live launches whose task runs or waits on them, the predicate of claim(). See specs/operator-control "Work verdict: working launches".
     const working = this.store.listLaunches({ status: 'live' }).filter((l) => {
       const e = this.entry(l.taskId);
@@ -4032,7 +4308,7 @@ export class Orchestrator implements OrchestratorCore {
       openQuestions: q.openQuestions(g, o).length,
       milestonesAwaitingReview: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone').length,
     };
-    return { claimable, preparing, prepareRetry, ownership, preparingByKind, claimableByKind, working, counts, run };
+    return { claimable, preparing, prepareRetry, ownership, heldTasks, heldParked: heldParkedTasks, preparingByKind, claimableByKind, working, counts, run };
   }
 
   status(): StatusReport {
@@ -4122,6 +4398,7 @@ export class Orchestrator implements OrchestratorCore {
       outboxPending: this.store.countOutbox('pending'),
       trackerErrors: this.trackerErrors(),
       deferred: this.isPaused() ? [] : this._deferred,
+      limitPools: this.limitPools(),
       idle: { quiescent: this.quiescent(), idleMs: this.idleMs(), exitAfterMs: this.config.daemon.idleExitMs },
       attachments: this.attachments(),
       config: report.config,
@@ -4589,3 +4866,5 @@ function discrepancyField(d: UsageDiscrepancy[]): { usageDiscrepancies?: UsageDi
 function hasUsage(u: Pick<Usage, 'costUsd' | 'turns' | 'durationMs' | 'tokens'>): boolean {
   return u.costUsd !== undefined || u.turns !== undefined || u.durationMs !== undefined || u.tokens !== undefined;
 }
+
+const attemptOf = (v: unknown): string | undefined => (typeof v === 'string' && /^[A-Za-z0-9._:-]{8,100}$/.test(v) ? v : undefined);

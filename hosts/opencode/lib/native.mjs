@@ -58,6 +58,16 @@ function childUsage(messages) {
   return total;
 }
 
+const LIMIT_MESSAGE = /\brate[ _-]?limit(?:ed|s)?\b|\busage limit\b|\bquota (?:exceeded|exhausted|reached)\b|\binsufficient_quota\b|\btoo many requests\b|\bresource_exhausted\b/i;
+
+/** INVARIANT: only OpenCode's own typed APIError, with status 429 or a limit message, is a provider limit; any other terminal error stays an ordinary failure. */
+export function providerLimit(error) {
+  if (error?.name !== 'APIError') return undefined;
+  const message = String(error.data?.message ?? '');
+  if (error.data?.statusCode !== 429 && !LIMIT_MESSAGE.test(message)) return undefined;
+  return { detail: message || 'HTTP 429', ...(Number.isFinite(error.data?.retryAfterMs) ? { resetAfterMs: error.data.retryAfterMs } : {}) };
+}
+
 export function createDispatcher({ client, operator, parentID, directory, capacity, warn }) {
   const active = new Map(); // launch -> immutable worker, child and credential
   const settled = new Set();
@@ -92,6 +102,7 @@ export function createDispatcher({ client, operator, parentID, directory, capaci
       if (!model || !providers.connected.includes(row.modelSpec.providerID) || (row.effort && !model.variants?.[row.effort]))
         throw new Error('Connected OpenCode provider does not offer the requested model and variant');
       const permit = await receipt(row, 'begin');
+      if (permit.action === 'hold') { active.delete(row.launchId); return; }
       if (permit.action === 'observe' && permit.workerRef === row.childId && row.childId) return;
       if (permit.action !== 'spawn' || row.childId) throw new Error('Uncertain OpenCode spawn; a fresh child cannot be started');
       if (closed) return;
@@ -135,7 +146,26 @@ export function createDispatcher({ client, operator, parentID, directory, capaci
       if (user.sessionID !== row.childId || workers.some(m => m.info.sessionID !== row.childId)) return;
       if (users.length !== 1 || workers.some(m => m.info.modelID !== row.modelSpec.modelID ||
           m.info.providerID !== row.modelSpec.providerID)) row.failure = 'Child transcript does not match its bound launch';
-      else if (last.info.error) row.failure = 'OpenCode child failed: ' + last.info.error.name;
+      else if (last.info.error) {
+        const limit = providerLimit(last.info.error);
+        if (limit) {
+          let settled_ = false;
+          try {
+            const r = await operator.call('release', { launchId: row.launchId, reason: 'OpenCode child hit a provider limit', keep: true, limit });
+            settled_ = Boolean(r?.limit);
+          } catch (e) {
+            // INVARIANT: the child is dropped only once the daemon recorded the limit or no longer holds the launch; any other answer keeps it for the next tick.
+            if (![401, 403, 404, 410].includes(e.status)) throw e;
+            settled_ = true;
+          }
+          if (!settled_) return;
+          await abort(row);
+          active.delete(row.launchId);
+          settled.add(row.launchId);
+          return;
+        }
+        row.failure = 'OpenCode child failed: ' + last.info.error.name;
+      }
       else {
         const tokens = childUsage(workers);
         if (tokens) await operator.call('native_child_usage', { ...identity(row), childId: row.childId, usage: { tokens, model: row.model } });

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { agentFailuresFile, fakeCodexCommand, loopDiagnostics, makeSlice, type SliceHarness, tsxCommand, tsxLoader } from '../slice/harness.js';
 // @ts-expect-error a plain .mjs host script without type declarations
-import { authHeaders, ownershipOf, RELEASE_GONE_REASON, usableStatus } from '../../hosts/codex/bin/work.mjs';
+import { authHeaders, ownershipDetail, ownershipOf, RELEASE_GONE_REASON, usableStatus } from '../../hosts/codex/bin/work.mjs';
 
 /**
  * GH-244: the local work loop (hosts/codex/bin/work.mjs) against a daemon with API tokens. The loop reads
@@ -174,9 +174,13 @@ describe('work.mjs credentials and ownership (GH-244), units', () => {
   it('ownership: an unreadable or unusable status is unknown, never gone', () => {
     const c = { launchId: 'L1', taskId: 'T1' };
     const body = (workers: unknown[], running: string[]) => ({ workers, byStatus: { running, waiting: [], submitted: [], done: [] } });
-    expect(ownershipOf({ status: 200, body: body([{ id: 'w', launchId: 'L1' }], ['T1']) }, 'w', c)).toBe('held');
+    expect(ownershipOf({ status: 200, body: body([{ id: 'w', launchId: 'L1', taskId: 'T1' }], ['T1']) }, 'w', c)).toBe('held');
     expect(ownershipOf({ status: 200, body: body([], ['T1']) }, 'w', c)).toBe('gone');
-    expect(ownershipOf({ status: 200, body: body([{ id: 'w', launchId: 'L1' }], []) }, 'w', c)).toBe('gone');
+    expect(ownershipDetail({ status: 200, body: body([], ['T1']) }, 'w', c).open).toBe(true);
+    expect(ownershipDetail({ status: 200, body: body([{ id: 'x', launchId: 'L2', taskId: 'T1' }], ['T1']) }, 'w', c).open).toBe(false);
+    expect(ownershipDetail({ status: 200, body: { ...body([], ['T1']), liveLaunches: [{ launchId: 'L2', taskId: 'T1' }] } }, 'w', c).open).toBe(false);
+    expect(ownershipDetail({ status: 200, body: { ...body([], ['T1']), liveLaunches: [{ taskId: 'T1' }] } }, 'w', c).open).toBe(true);
+    expect(ownershipOf({ status: 200, body: body([{ id: 'w', launchId: 'L1', taskId: 'T1' }], []) }, 'w', c)).toBe('unknown');
     expect(ownershipOf({ status: 401, body: {} }, 'w', c)).toBe('unknown');
     expect(ownershipOf({ status: 500, body: {} }, 'w', c)).toBe('unknown');
     expect(ownershipOf(undefined, 'w', c)).toBe('unknown');
@@ -186,7 +190,9 @@ describe('work.mjs credentials and ownership (GH-244), units', () => {
     expect(ownershipOf({ status: 200, body: { workers: [], byStatus: { running: 'T1' } } }, 'w', c)).toBe('unknown');
     expect(ownershipOf({ status: 200, body: { workers: {}, byStatus: {} } }, 'w', c)).toBe('unknown');
     // A list the body leaves out is empty, as the loop has always read it.
-    expect(ownershipOf({ status: 200, body: { workers: [], byStatus: { running: [] } } }, 'w', c)).toBe('gone');
+    expect(ownershipOf({ status: 200, body: { workers: [], byStatus: { running: [] } } }, 'w', c)).toBe('unknown');
+    expect(ownershipOf({ status: 200, body: body([{ id: 'w' }], ['T1']) }, 'w', c)).toBe('unknown');
+    expect(ownershipOf({ status: 200, body: { workers: [{ id: 'w', launchId: 'L1', taskId: 'T1' }], byStatus: { running: [], waiting: [], submitted: [], done: [], blocked: ['T1'] } } }, 'w', c)).toBe('unknown');
     expect(usableStatus(body([], []))).toBe(true);
     expect(usableStatus(null)).toBe(false);
   });

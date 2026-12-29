@@ -347,6 +347,7 @@ export class OperatorClient {
             'stallRoots',
             'completed',
             'deferred',
+            'limitPools',
             'unmeteredLaunches',
             'ownershipPending',
             'outboxPending',

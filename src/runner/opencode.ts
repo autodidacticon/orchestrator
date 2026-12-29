@@ -336,7 +336,7 @@ export class OpenCodeRunner extends SubprocessRunner {
     });
   }
 
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
+  async spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult> {
     const settings = this.ocOpts.settings();
     const route = this.ocOpts.route?.(launch);
     if (route && !settings.pure) throw new Error(`opencode route ${route.model}: a bound route runs only under runner.opencode.pure`);
@@ -348,7 +348,7 @@ export class OpenCodeRunner extends SubprocessRunner {
       for (const k of Object.keys(merged)) if (merged[k] === '') delete merged[k];
       await verifyOpenCodeRoute({ worktree: launch.worktree, env: merged, settings, route, ...(this.ocOpts.resolveConfig ? { resolveConfig: this.ocOpts.resolveConfig } : {}) });
     }
-    const res = await super.spawn(launch, childEnv);
+    const res = await super.spawn(launch, childEnv, admit);
     return { ...res, shimAnnounces: isAnnouncingShim(this.ocOpts.shim) };
   }
 

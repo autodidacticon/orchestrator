@@ -9,7 +9,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { allowedEnv, withoutStore } from '../runs/childEnv.js';
 import type { Launch } from '../state/store.js';
-import type { AgentRunner, Liveness, SpawnResult } from './runner.js';
+import { type AgentRunner, type Liveness, type SpawnResult, StartRefused } from './runner.js';
 import { fixedSlots, quoteRules, substitute } from './command.js';
 
 const execFileP = promisify(execFile);
@@ -37,7 +37,7 @@ export function logPath(logDir: string, launchId: string): string {
 export class SubprocessRunner implements AgentRunner {
   constructor(private readonly opts: SubprocessRunnerOptions) {}
 
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
+  async spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult> {
     await mkdir(this.opts.logDir, { recursive: true });
     const template = typeof this.opts.command === 'function' ? this.opts.command() : this.opts.command;
     const cmd =
@@ -52,6 +52,7 @@ export class SubprocessRunner implements AgentRunner {
       // Only the `runner` allowlist of the daemon's environment, never the whole of it. See specs/agent-protocol "Agent environment allowlist".
       const merged: Record<string, string | undefined> = { ...allowedEnv('runner'), ...this.opts.extraEnv, ...env, ORCH_LOG: logPath(this.opts.logDir, launch.launchId) };
       for (const k of Object.keys(merged)) if (merged[k] === '') delete merged[k];
+      if (admit && !admit()) throw new StartRefused('the launch was withheld before its process started');
       const child = spawn('/bin/sh', ['-c', `${cmd}\n# orch-launch:${launch.launchId}`], {
         cwd: launch.worktree,
         // Never the store's connection, for every runner kind. See specs/state-backend "No store URL in child environments".

@@ -36,10 +36,10 @@ export class AdapterRunner extends SubprocessRunner {
     });
   }
 
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
+  async spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult> {
     const prep = await this.adapter.prepare(launch, env);
     try {
-      const res = await super.spawn(launch, prep.env);
+      const res = await super.spawn(launch, prep.env, admit);
       return { ...res, ...(prep.shimAnnounces !== undefined ? { shimAnnounces: prep.shimAnnounces } : {}) };
     } catch (err) {
       await this.adapter.cleanup?.(launch);

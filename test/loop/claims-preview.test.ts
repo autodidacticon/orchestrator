@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ConfigInput } from '../../src/config.js';
+import { markExhausted } from '../../src/limits/index.js';
 import { endpointPolicySchema } from '../../src/runner/equivalence.js';
 import { endpointPolicyDigestOf } from '../../src/runner/endpoint-policy.js';
 import type { Launch } from '../../src/state/store.js';
@@ -307,5 +308,39 @@ describe('claims preview: exact paths and equivalence off', () => {
     const h = await parked(null);
     h.orch.pause();
     expect(h.orch.previewClaims({ workerId: 'codex-2', runner: 'codex' }).body['verdict']).toBe('paused');
+  });
+});
+
+// See specs/scheduling-policy "Exhausted pool holds new launches": a preview names what a claim at the same moment would take.
+describe('claims preview: an exhausted pool', () => {
+  const exhaust = (h: Harness, name: string): void => {
+    markExhausted(h.store, { name, resetAt: h.now.value + 600_000, reason: 'usage limit reached' }, h.now.value);
+  };
+
+  it('an ordinary preview refuses the parked launches of the pool, names why, and still offers other pools', async () => {
+    const h = await parked(null);
+    exhaust(h, 'claude-code');
+    const body = h.orch.previewClaims({ workerId: 'w1' }).body;
+    expect(ids(body['eligible'])).toEqual(['T3']);
+    expect(ids(body['incompatible']).sort()).toEqual(['T1', 'T2', 'T4']);
+    expect(byTask(body['incompatible'], 'T1')).toMatchObject({ reason: 'poolExhausted' });
+    expect((await h.orch.claim({ workerId: 'w1', taskId: 'T1' })).status).toBe(409);
+  });
+
+  it('a negotiated preview holds by the pool of the translated target, not the launch\'s own', async () => {
+    const h = await parked();
+    exhaust(h, 'codex');
+    const held = h.orch.previewClaims({ workerId: 'codex-1', runner: 'codex', executionProfile: CODEX_PROFILE }).body;
+    expect(ids(held['eligible'])).toEqual([]);
+    expect(ids(held['incompatible']).sort()).toEqual(['T1', 'T2', 'T3', 'T4']);
+    expect(byTask(held['incompatible'], 'T1')).toMatchObject({ reason: 'poolExhausted' });
+    expect((await h.orch.claim({ workerId: 'codex-1', negotiation: { executionProfile: CODEX_PROFILE, claimKey: KEY } })).status).toBe(404);
+  });
+
+  it('a Claude-pool hold leaves a Codex worker the translated Claude tasks', async () => {
+    const h = await parked();
+    exhaust(h, 'claude-code');
+    const body = h.orch.previewClaims({ workerId: 'codex-1', runner: 'codex', executionProfile: CODEX_PROFILE }).body;
+    expect(ids(body['eligible'])).toEqual(['T1', 'T2', 'T3']);
   });
 });

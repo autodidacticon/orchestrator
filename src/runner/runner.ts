@@ -43,10 +43,21 @@ export interface RunnerFailure {
   reason: string;
   /** The log line that shows it. */
   detail?: string;
+  /** For `providerLimit`: when the limit resets, as epoch milliseconds the log named. */
+  resetAt?: number;
+  /** For `providerLimit`: how long from the failure the log said to wait; `resetAt` wins when both are set. */
+  resetAfterMs?: number;
 }
 
+/** Thrown by a runner whose `admit` check refused the start; no process was created. */
+export class StartRefused extends Error {}
+
 export interface AgentRunner {
-  spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult>;
+  /**
+   * `admit` is the last decision before a process exists: a runner that has asynchronous setup calls it directly before
+   * creating the process and throws `StartRefused` when it answers false.
+   */
+  spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult>;
   alive(launch: Launch): Promise<boolean>;
   /** alive or dead from the recorded pid; unknown when the runner cannot observe the process. */
   liveness(launch: Launch): Promise<Liveness>;

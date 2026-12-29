@@ -14,6 +14,7 @@ import type { Lease } from '../state/status.js';
 import type { Launch, RunnerMode } from '../state/store.js';
 import { applyTransition } from '../state/transitions.js';
 import type { OrchestratorCore } from '../loop/core.js';
+import { StartRefused } from '../runner/runner.js';
 
 export function branchName(taskId: Id, launchNo: number): string {
   return `task/${taskId}/l${launchNo}`;
@@ -26,6 +27,13 @@ export function worktreePath(dataDir: string, launchId: string, root = path.join
 export interface StartLaunchOptions {
   /** Recovery relaunch of the same attempt: no transition, launches++ only. */
   sameAttempt?: boolean;
+  /** The interrupted row this relaunch replaces; it is retired in the transaction that creates its replacement. */
+  retire?: Launch;
+}
+
+export function retireRecovered(core: Pick<OrchestratorCore, 'store' | 'now'>, launch: Launch): void {
+  core.store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: core.now(), endReason: `recovered from ${launch.status}` });
+  core.store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, core.now());
 }
 
 /**
@@ -77,6 +85,7 @@ export async function prepareLaunch(core: OrchestratorCore, taskId: Id, opts: St
       commitPolicy,
       access,
     };
+    if (opts.retire) retireRecovered(core, opts.retire);
     store.createLaunch(row);
     if (opts.sameAttempt) {
       store.setEntry(taskId, { ...entry, launches: launchNo, lease, updatedAt: now });
@@ -120,12 +129,22 @@ export function remoteBrief(core: OrchestratorCore, launch: Launch, extra: Pick<
   return { briefMarkdown: markdown, briefJson: json as unknown as Record<string, unknown> };
 }
 
+/** Remove a withheld launch's worktree; one that cannot be removed now is retried by the tick like any other left behind. */
+async function removeWorktree(core: OrchestratorCore, launch: Launch): Promise<void> {
+  if ((await core.workspace.remove(launch).catch(() => false)) === false) core.queueRemoval(launch.launchId);
+}
+
 /** Spawn a prepared launch: launching -> process -> live with a pid. */
 export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promise<Launch> {
   const { store, runner } = core;
   const { launchId, taskId } = launch;
   store.updateLaunch(launchId, { status: 'launching' });
   await store.durable();
+  // INVARIANT: checked after the flush so a worker release that exhausted the pool meanwhile is seen; the runner checks again at the process boundary, after its own setup, and refuses there.
+  if (core.releaseHeldLaunch(launch)) {
+    await removeWorktree(core, launch);
+    return store.getLaunch(launchId) ?? launch;
+  }
   crashPoint('launch.afterWorktree');
 
   // Durability may have awaited a journal flush while the operator cancelled, paused
@@ -137,7 +156,15 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
     const occupied = store.listLaunches({ status: ['live', 'launching'] }).filter(l => l.launchId !== launchId).length;
     if (core.dispatchHeld() || occupied >= core.effective().config.capacity) return parkLaunch(core, current, 'spawn');
   }
-  const { pid, shimAnnounces } = await runner.spawn(launch, core.agentEnv(launch));
+  let started: Awaited<ReturnType<typeof runner.spawn>>;
+  try {
+    started = await runner.spawn(launch, core.agentEnv(launch), () => !core.launchHeld(launch));
+  } catch (err) {
+    if (!(err instanceof StartRefused) || !core.withholdLaunch(launch)) throw err;
+    await removeWorktree(core, launch);
+    return store.getLaunch(launchId) ?? launch;
+  }
+  const { pid, shimAnnounces } = started;
   crashPoint('launch.afterSpawn');
 
   const spawnedAt = core.now();

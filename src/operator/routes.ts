@@ -52,7 +52,7 @@ export function digestOf(orch: Orchestrator, includeCompleted = false): Record<s
   };
   /** Keys still unresolved; `checkCommand` here means submitted work is held until it is set. See specs/operator-control "Status report: configuration". */
   const needsConfig = orch.effective().needsConfig;
-  if (!orch.hasGraph()) return { graphLoaded: false, openQuestions: [], awaitingReview: [], finished: false, stalled: false, running: [], blocked: [], stuck: [], pausedReason: orch.pausedReason(), proposals: [], claimable: 0, claimableByKind: zeroByKind(), preparing: 0, preparingByKind: zeroByKind(), workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()), deferred: 0, outOfScope: [], unmeteredLaunches: 0, needsConfig, profileHeld: [], runnerUnavailable: [], ownershipPending: [], ...tracker };
+  if (!orch.hasGraph()) return { graphLoaded: false, openQuestions: [], awaitingReview: [], finished: false, stalled: false, running: [], blocked: [], stuck: [], pausedReason: orch.pausedReason(), proposals: [], claimable: 0, claimableByKind: zeroByKind(), preparing: 0, preparingByKind: zeroByKind(), workByKind: emptyWorkByKind(RUNNER_KINDS, orch.isPaused()), deferred: 0, outOfScope: [], unmeteredLaunches: 0, needsConfig, profileHeld: [], runnerUnavailable: [], limitPools: orch.limitPools().map(({ name, resetAt, held }) => ({ name, resetAt, held })), ownershipPending: [], ...tracker };
   const s = orch.status();
   const g = orch.graph();
   return {
@@ -76,6 +76,8 @@ export function digestOf(orch: Orchestrator, includeCompleted = false): Record<s
     workByKind: s.workByKind,
     /** Ended launches that had an agent and recorded no usage, as `status.cost.unmeteredLaunches`. See specs/operator-mcp "Wait digest: unmeteredLaunches". */
     unmeteredLaunches: s.cost.unmeteredLaunches,
+    /** Pools held by a provider limit: name, reset time (epoch ms) and the tasks held. See specs/operator-mcp "Wait digest: limitPools". */
+    limitPools: s.limitPools.map(({ name, resetAt, held }) => ({ name, resetAt, held })),
     /** Candidates skipped by the scope filter; `status` names their blockers. */
     deferred: s.deferred.length, outOfScope: s.outOfScope,
     openQuestions: s.openQuestions,
@@ -281,6 +283,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
           ...configFacts(orch),
           ...destinationFacts(orch.store, orch.effective().config),
           graphRev: undefined,
+          limitPools: orch.limitPools(),
           graphRejected: orch.graphRejected(),
           finished: false,
           stalled: false,
@@ -442,12 +445,12 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     const headSha = body['headSha'];
     const wipCommit = body['wipCommit'];
     orch.store.appendEvent({ kind: 'operator.release', launchId: id as string, payload: { reason, keep, ...(headSha !== undefined ? { headSha } : {}), ...(wipCommit !== undefined ? { wipCommit } : {}) } }, orch.now());
-    return orch.release(id as string, reason, { keep, headSha, wipCommit });
+    return orch.release(id as string, reason, { keep, headSha, wipCommit, limit: body['limit'], unstarted: body['unstarted'] === true, attempt: body['attempt'] });
   }, 'worker');
   // The work loop renews a claimed launch's lease while its agent process lives; authenticated by the launch token like an agent call,
   // but not a progress signal. See specs/pull-runner "Lease renewal by the work loop".
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/dispatch-receipt$/, async (req, body, [id]) =>
-    orch.dispatchReceipt(id!, bearerOf(req), body.operation, body.workerRef), 'agent');
+    orch.dispatchReceipt(id!, bearerOf(req), body.operation, body.workerRef, false, body.attempt), 'agent');
   server.addRoute('POST', /^\/v1\/launches\/([^/]+)\/renew$/, async (req, _body, [id]) => {
     const h = req.headers.authorization ?? '';
     return orch.renewClaim(id as string, h.startsWith('Bearer ') ? h.slice(7).trim() : '');

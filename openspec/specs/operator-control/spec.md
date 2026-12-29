@@ -1664,7 +1664,7 @@ A reaping shutdown SHALL NOT fail claimed launches: the daemon cannot terminate 
 - **THEN** the launch is still `live` with worker w1 and T1 is still `running`
 
 ### Requirement: Idle exit: quiescence
-The daemon SHALL be quiescent when the store holds no launch in `preparing`, `launching`, or `live`; no claimable launch whose claim window is finite and has not elapsed (zero in `spawn`, `runner.claimWindowMs` in `mixed`, unbounded in `pull`); no verifier job in `queued`, `checking`, `verified`, or `publishing`; no job in a terminal status not yet applied; and no pending cascade.
+The daemon SHALL be quiescent when the store holds no launch in `preparing`, `launching`, or `live`; no claimable launch whose claim window is finite and has not elapsed (zero in `spawn`, `runner.claimWindowMs` in `mixed`, unbounded in `pull`); no verifier job in `queued`, `checking`, `verified`, or `publishing`; no job in a terminal status not yet applied; and no pending cascade; and no task held by an exhausted limit pool (scheduling-policy "A held pool costs nothing else").
 
 #### Scenario: Live launch and verifier job
 - **WHEN** a launch is live, or a submitted task's verifier job is queued
@@ -2103,3 +2103,10 @@ The viewer SHALL support zoom and status filtering in every layout. Switching la
 - **AND** Tree and Horizontal show all paths to matches while Folder shows one shortest path per match
 - **AND** the viewer shows the match count or an empty result with a clear filter action
 - **AND** choosing All statuses restores the previously expanded branches
+
+### Requirement: Status report: limit pools
+The status report SHALL carry `limitPools`: one entry `{ name, resetAt, reason, launchId?, held }` per pool whose reset time is still ahead, soonest reset first, where `held` counts the unstarted tasks and parked launches that would draw from it. It SHALL be an empty list when no pool is exhausted.
+
+#### Scenario: A pool is held
+- **WHEN** a limit failure marks `claude-code` exhausted for 60 seconds with two tasks unstarted
+- **THEN** `limitPools` is `[{ name: "claude-code", resetAt, reason, launchId, held: 2 }]`, and `[]` after the reset time

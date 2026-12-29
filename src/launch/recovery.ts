@@ -10,7 +10,7 @@ import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
 import { readDestination } from '../runs/destination.js';
 import { holdClaims } from '../loop/schedule.js';
-import { remoteBrief, startLaunch } from './launch.js';
+import { remoteBrief, retireRecovered, startLaunch } from './launch.js';
 import type { AttemptContext } from '../state/status.js';
 import { accessOf, cachedContext, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
@@ -123,6 +123,12 @@ export async function recover(o: Orchestrator): Promise<void> {
   settle(true);
 }
 
+async function settleHeldParked(o: Orchestrator, launch: Launch): Promise<boolean> {
+  if (!o.releaseHeldLaunch(launch)) return false;
+  if (!(await o.workspace.remove(launch).catch(() => false))) o.queueRemoval(launch.launchId);
+  return true;
+}
+
 async function recoverNow(o: Orchestrator): Promise<void> {
   if (!o.hasGraph()) return;
   const { store, runner, workspace } = o;
@@ -142,6 +148,8 @@ async function recoverNow(o: Orchestrator): Promise<void> {
   // the clone lacks is rewritten, and lost kept work recorded. See specs/crash-recovery "Context naming lost work".
   const judged = await scrubLostRefs(o);
 
+  // INVARIANT: same-attempt relaunches wait until every live death below is recorded: one of them may exhaust the pool a relaunch needs.
+  const relaunch: Launch[] = [];
   for (const launch of store.listLaunches({ status: ['preparing', 'launching'] })) {
     const entry = o.entry(launch.taskId);
     const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
@@ -166,12 +174,14 @@ async function recoverNow(o: Orchestrator): Promise<void> {
       await workspace.remove(launch);
       continue;
     }
-    // Unknown spawn status: revoke, kill by launch id, remove worktree, relaunch same attempt.
-    store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: o.now(), endReason: `recovered from ${launch.status}` });
-    store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, o.now());
+    // INVARIANT: an owned row stays recoverable until the relaunch pass revokes it next to its replacement or release, so a crash between leaves the same row for the next recovery to find.
     await runner.killByLaunchId(launch.launchId);
     await workspace.remove(launch);
-    if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true });
+    if (owns) {
+      relaunch.push(launch);
+      continue;
+    }
+    retireRecovered(o, launch);
   }
 
   // Negotiated bindings (provider-profile-equivalence 3.4) settle from their durable records before parked launches are
@@ -179,45 +189,7 @@ async function recoverNow(o: Orchestrator): Promise<void> {
   // one is reset to reserved with its source brief restored, so the tick completes it afresh for the same worker.
   await o.recoverNegotiatedBindings();
 
-  // Parked launches stay parked; a worktree lost while the daemon was down is prepared again for the same launch.
-  for (const launch of store.listLaunches({ status: 'claimable' })) {
-    const entry = o.entry(launch.taskId);
-    const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
-    if (!owns) {
-      o.endLaunch(launch, 'superseded');
-      await workspace.remove(launch);
-      continue;
-    }
-    await refreshParkedBrief(o, launch);
-    // With a prepare command set, a parked launch it has not run for is ended and admission makes it again; one it ran
-    // for stays parked as it is. See specs/crash-recovery "Prepare command at recovery".
-    if (o.config.prepareCommand !== undefined) {
-      const why = await unpreparedCause(o, launch, o.config.prepareCommand);
-      if (why && endUnprepared(o, launch, why)) await workspace.remove(launch).catch(() => undefined);
-      continue;
-    }
-    if (!(await workspace.exists(launch))) {
-      await workspace.remove(launch);
-      // A base the clone lacks (or any failure to prepare) fails the task at no cost instead of ending the daemon,
-      // which would crash-loop on the same durable state. See specs/crash-recovery "Re-preparing a parked launch".
-      let error: string | undefined;
-      const baseLost = await commitMissing(o.config.repoPath, launch.baseSha);
-      if (!baseLost) {
-        try {
-          await workspace.prepare(launch, o.briefInput(launch));
-        } catch (err) {
-          error = String(err);
-        }
-      }
-      if (baseLost || error !== undefined) {
-        failUnpreparable(o, launch, baseLost, error);
-        await workspace.remove(launch).catch(() => undefined);
-        continue;
-      }
-      store.appendEvent({ kind: 'launch.reprepared', taskId: launch.taskId, launchId: launch.launchId, payload: {} }, o.now());
-    }
-  }
-
+  // INVARIANT: live deaths are recorded before parked rows are judged, so a limit one of them finds holds the pool before recovery rebuilds a parked row on it.
   for (const launch of store.listLaunches({ status: 'live' })) {
     const entry = o.entry(launch.taskId);
     const owns = entry.lease?.launchId === launch.launchId;
@@ -268,6 +240,62 @@ async function recoverNow(o: Orchestrator): Promise<void> {
     }
     o.endLaunch(launch, 'recovered-dead', runnerFailure ? { runnerFailure } : {});
     if (o.entry(launch.taskId).status.kind !== 'submitted') await workspace.remove(launch);
+  }
+
+  // Parked launches stay parked; a worktree lost while the daemon was down is prepared again for the same launch.
+  for (const launch of store.listLaunches({ status: 'claimable' })) {
+    const entry = o.entry(launch.taskId);
+    const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
+    if (!owns) {
+      o.endLaunch(launch, 'superseded');
+      await workspace.remove(launch);
+      continue;
+    }
+    // INVARIANT: a parked row on a held pool is settled before recovery rebuilds anything for it, so it returns through ordinary admission at the reset.
+    if (await settleHeldParked(o, launch)) continue;
+    await refreshParkedBrief(o, launch);
+    // With a prepare command set, a parked launch it has not run for is ended and admission makes it again; one it ran
+    // for stays parked as it is. See specs/crash-recovery "Prepare command at recovery".
+    if (o.config.prepareCommand !== undefined) {
+      const why = await unpreparedCause(o, launch, o.config.prepareCommand);
+      if (why && endUnprepared(o, launch, why)) await workspace.remove(launch).catch(() => undefined);
+      continue;
+    }
+    if (!(await workspace.exists(launch))) {
+      await workspace.remove(launch);
+      // A base the clone lacks (or any failure to prepare) fails the task at no cost instead of ending the daemon,
+      // which would crash-loop on the same durable state. See specs/crash-recovery "Re-preparing a parked launch".
+      let error: string | undefined;
+      const baseLost = await commitMissing(o.config.repoPath, launch.baseSha);
+      if (!baseLost) {
+        try {
+          await workspace.prepare(launch, o.briefInput(launch));
+        } catch (err) {
+          error = String(err);
+        }
+      }
+      if (baseLost || error !== undefined) {
+        failUnpreparable(o, launch, baseLost, error);
+        await workspace.remove(launch).catch(() => undefined);
+        continue;
+      }
+      store.appendEvent({ kind: 'launch.reprepared', taskId: launch.taskId, launchId: launch.launchId, payload: {} }, o.now());
+    }
+  }
+
+  for (const launch of relaunch) {
+    const entry = o.entry(launch.taskId);
+    const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
+    // A held pool returns the task to admission, which starts it after the reset. See specs/scheduling-policy "Exhausted pool holds new launches".
+    if (owns && o.launchHold(launch)) {
+      store.transaction(() => {
+        o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');
+        retireRecovered(o, launch);
+      });
+      continue;
+    }
+    if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true, retire: launch });
+    else retireRecovered(o, launch);
   }
 
   // Verifier jobs: in-flight states restart from queued; publishing is resolved by the backend's recovery hook.
