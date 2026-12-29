@@ -6,6 +6,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { stringify as toYaml } from 'yaml';
 import { type ConfigInput, defaultConfig, loadConfig } from '../../src/config.js';
@@ -14,7 +15,7 @@ import { DEFAULT_PROFILE_EQUIVALENCE_DIGEST, matrixDigestOf } from '../../src/ru
 import { contentDigest, parseProfileEquivalencePolicy } from '../../src/runner/equivalence.js';
 import { applyOverridePatch, configSummary, mergeOverrides, type Overrides, parseOverridePatch, parseSetFlags, readOverrides, reportOf, resolveLayers } from '../../src/runs/resolve.js';
 
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(import.meta.url));
 /** Matrix A: the 1.1 fixture policy (several targets, rules, endpoint policies). */
 const policyA = JSON.parse(readFileSync(path.join(here, '../fixtures/equivalence/policy.json'), 'utf8')) as Record<string, unknown>;
 /** Matrix B: a different complete policy. */
