@@ -170,7 +170,10 @@ describe('package entrypoints', () => {
   it('the launcher resolves a checkout, a plugin-local copy, and npx, checks the Node floor, and runs the checkout', async () => {
     const fromCheckout = await dryRun(plugin, 'mcp');
     expect(fromCheckout.source).toBe('checkout');
-    expect(fromCheckout.args[0]).toMatch(/src\/operator\/mcp\.(js|ts)$/);
+    // A fresh clone has no dist until it is built, as CI does. See specs/host-integration "Plugin launcher: checkout source" and "Unbuilt checkout falls back to tsx".
+    const checkout = realpathSync(root);
+    const built = path.join(checkout, 'dist/src/operator/mcp.js');
+    expect(fromCheckout.args).toEqual(existsSync(built) ? [built] : ['--import', path.join(checkout, 'node_modules/tsx/dist/loader.mjs'), path.join(checkout, 'src/operator/mcp.ts')]);
     const { stdout } = await execFileP('node', [launcher, 'mcp', '--help'], { cwd: root });
     expect(stdout).toContain('operator MCP server');
     const copy = mkdtempSync(path.join(tmpdir(), 'orch-plugin-copy-'));
