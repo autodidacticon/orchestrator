@@ -359,6 +359,8 @@ export class OperatorClient {
               })
               .map((key) => [key, digest[key]]),
           );
+          // INVARIANT: an open question needs the author list even when it is empty, since empty means nobody may answer by comment.
+          if (Array.isArray(digest['openQuestions']) && digest['openQuestions'].length > 0 && Array.isArray(digest['trackerAnswerAuthors'])) facts['trackerAnswerAuthors'] = digest['trackerAnswerAuthors'];
           return { status: 200, body: { matched, seq, digest: facts, ...(collected.length ? { events: collected } : {}) } };
         }
         return { status: 200, body: { matched, until: opts.until ?? 'any', events: collected, seq, digest } };

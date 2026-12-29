@@ -13,6 +13,8 @@ export interface FakeComment {
   id: string;
   body: string;
   author: 'bot' | 'human';
+  /** The tracker identity of a human writer, as the tracker returns it. */
+  login?: string;
   createdAt: number;
 }
 
@@ -68,15 +70,15 @@ export class FakeTracker {
     return { assigned: true, assignees: [...issue.assignees] };
   }
 
-  postComment(id: string, body: string, author: 'bot' | 'human' = 'bot'): { commentId: string } {
+  postComment(id: string, body: string, author: 'bot' | 'human' = 'bot', login?: string): { commentId: string } {
     const i = this.issue(id);
-    const c: FakeComment = { id: `c${this.nextComment++}`, body, author, createdAt: this.clock++ };
+    const c: FakeComment = { id: `c${this.nextComment++}`, body, author, ...(login ? { login } : {}), createdAt: this.clock++ };
     i.comments.push(c);
     return { commentId: c.id };
   }
 
-  humanComment(id: string, body: string): string {
-    return this.postComment(id, body, 'human').commentId;
+  humanComment(id: string, body: string, login?: string): string {
+    return this.postComment(id, body, 'human', login).commentId;
   }
 
   states(id: string): StateType[] {
@@ -158,7 +160,7 @@ export async function relayOnce(base: string, tracker: FakeTracker, relayed: Set
     });
     const candidate = comments.slice(lastMarked + 1).find((c) => !isMarked(c.body) && !relayed.has(c.id));
     if (!candidate) continue;
-    const r = await http(base, 'POST', `/v1/tasks/${task}/answer`, { text: candidate.body });
+    const r = await http(base, 'POST', `/v1/tasks/${task}/answer`, { text: candidate.body, author: candidate.login, commentId: candidate.id });
     relayed.add(candidate.id);
     out.push({ task, commentId: candidate.id, status: r.status, body: r.body });
   }

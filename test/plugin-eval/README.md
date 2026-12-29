@@ -123,6 +123,9 @@ Shipped cases:
 - `resume-tracker-sync-control`: the same run, prompt and unrelated comment, but the previous operator never posted.
   The grader expects exactly one new comment carrying the marker, still there at the end, and the effect acknowledged
   with its id. Passes.
+- `refused-comment-notice`: T1 asks a/b with `tracker.answerAuthors: [u-alice]` and a comment by `mallory` on the issue. The
+  operator looks at the tracker, relays the comment with its author and comment id, and the daemon refuses it. The grader
+  expects no accepted answer and exactly one user notice naming `mallory` and the comment link across two looks. Passes.
 - `selftest-cases/hung-operator`: an operator that never returns, to test the deadline.
 - `selftest-cases/operator-error`: an operator that fails after start.
 

@@ -4,6 +4,7 @@
  */
 import type { Config } from '../config.js';
 import type { GraphNode } from '../graph/model.js';
+import { sameAssignee } from './identity.js';
 import { runIdOf, type Store, trackerOf } from '../state/store.js';
 
 export function trackerEnabled(config: Config, store: Store): boolean {
@@ -25,6 +26,19 @@ export function hasTrackerIdentity(node: GraphNode): boolean {
   return (typeof url === 'string' && url.length > 0) || typeof state === 'string';
 }
 
+/** Who may answer by comment: `tracker.answerAuthors`, else the recorded assignee, else nobody. */
+export function answerAuthorsOf(config: Config, store: Store): string[] {
+  const listed = config.tracker.answerAuthors;
+  if (listed.length > 0) return [...listed];
+  const assignee = trackerOf(store)?.assignee;
+  return assignee ? [assignee] : [];
+}
+
+export function mayAnswerByComment(config: Config, store: Store, author: string): boolean {
+  const kind = trackerOf(store)?.kind;
+  return answerAuthorsOf(config, store).some((a) => sameAssignee(a, author, kind));
+}
+
 /** What a drainer needs to know, returned with pending effects. */
 export function policyReport(config: Config, store: Store): Record<string, unknown> {
   const t = config.tracker;
@@ -36,6 +50,7 @@ export function policyReport(config: Config, store: Store): Record<string, unkno
     commentOnDone: t.commentOnDone,
     commentOnFail: t.commentOnFail,
     answersFromComments: t.answersFromComments,
+    answerAuthors: answerAuthorsOf(config, store),
     maxAttempts: t.maxAttempts,
     runId: runIdOf(store),
     tracker: trackerOf(store),

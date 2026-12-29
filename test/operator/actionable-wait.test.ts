@@ -110,3 +110,16 @@ it('sleeps across heartbeats after reporting a persistent tracker error at the p
   call.mockResolvedValueOnce({ status: 200, body: { seq: 11, events: [], digest } });
   expect((await client.wait('another-repo', { afterSeq: 11, until: 'actionable' })).body['matched']).toBe(true);
 });
+
+// Source: GitHub issue #288 review: the spawn loops read the author list from the compact digest, and an empty list means nobody may answer by comment.
+it('keeps the answer-author list in a compact actionable wait while a question is open, even when empty', async () => {
+  const client = new OperatorClient({ env: {} });
+  const call = vi.spyOn(client, 'call');
+  const digest = { openQuestions: ['T1'], trackerAnswersFromComments: true, trackerAnswerAuthors: [] };
+  call.mockResolvedValueOnce({ status: 200, body: { seq: 4, events: [], digest } });
+  expect((await client.wait('repo', { afterSeq: 3, until: 'actionable', compact: true })).body['digest'])
+    .toEqual({ openQuestions: ['T1'], trackerAnswersFromComments: true, trackerAnswerAuthors: [] });
+  call.mockResolvedValueOnce({ status: 200, body: { seq: 5, events: [], digest: { ...digest, openQuestions: [], blocked: ['T2'], trackerAnswerAuthors: ['u-alice'] } } });
+  expect((await client.wait('repo', { afterSeq: 4, until: 'actionable', compact: true })).body['digest'])
+    .toEqual({ blocked: ['T2'], trackerAnswersFromComments: true });
+});

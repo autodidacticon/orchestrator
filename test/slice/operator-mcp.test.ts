@@ -324,6 +324,10 @@ describe('operator MCP server', () => {
     expect((q['digest'] as Record<string, unknown>)['openQuestions']).toEqual(['T1']);
     expect((q['events'] as unknown[]).length).toBeGreaterThan(0);
 
+    // Source: GitHub issue #288. A relayed answer reaches the daemon through the MCP tool with its author and comment id; with no tracker account recorded nobody may answer by comment.
+    expect(await tool('answer', { task: 'T1', text: 'x', author: 'u-bob', commentId: 'c1' })).toMatchObject({ status: 403, ok: false, answerAuthors: [] });
+    expect(await tool('answer', { task: 'T1', text: 'x', author: 'u-bob' })).toMatchObject({ status: 400, ok: false });
+    expect((await tool('wait', { afterSeq: 0, until: 'question', timeoutMs: 5_000 }))['digest']).toMatchObject({ trackerAnswerAuthors: [] });
     expect(await tool('answer', { task: 'T1', text: 'b' })).toMatchObject({ status: 200, ok: true });
     const rv = await tool('wait', { afterSeq: q['seq'] as number, until: 'review', timeoutMs: 60_000 });
     expect(rv).toMatchObject({ matched: true });

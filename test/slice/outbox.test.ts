@@ -14,7 +14,7 @@ const G = `nodes:
   - { id: T2, deps: [], behavior: hang, url: "https://tracker.example/T2", trackerState: open }
 `;
 
-const tracker: Config['tracker'] = { enabled: 'always', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true };
+const tracker: Config['tracker'] = { enabled: 'always', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, answerAuthors: [] };
 
 async function http(h: SliceHarness, method: 'GET' | 'POST' | 'PUT', route: string, body?: Record<string, unknown>) {
   const res = await fetch(`${h.orch.apiBaseUrl}${route}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : JSON.stringify(body ?? {}) });
@@ -41,7 +41,7 @@ describe('outbox routes', () => {
       ['T2', 'setState', 'pending', 'inProgress'],
     ]);
     expect(effects[0]!.id).toBeLessThan(effects[1]!.id);
-    expect(list.body['policy']).toMatchObject({ enabled: true, mode: 'always', doneAt: 'integration', maxAttempts: 3, answersFromComments: true });
+    expect(list.body['policy']).toMatchObject({ enabled: true, mode: 'always', doneAt: 'integration', maxAttempts: 3, answersFromComments: true, answerAuthors: [] });
     expect(typeof (list.body['policy'] as Record<string, unknown>)['runId']).toBe('string');
     const [first, second] = effects;
 
