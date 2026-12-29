@@ -89,7 +89,7 @@ const submit = (h: SliceHarness, launch: Launch, extra: Record<string, unknown>,
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A remote run under `verifier.mode: remote` whose backend is built here. */
-async function remoteSlice(f: Fixture, opts: { graph?: string; config?: ConfigInput; git?: Record<string, unknown>; clock?: () => number; wrap?: (backend: RemoteVerifierBackend) => void; journal?: { sink: JournalSink } } = {}): Promise<SliceHarness> {
+async function remoteSlice(f: Fixture, opts: { graph?: string; config?: ConfigInput; git?: Record<string, unknown>; clock?: () => number; wrap?: (backend: RemoteVerifierBackend) => void; journal?: { sink: JournalSink }; protectedPaths?: string[] } = {}): Promise<SliceHarness> {
   let h!: SliceHarness;
   const backend = new RemoteVerifierBackend({
     repo: f.repo,
@@ -97,6 +97,7 @@ async function remoteSlice(f: Fixture, opts: { graph?: string; config?: ConfigIn
     tempRoot: path.join(f.dir, 'run', 'verify'),
     checkCommand: () => h.orch.effective().config.checkCommand,
     checkTimeoutMs: 60_000,
+    ...(opts.protectedPaths ? { protectedPaths: opts.protectedPaths } : {}),
     ...(opts.clock ? { now: opts.clock } : {}),
   });
   opts.wrap?.(backend);
@@ -243,6 +244,32 @@ describe('slice: remote verification', () => {
     expect(gitIn(f.repo, 'for-each-ref', 'refs/verify/')).toBe('');
     expect(existsSync(path.join(f.dir, 'run', 'verify'))).toBe(false);
   }, 60_000);
+
+  // Source: GitHub issue #286: every verifier path holds a green job whose diff modifies a protected file.
+  it('a verified result that modifies a protected file is held, not published; accepting offers the job again and the next verified result publishes', async () => {
+    const f = fixture();
+    const h = await remoteSlice(f, { protectedPaths: ['shared.txt'] });
+    await workerSubmits(h, f, 'shared.txt');
+    await h.waitFor(() => offeredFree(h), 30_000);
+    const claim = await verifyClaim(h);
+    const head = gitIn(f.bare, 'rev-parse', 'main');
+    const { sha } = rebaseAndPush(f, claim);
+    expect(await postResult(h, claim, { outcome: 'verified', rebasedSha: sha })).toMatchObject({ status: 200 });
+    await h.waitFor(() => jobOf(h).status === 'held', 30_000);
+    expect(jobOf(h)).toMatchObject({ status: 'held', held: { files: ['shared.txt'], head, rebasedSha: sha } });
+    expectNoClaim(jobOf(h));
+    expect(h.orch.entry('T1').status.kind).toBe('submitted');
+    expect(gitIn(f.bare, 'rev-parse', 'main')).toBe(head);
+
+    expect(await http(h, '/v1/tasks/T1/accept-held', {})).toMatchObject({ status: 200 });
+    await h.waitFor(() => offeredFree(h), 30_000);
+    const again = await verifyClaim(h, 'v2');
+    const second = rebaseAndPush(f, again);
+    expect(await postResult(h, again, { outcome: 'verified', rebasedSha: second.sha })).toMatchObject({ status: 200 });
+    await h.waitFor(() => h.orch.entry('T1').status.kind === 'done', 30_000);
+    expect(gitIn(f.bare, 'show', '-s', '--format=%(trailers:key=Orchestrator-Task,valueonly)', 'main')).toBe('T1');
+    expect(gitIn(f.bare, 'rev-list', '--count', `${head}..main`)).toBe('1');
+  }, 90_000);
 
   const failures: Array<[string, Record<string, unknown>, (h: SliceHarness, job: VerifierJob) => void]> = [
     [

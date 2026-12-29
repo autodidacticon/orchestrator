@@ -50,6 +50,7 @@ import { RemoteWorkspace, workspaceByAccess } from '../workspace/remote-workspac
 import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METHODS, waitDurable, WORKSPACE_METHODS } from '../state/gate.js';
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
+import { heldField, recordHeld } from './held.js';
 import { chainPolicy, type Deferral, claimGated, holdClaims, type Policy, outOfScopeReport, publishJob } from './schedule.js';
 import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
@@ -455,6 +456,8 @@ export interface StatusReport {
   trackerErrors: TrackerError[];
   /** Tasks waiting for the tracker to confirm ownership before launch. */
   ownershipPending: Id[]; outOfScope: Array<{ taskId: Id; files: string[] }>;
+  /** Green jobs held for an accept because their diff modifies or deletes a protected file; absent while none is. See specs/integration-pipeline "Protected paths hold a green job". */
+  heldForAccept?: Array<{ taskId: Id; jobId: string; files: string[] }>;
   /** Candidates skipped by the scope filter in the last admission pass; empty while paused. See specs/operator-control "Status report: deferred candidates". */
   deferred: Deferral[];
   /** Pools held by a provider limit until their reset; see `limitPools`. */
@@ -2434,7 +2437,7 @@ export class Orchestrator implements OrchestratorCore {
       // Under verifier.mode remote an offered job without a stored result goes too, claimed or not; its four fields are
       // kept. See specs/task-lifecycle "Cancellation: offered verify jobs".
       const offered = remoteVerifier ? this.store.listJobs({ taskId, status: 'checking', applied: false }).filter((j) => j.offer !== undefined && j.result === undefined) : [];
-      for (const job of [...this.store.listJobs({ taskId, status: 'queued' }), ...offered]) {
+      for (const job of [...this.store.listJobs({ taskId, status: ['queued', 'held'] }), ...offered]) {
         this.store.updateJob(job.jobId, { status: 'dropped', applied: true, updatedAt: this.now() });
       }
     });
@@ -4395,6 +4398,7 @@ export class Orchestrator implements OrchestratorCore {
       workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : workerShimFields(l)) })),
       tracker: trackerOf(this.store),
       ownershipPending: ownership, outOfScope: outOfScopeReport(this.store),
+      ...heldField(this.store),
       outboxPending: this.store.countOutbox('pending'),
       trackerErrors: this.trackerErrors(),
       deferred: this.isPaused() ? [] : this._deferred,
@@ -4627,7 +4631,13 @@ export class Orchestrator implements OrchestratorCore {
     this.store.updateJob(job.jobId, { status: 'failed', failureKind, output, ...NO_CLAIM, updatedAt: endedAt });
   }
 
+  /** A job that was held and ended by anything but a new hold gives up the ref that kept its verified commit. */
   private async runVerifierJob(job: VerifierJob, startedAt: number): Promise<void> {
+    await this.runVerifierJobOnce(job, startedAt);
+    if (job.held && this.store.getJob(job.jobId)?.status !== 'held') await this.verifier.releaseHeld?.(job.jobId);
+  }
+
+  private async runVerifierJobOnce(job: VerifierJob, startedAt: number): Promise<void> {
     const report = this.store.getReport(job.launchId);
     const summary = String(report?.body['summary'] ?? job.taskId);
     const noChanges = Boolean(report?.body['noChanges']);
@@ -4691,6 +4701,8 @@ export class Orchestrator implements OrchestratorCore {
       if (outcome.reason) this.log.warn('verifier job requeued', { jobId: job.jobId, taskId: job.taskId, reason: outcome.reason, ...(retry ? { retryInMs: retry.delayMs } : {}) });
     } else if (outcome.kind === 'failed') {
       this.failVerifierJob(job, startedAt, outcome.reason.kind, outcome.reason.output ?? outcome.reason.message);
+    } else if (outcome.kind === 'held') {
+      recordHeld(this, job, outcome);
     } else {
       this.store.updateJob(job.jobId, { status: 'conflict', conflictFiles: outcome.files, conflictSince: outcome.since, ...NO_CLAIM, updatedAt: this.now() });
     }
@@ -4740,7 +4752,7 @@ export class Orchestrator implements OrchestratorCore {
         await this.verifierInFlight;
         continue;
       }
-      const pending = this.store.listJobs({ applied: false }).filter((j) => j.status !== 'queued' && j.status !== 'checking' && j.status !== 'verified' && j.status !== 'publishing');
+      const pending = this.store.listJobs({ applied: false }).filter((j) => j.status !== 'queued' && j.status !== 'checking' && j.status !== 'verified' && j.status !== 'publishing' && j.status !== 'held');
       if (pending.length === 0 && this.store.listJobs({ status: 'queued' }).length === 0) return;
     }
   }

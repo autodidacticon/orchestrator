@@ -12,7 +12,7 @@ export const USAGE = `orchestrator-mcp: operator MCP server for a host session.
 A stdio MCP server exposing start, stop, status, runs, configure, import_issues,
 import_graph, wait, review, answer, cancel, reopen, unblock, accept, reject,
 pause, resume, logs, outbox, ack, nudge, proposals, accept_proposal,
-reject_proposal, and the worker tools claim, release, launch_heartbeat,
+reject_proposal, accept_held, reject_held, and the worker tools claim, release, launch_heartbeat,
 launch_report, launch_block, launch_inbox, launch_log. Forwards to the daemon over loopback HTTP; never opens
 the store. Every tool takes an optional repo (an absolute path); the run is
 resolved from the call's repo, else the repo the session last passed, else

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { crashPoint } from '../crash.js';
 import type { VerifierJob } from '../state/store.js';
 import {
+  changesBetween,
   commitTrailers,
   findTrailer,
   git,
@@ -23,6 +24,7 @@ import {
   worktreeRemove,
 } from '../workspace/git.js';
 import { type Origin, OriginConfigError, OriginFetchError, type PushResult } from '../workspace/origin.js';
+import { scopeGlob } from '../loop/schedule.js';
 import type { VerifierBackend, VerifierContext, VerifierOutcome } from './job.js';
 
 export const TRAILER_TASK = 'Orchestrator-Task';
@@ -46,7 +48,12 @@ export interface GitVerifierOptions {
   baselineSha?: string;
   /** Keep at most this many bytes of check output. */
   maxOutputBytes?: number;
+  /** Globs of files a green job may not modify or delete without an operator's accept. See specs/integration-pipeline "Protected paths hold a green job". */
+  protectedPaths?: readonly string[];
 }
+
+/** The ref that keeps a held job's verified commit reachable, so a garbage collection cannot remove what an accept publishes. */
+export const heldRefOf = (jobId: string): string => `refs/orchestrator/held/${jobId}`;
 
 const identity = {
   GIT_AUTHOR_NAME: 'orchestrator',
@@ -79,6 +86,13 @@ export class GitVerifierBackend implements VerifierBackend {
       expectedHead = start.head;
     } else {
       expectedHead = await revParse(repo, this.opts.integrationBranch);
+    }
+    const accepted = await this.acceptedTree(job, expectedHead);
+    if (accepted) {
+      ctx.progress({ status: 'checking', expectedHead });
+      ctx.progress({ rebasedSha: accepted.rebasedSha });
+      ctx.progress({ status: 'verified', verifiedSha: accepted.rebasedSha });
+      return this.publishVerified(job, ctx, expectedHead, accepted.rebasedSha, accepted.tree, repo);
     }
     ctx.progress({ status: 'checking', expectedHead });
     const temp = path.join(this.opts.tempRoot, job.jobId);
@@ -149,6 +163,11 @@ export class GitVerifierBackend implements VerifierBackend {
    */
   protected async publishVerified(job: VerifierJob, ctx: VerifierContext, expectedHead: string, rebasedSha: string, rebasedTree: string, diffDir: string): Promise<VerifierOutcome> {
     const { repo } = this.opts;
+    const heldFiles = await this.protectedChanges(job, expectedHead, rebasedSha, diffDir);
+    if (heldFiles.length) {
+      await git(repo, ['update-ref', heldRefOf(job.jobId), rebasedSha]);
+      return { kind: 'held', files: heldFiles, head: expectedHead, rebasedSha, verifiedSha: rebasedSha };
+    }
     // 3. Squash: the verified tree with one parent and the trailers.
     const message = `${ctx.summary.trim() || job.taskId}\n\n${TRAILER_TASK}: ${job.taskId}\n${TRAILER_LAUNCH}: ${job.launchId}\n`;
     const squashSha = (await git(repo, ['commit-tree', rebasedTree, '-p', expectedHead, '-m', message], { env: identity })).stdout.trim();
@@ -176,7 +195,37 @@ export class GitVerifierBackend implements VerifierBackend {
       }
     }
     await this.syncPrimaryWorktree();
+    await this.releaseHeld(job.jobId);
     return { kind: 'published', publishedSha: squashSha, verifiedSha: rebasedSha, changedFiles };
+  }
+
+  /**
+   * The files the diff modifies or deletes that match `verifier.protectedPaths` and that the operator has not already
+   * accepted for this job. An added file never holds, because a task may add tests.
+   */
+  private async protectedChanges(job: VerifierJob, expectedHead: string, rebasedSha: string, diffDir: string): Promise<string[]> {
+    const globs = this.opts.protectedPaths ?? [];
+    if (globs.length === 0) return [];
+    const matchers = globs.map(scopeGlob);
+    const accepted = new Set(job.held?.accepted ? job.held.files : []);
+    return (await changesBetween(diffDir, expectedHead, rebasedSha))
+      .filter((c) => c.kind !== 'added' && !accepted.has(c.path) && matchers.some((m) => m(c.path)))
+      .map((c) => c.path);
+  }
+
+  /**
+   * An accepted job whose head has not moved since its check publishes the commit that was checked, with no second
+   * check. A moved head, or a commit that is gone, falls through to the full rebase and check.
+   */
+  private async acceptedTree(job: VerifierJob, expectedHead: string): Promise<{ rebasedSha: string; tree: string } | undefined> {
+    const held = job.held;
+    if (!held?.accepted || held.head !== expectedHead) return undefined;
+    const tree = await git(this.opts.repo, ['rev-parse', '--verify', '--quiet', `${held.rebasedSha}^{tree}`], { allowFail: true });
+    return tree.code === 0 ? { rebasedSha: held.rebasedSha, tree: tree.stdout.trim() } : undefined;
+  }
+
+  async releaseHeld(jobId: string): Promise<void> {
+    await git(this.opts.repo, ['update-ref', '-d', heldRefOf(jobId)], { allowFail: true });
   }
 
   /** The ref moved by CAS; bring the primary clone's index and tree along. Never used for work. */

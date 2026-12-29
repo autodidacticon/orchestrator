@@ -162,6 +162,8 @@ export type JobStatus =
   | 'queued'
   | 'checking'
   | 'verified'
+  /** A green job whose diff modifies or deletes a protected file, kept for the operator. See specs/integration-pipeline "Protected paths hold a green job". */
+  | 'held'
   | 'publishing'
   | 'published'
   | 'failed'
@@ -185,6 +187,11 @@ export interface VerifierJob {
   changedFiles?: string[];
   /** The files of `changedFiles` that match no glob of the task's declared scope; absent when none or the task has no scope. See specs/integration-pipeline "Out-of-scope files". */
   outOfScopeFiles?: string[];
+  /**
+   * Set while a green job waits for the operator, and kept after an accept so the re-run knows what was accepted:
+   * the protected files its diff modifies or deletes, the head it was checked on and the verified rebased commit.
+   */
+  held?: { files: string[]; head: string; rebasedSha: string; accepted?: true };
   output?: string;
   /** Conflict details. */
   conflictFiles?: string[];

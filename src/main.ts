@@ -355,6 +355,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     prepareCommand: config.prepareCommand,
     prepareTimeoutMs: config.prepareTimeoutMs,
     baselineSha: store.getKv('baselineHead'),
+    protectedPaths: config.verifier.protectedPaths,
   };
   // Under verifier.mode remote the daemon offers each job to a verifier and runs neither the check nor the prepare command. See specs/verifier-pool.
   const verifier =

@@ -10,6 +10,8 @@
  *   orchestrator-ctl accept-proposal <id> [--node-id <id>] [--payload <json>]
  *   orchestrator-ctl reject-proposal <id> --note <text>
  *   orchestrator-ctl unblock <task> [--answer <text>] [--accept-candidate]
+ *   orchestrator-ctl accept-held <task>
+ *   orchestrator-ctl reject-held <task> --reason <text>
  *   orchestrator-ctl accept <milestone> --sha <sha> --version <n>
  *   orchestrator-ctl reject <milestone> --note <text>
  *   orchestrator-ctl review <milestone> [--task <id>] [--full] [--stat-lines <n>] [--summary-chars <n>]
@@ -138,6 +140,8 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
   orchestrator-ctl accept-proposal <id> [--node-id <id>] [--payload <json>]
   orchestrator-ctl reject-proposal <id> --note <text>
   orchestrator-ctl unblock <task> [--answer <text>] [--accept-candidate]
+  orchestrator-ctl accept-held <task>              publish a green job held for a verifier.protectedPaths file
+  orchestrator-ctl reject-held <task> --reason <text>  fail it; the next brief carries the reason
   orchestrator-ctl accept <milestone> --sha <sha> --version <n>
   orchestrator-ctl reject <milestone> --note <text>
   orchestrator-ctl review <milestone> [--task <id>] [--full] [--stat-lines <n>] [--summary-chars <n>]
@@ -429,6 +433,10 @@ export async function runCli(argv: string[]): Promise<CliResult> {
       return call(base, 'POST', `/v1/proposals/${a}/reject`, { note: values.note ?? rest.join(' ') });
     case 'unblock':
       return call(base, 'POST', `/v1/tasks/${a}/unblock`, { answer: values.answer, acceptCandidate: values['accept-candidate'] });
+    case 'accept-held':
+      return call(base, 'POST', `/v1/tasks/${a}/accept-held`);
+    case 'reject-held':
+      return call(base, 'POST', `/v1/tasks/${a}/reject-held`, { reason: values.reason ?? rest.join(' ') });
     case 'accept':
       return call(base, 'POST', `/v1/milestones/${a}/accept`, { sha: values.sha, version: Number(values.version) });
     case 'reject':

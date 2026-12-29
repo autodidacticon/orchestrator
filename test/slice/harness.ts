@@ -160,6 +160,7 @@ export async function makeSlice(opts: { graph: string; config?: ConfigInput; ver
           checkCommand: (taskId: string) => checkCommandForTask(orch.effective().config, taskId),
           checkTimeoutMs: config.checkTimeoutMs,
           baselineSha: gitIn(repo, 'rev-parse', config.integrationBranch),
+          protectedPaths: config.verifier.protectedPaths,
         })
       : new PassthroughVerifier());
 

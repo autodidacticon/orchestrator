@@ -9,6 +9,8 @@ import type { VerifierJob } from '../state/store.js';
 export type VerifierOutcome =
   | { kind: 'published'; publishedSha: string; verifiedSha: string; changedFiles?: string[] }
   | { kind: 'failed'; reason: FailedReason }
+  /** The check passed, but the diff modifies or deletes `files` that match `verifier.protectedPaths`: nothing is published until the operator accepts. */
+  | { kind: 'held'; files: string[]; head: string; rebasedSha: string; verifiedSha: string }
   | { kind: 'conflict'; files: string[]; since: Id[] }
   /**
    * Compare-and-swap or lease lost: the integration head moved. The job goes back to queued. With `retry`, origin
@@ -60,6 +62,9 @@ export class VerifierStoppedError extends Error {
  */
 export const NO_CLAIM = { offer: undefined, verifier: undefined, token: undefined, result: undefined } as const satisfies Partial<VerifierJob>;
 
+/** The `failureKind` of a held job the operator rejected. */
+export const HELD_REJECTED = 'heldRejected' as const;
+
 /**
  * A job that has ended for good: applied, or `published`, `failed` or `dropped`. Its verify ref, if origin holds one,
  * is no longer read. See specs/verifier-pool "Verify ref: deletion: sweep".
@@ -86,6 +91,8 @@ export interface VerifierBackend {
    * job `ended` answers true for. Never throws. See specs/verifier-pool "Verify ref: deletion: sweep".
    */
   sweepVerifyRefs?(ended: (jobId: string) => boolean): Promise<void>;
+  /** Delete the ref that keeps a held job's verified commit reachable; called once the job leaves the hold. */
+  releaseHeld?(jobId: string): Promise<void>;
   /** Remove temporary verification worktrees left by a crash. Called at recovery. */
   sweepTemp?(): Promise<void>;
 }
