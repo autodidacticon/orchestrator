@@ -107,9 +107,9 @@ export async function commitMissing(repo: string, sha: string): Promise<boolean>
 
 /**
  * Claims open once the graph loads, before recovery has corrected a retry brief that names work the clone lost. `start`
- * holds claims from before the graph loads and `recover` settles them, and a claim that could be served a retry launch
- * waits, so no claim is served a brief naming a lost ref and a first launch is claimed at once. See specs/crash-recovery
- * "No brief names a lost ref".
+ * holds claims from before the graph loads and `recover` settles them. Only a claim whose chosen launch has failed work
+ * in its written brief waits, and every other claim is served at once, so no claim is served a brief naming a lost ref.
+ * See specs/crash-recovery "No brief names a lost ref".
  */
 export async function recover(o: Orchestrator): Promise<void> {
   const settle = holdClaims(o);

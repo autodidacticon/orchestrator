@@ -191,8 +191,9 @@ export function admit(resumables: Id[], ready: Id[], ctx: ScheduleContext, polic
 const claimGates = new WeakMap<object, { done: Promise<boolean>; settle: (ok: boolean) => void }>();
 
 /**
- * Held from before the graph loads until startup recovery succeeds (a failure keeps it failed), so no claim slips in
- * ahead of recovery. Returns what settles it; holding again while held changes nothing.
+ * Held from before the graph loads until startup recovery succeeds (a failure keeps it failed). `claimGated` makes only
+ * a claim of a launch with failed work in its brief wait on it; other claims are not held. Returns what settles it;
+ * holding again while held changes nothing.
  */
 export function holdClaims(o: object): (ok: boolean) => void {
   let gate = claimGates.get(o);
