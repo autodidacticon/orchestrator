@@ -17,7 +17,7 @@ decides how you read, not the tool's argument list.
 - `view` is `index`: the answer carries the pinned `integrationSha`, the `reviewVersion`, the
   tag `milestone/<id>/v<n>`, the `baseline`, the milestone's own `acceptanceCriteria`, a cut
   `diffStat` and one `closure` entry per task (`taskId`, `title`, `status`, `publishedSha`, a
-  cut `summary`, `summaryLength`, `acceptanceCount`, `changedFileCount`). The `diffStat` is
+  cut `summary`, `summaryLength`, `acceptanceCount`, `changedFileCount`, and `outOfScopeFiles` when the published work changed files outside the task's declared scope). The `diffStat` is
   the first file lines and the totals line against the run's baseline, which can include work
   of earlier milestones. Read `omitted` first: each entry names a `field`, a `count` and how to
   `fetch` what the index left out. The index holds no acceptance evidence and no task
@@ -25,9 +25,9 @@ decides how you read, not the tool's argument list.
 - Then call `review` with `task` set to each closure task id. The answer has `view` `task`
   and one closure entry with the whole completion report (`summary`, `acceptance`,
   `interfaces`, `decisions`, `deviations`, `followUps`, `tests`, `noChanges`), the task's own
-  `acceptanceCriteria` and its `changedFiles`. A task with no report fields (cancelled with
+  `acceptanceCriteria`, its `changedFiles` and its `outOfScopeFiles` when it has any. A task with no report fields (cancelled with
   the release) has nothing to judge but its cancellation.
-- `full` returns everything in one answer (`view` `full`). It can be too large for the client,
+- `full` returns the whole bundle in one answer (`view` `full`), without `outOfScopeFiles`. It can be too large for the client,
   so the per-task reading is the normal path.
 - No `view` field: the daemon is older and the answer is the whole bundle. Every entry
   already carries its evidence. Never call per task in that case.

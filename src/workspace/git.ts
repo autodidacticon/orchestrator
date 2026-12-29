@@ -287,3 +287,17 @@ export async function firstParentLog(repo: string, ref: string, limit = 200): Pr
   const r = await git(repo, ['log', '--first-parent', '--format=%H', `-n${limit}`, ref]);
   return r.stdout.trim().split('\n').filter(Boolean);
 }
+
+function pathList(stdout: string): string[] {
+  return stdout.split('\0').filter(Boolean).sort();
+}
+
+/** The paths that differ between two commits, NUL-delimited so no name is quoted or trimmed; a rename lists both its old and new path. */
+export async function pathsBetween(cwd: string, from: string, to: string): Promise<string[]> {
+  return pathList((await git(cwd, ['diff', '--name-only', '-z', '--no-renames', from, to], { allowFail: true })).stdout);
+}
+
+/** The paths a single commit changed against its parent (the whole tree for a root commit), listed as `pathsBetween` lists them. */
+export async function pathsOfCommit(cwd: string, sha: string): Promise<string[]> {
+  return pathList((await git(cwd, ['diff-tree', '--no-commit-id', '--name-only', '-z', '--no-renames', '-r', '--root', sha], { allowFail: true })).stdout);
+}

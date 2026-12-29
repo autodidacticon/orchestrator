@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Orchestrator } from '../loop/orchestrator.js';
+import { publishJob } from '../loop/schedule.js';
 import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
 import { readDestination } from '../runs/destination.js';
@@ -14,7 +15,7 @@ import type { AttemptContext } from '../state/status.js';
 import { accessOf, cachedContext, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
 import { TRAILER_LAUNCH } from '../verify/verifier.js';
-import { findTrailer, git } from '../workspace/git.js';
+import { findTrailer, git, pathsOfCommit } from '../workspace/git.js';
 import { GitWorkspace } from '../workspace/git-workspace.js';
 import { OriginConfigError } from '../workspace/origin.js';
 
@@ -48,8 +49,8 @@ async function landedOnOrigin(o: Orchestrator, jobs: readonly VerifierJob[]): Pr
 /** A job whose launch trailer is on origin is published at origin's commit, whatever its stored status. */
 async function recordLanded(o: Orchestrator, job: VerifierJob, sha: string): Promise<void> {
   // The files the commit changed, for the baseMoved notice sent when the publication is applied.
-  const changedFiles = (await git(o.config.repoPath, ['diff-tree', '--no-commit-id', '--name-only', '-r', '--root', sha], { allowFail: true })).stdout.trim().split('\n').filter(Boolean).sort();
-  o.store.updateJob(job.jobId, { status: 'published', publishedSha: sha, verifiedSha: job.verifiedSha ?? sha, changedFiles, ...NO_CLAIM, updatedAt: o.now() });
+  const changedFiles = await pathsOfCommit(o.config.repoPath, sha);
+  publishJob(o, job, { publishedSha: sha, verifiedSha: job.verifiedSha ?? sha, changedFiles, ...NO_CLAIM, updatedAt: o.now() });
   o.log.info('recovery: launch trailer found on origin; job published there', { taskId: job.taskId, jobId: job.jobId, from: job.status, publishedSha: sha });
 }
 
@@ -294,7 +295,8 @@ async function recoverNow(o: Orchestrator): Promise<void> {
       originUnreachable: lookup.kind === 'unreachable',
     });
     if (resolved === 'published') {
-      store.updateJob(job.jobId, { status: 'published', publishedSha: job.squashSha, verifiedSha: job.verifiedSha, ...NO_CLAIM, updatedAt: o.now() });
+      const changedFiles = job.squashSha ? await pathsOfCommit(o.config.repoPath, job.squashSha) : job.changedFiles;
+      publishJob(o, job, { publishedSha: job.squashSha, verifiedSha: job.verifiedSha, changedFiles, ...NO_CLAIM, updatedAt: o.now() });
     } else {
       store.updateJob(job.jobId, { status: 'queued', ...NO_CLAIM, updatedAt: o.now() });
     }
