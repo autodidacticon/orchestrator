@@ -300,15 +300,16 @@ export async function pathsBetween(cwd: string, from: string, to: string): Promi
 export type PathChangeKind = 'added' | 'modified' | 'deleted';
 
 /**
- * The paths that differ between two commits with how each changed, NUL-delimited and without rename detection: a rename
- * is a deletion of the old path and an addition of the new one, so moving a protected file away is a deletion.
+ * The paths that differ between two commits with how each changed and the blob on each side, NUL-delimited and without
+ * rename detection: a rename is a deletion of the old path and an addition of the new one, so moving a protected file
+ * away is a deletion. A failed diff throws: a change list that could not be read is never an empty one.
  */
-export async function changesBetween(cwd: string, from: string, to: string): Promise<Array<{ path: string; kind: PathChangeKind }>> {
-  const fields = (await git(cwd, ['diff', '--name-status', '-z', '--no-renames', from, to], { allowFail: true })).stdout.split('\0');
-  const out: Array<{ path: string; kind: PathChangeKind }> = [];
+export async function changesBetween(cwd: string, from: string, to: string): Promise<Array<{ path: string; kind: PathChangeKind; before: string; after: string }>> {
+  const fields = (await git(cwd, ['diff', '--raw', '--no-abbrev', '-z', '--no-renames', from, to])).stdout.split('\0');
+  const out: Array<{ path: string; kind: PathChangeKind; before: string; after: string }> = [];
   for (let i = 0; i + 1 < fields.length; i += 2) {
-    const letter = fields[i] as string;
-    out.push({ path: fields[i + 1] as string, kind: letter === 'A' ? 'added' : letter === 'D' ? 'deleted' : 'modified' });
+    const [, , before, after, letter] = (fields[i] as string).split(' ');
+    out.push({ path: fields[i + 1] as string, kind: letter === 'A' ? 'added' : letter === 'D' ? 'deleted' : 'modified', before: before as string, after: after as string });
   }
   return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }

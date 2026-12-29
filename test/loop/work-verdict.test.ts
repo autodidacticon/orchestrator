@@ -81,6 +81,7 @@ describe('workVerdict: the rule as a table (criterion 1)', () => {
     ['standby over human', { ...RUN, openQuestions: 1 }, { claimable: 0, preparing: 0, working: 1 }, 'standby'],
     ['human with one open question', { ...RUN, openQuestions: 1 }, NONE, 'human'],
     ['human with one milestone awaiting review', { ...RUN, milestonesAwaitingReview: 1 }, NONE, 'human'],
+    ['human with one job held for an accept, though its task is submitted', { ...RUN, heldForAccept: 1 }, NONE, 'human'],
     ['idle otherwise', RUN, NONE, 'idle'],
   ] as const)('%s', (_name, run, kind, verdict) => {
     expect(workVerdict(run, kind)).toBe(verdict);
@@ -94,7 +95,7 @@ describe('workVerdict: the rule as a table (criterion 1)', () => {
       liveLaunches: kind.working ? [{ runner: 'codex' }] : [],
       verifying: run.verifying ? ['V'] : [],
       openQuestions: run.openQuestions ? ['Q'] : [],
-      awaitingReview: [...(run.verifying ? ['V'] : []), ...(run.milestonesAwaitingReview ? ['M'] : [])],
+      awaitingReview: [...(run.verifying ? ['V'] : []), ...(run.milestonesAwaitingReview ? ['M'] : []), ...(run.heldForAccept ? ['H'] : [])],
     };
     const v = stopVerdict(body, undefined, 0, 120_000, 'codex') as { stop: boolean; quiet?: boolean };
     expect(v.stop).toBe(verdict === 'finished' || verdict === 'stalled' || verdict === 'human');

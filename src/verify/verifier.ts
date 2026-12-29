@@ -5,6 +5,7 @@
  * Every step after a durable progress record has a crash point.
  */
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { childEnv } from '../runs/childEnv.js';
 import { mkdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -163,10 +164,10 @@ export class GitVerifierBackend implements VerifierBackend {
    */
   protected async publishVerified(job: VerifierJob, ctx: VerifierContext, expectedHead: string, rebasedSha: string, rebasedTree: string, diffDir: string): Promise<VerifierOutcome> {
     const { repo } = this.opts;
-    const heldFiles = await this.protectedChanges(job, expectedHead, rebasedSha, diffDir);
-    if (heldFiles.length) {
+    const hold = await this.protectedChanges(job, expectedHead, rebasedSha, diffDir);
+    if (hold) {
       await git(repo, ['update-ref', heldRefOf(job.jobId), rebasedSha]);
-      return { kind: 'held', files: heldFiles, head: expectedHead, rebasedSha, verifiedSha: rebasedSha };
+      return { kind: 'held', ...hold, head: expectedHead, rebasedSha, verifiedSha: rebasedSha };
     }
     // 3. Squash: the verified tree with one parent and the trailers.
     const message = `${ctx.summary.trim() || job.taskId}\n\n${TRAILER_TASK}: ${job.taskId}\n${TRAILER_LAUNCH}: ${job.launchId}\n`;
@@ -195,37 +196,43 @@ export class GitVerifierBackend implements VerifierBackend {
       }
     }
     await this.syncPrimaryWorktree();
-    await this.releaseHeld(job.jobId);
     return { kind: 'published', publishedSha: squashSha, verifiedSha: rebasedSha, changedFiles };
   }
 
   /**
-   * The files the diff modifies or deletes that match `verifier.protectedPaths` and that the operator has not already
-   * accepted for this job. An added file never holds, because a task may add tests.
+   * The protected files the diff modifies or deletes, with a fingerprint of those changes (path, kind and both blobs),
+   * or undefined when none holds the job. An added file never holds, because a task may add tests. An accept covers
+   * exactly the changes it showed: a recheck that yields different protected changes, even at the same paths, holds
+   * again with the full current list. An unreadable diff throws, so the job fails rather than publishing unchecked.
    */
-  private async protectedChanges(job: VerifierJob, expectedHead: string, rebasedSha: string, diffDir: string): Promise<string[]> {
+  private async protectedChanges(job: VerifierJob, expectedHead: string, rebasedSha: string, diffDir: string): Promise<{ files: string[]; fingerprint: string } | undefined> {
     const globs = this.opts.protectedPaths ?? [];
-    if (globs.length === 0) return [];
+    if (globs.length === 0) return undefined;
     const matchers = globs.map(scopeGlob);
-    const accepted = new Set(job.held?.accepted ? job.held.files : []);
-    return (await changesBetween(diffDir, expectedHead, rebasedSha))
-      .filter((c) => c.kind !== 'added' && !accepted.has(c.path) && matchers.some((m) => m(c.path)))
-      .map((c) => c.path);
+    const protectedChanges = (await changesBetween(diffDir, expectedHead, rebasedSha)).filter((c) => c.kind !== 'added' && matchers.some((m) => m(c.path)));
+    if (protectedChanges.length === 0) return undefined;
+    const fingerprint = createHash('sha256').update(protectedChanges.map((c) => `${c.kind}\0${c.before}\0${c.after}\0${c.path}`).join('\n')).digest('hex');
+    if (job.held?.accepted && job.held.fingerprint === fingerprint) return undefined;
+    return { files: protectedChanges.map((c) => c.path), fingerprint };
   }
 
   /**
    * An accepted job whose head has not moved since its check publishes the commit that was checked, with no second
    * check. A moved head, or a commit that is gone, falls through to the full rebase and check.
    */
-  private async acceptedTree(job: VerifierJob, expectedHead: string): Promise<{ rebasedSha: string; tree: string } | undefined> {
+  protected async acceptedTree(job: VerifierJob, expectedHead: string): Promise<{ rebasedSha: string; tree: string } | undefined> {
     const held = job.held;
     if (!held?.accepted || held.head !== expectedHead) return undefined;
     const tree = await git(this.opts.repo, ['rev-parse', '--verify', '--quiet', `${held.rebasedSha}^{tree}`], { allowFail: true });
     return tree.code === 0 ? { rebasedSha: held.rebasedSha, tree: tree.stdout.trim() } : undefined;
   }
 
-  async releaseHeld(jobId: string): Promise<void> {
-    await git(this.opts.repo, ['update-ref', '-d', heldRefOf(jobId)], { allowFail: true });
+  async sweepHeld(keep: (jobId: string) => boolean): Promise<void> {
+    const prefix = heldRefOf('');
+    const listed = await git(this.opts.repo, ['for-each-ref', '--format=%(refname)', prefix], { allowFail: true });
+    for (const ref of listed.stdout.split('\n').filter(Boolean)) {
+      if (!keep(ref.slice(prefix.length))) await git(this.opts.repo, ['update-ref', '-d', ref], { allowFail: true });
+    }
   }
 
   /** The ref moved by CAS; bring the primary clone's index and tree along. Never used for work. */

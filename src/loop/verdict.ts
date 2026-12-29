@@ -20,6 +20,8 @@ export interface WorkRunFacts {
   openQuestions: number;
   /** Milestones awaiting a human review (verifying tasks excluded). */
   milestonesAwaitingReview: number;
+  /** Green jobs held for an operator's accept or reject; their tasks are not counted in `verifying`. */
+  heldForAccept?: number;
 }
 
 /** A kind's counts: parked launches, launches being prepared plus prepare retries, and launches being worked. */
@@ -41,7 +43,7 @@ export function workVerdict(run: WorkRunFacts, kind: WorkCounts): WorkVerdict {
   if (run.paused) return 'paused';
   if (kind.claimable > 0) return 'claim';
   if (kind.preparing > 0 || kind.working > 0 || run.verifying > 0) return 'standby';
-  if (run.openQuestions > 0 || run.milestonesAwaitingReview > 0) return 'human';
+  if (run.openQuestions > 0 || run.milestonesAwaitingReview > 0 || (run.heldForAccept ?? 0) > 0) return 'human';
   return 'idle';
 }
 

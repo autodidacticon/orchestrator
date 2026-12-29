@@ -50,7 +50,7 @@ import { RemoteWorkspace, workspaceByAccess } from '../workspace/remote-workspac
 import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METHODS, waitDurable, WORKSPACE_METHODS } from '../state/gate.js';
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
-import { heldField, recordHeld } from './held.js';
+import { heldField, heldTaskIds, recordHeld } from './held.js';
 import { chainPolicy, type Deferral, claimGated, holdClaims, type Policy, outOfScopeReport, publishJob } from './schedule.js';
 import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
@@ -661,13 +661,13 @@ export class Orchestrator implements OrchestratorCore {
 
   // ---- idle exit (specs/operator-control "Idle exit") ----
 
-  /** Nothing a tick would act on: no launch preparing, launching, live, or due to spawn; no verifier job unapplied; no pending cascade. */
+  /** Nothing a tick would act on: no launch preparing, launching, live, or due to spawn; no verifier job unapplied but one held for the operator; no pending cascade. */
   quiescent(): boolean {
     if (ownershipPending(this).length) return false;
     if (this.store.listLaunches({ status: ['preparing', 'launching', 'live'] }).length) return false;
     // In spawn and mixed modes a parked launch will be spawned by a tick, now or after the window; in pull mode it waits for a worker and is durable.
     if (this.effectiveMode() !== 'pull' && this.store.listLaunches({ status: 'claimable' }).length) return false;
-    if (this.store.listJobs({ applied: false }).length) return false;
+    if (this.store.listJobs({ applied: false }).some((j) => j.status !== 'held')) return false;
     if (this.pendingCascade()) return false;
     // INVARIANT: tasks held by an exhausted pool start at its reset, so the daemon must still be there then.
     if (this.limitPools().some((p) => p.held > 0)) return false;
@@ -4303,11 +4303,13 @@ export class Orchestrator implements OrchestratorCore {
     const counts = Object.fromEntries(
       RUNNER_KINDS.map((k) => [k, { claimable: claimableByKind[k], preparing: preparingByKind[k], working: workingByKind[k] }]),
     ) as Record<RunnerKind, WorkCounts>;
+    const held = heldTaskIds(this.store);
     const run: WorkRunFacts = {
       finished: q.finished(g, o),
       stalled: q.stalled(g, o, live),
       paused: this.isPaused(),
-      verifying: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task').length,
+      verifying: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task' && !held.has(id)).length,
+      heldForAccept: held.size,
       openQuestions: q.openQuestions(g, o).length,
       milestonesAwaitingReview: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone').length,
     };
@@ -4346,7 +4348,8 @@ export class Orchestrator implements OrchestratorCore {
     const { claimable, preparing, prepareRetry, ownership, preparingByKind, claimableByKind, counts, run } = this.workFacts();
     const { finished, stalled, paused } = run;
     const awaitingReview = q.awaitingReview(g, o);
-    const verifying = awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task');
+    const held = heldTaskIds(this.store);
+    const verifying = awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task' && !held.has(id));
     const openQuestions = q.openQuestions(g, o);
     const workByKind = workByKindOf(run, counts);
     return {
@@ -4631,13 +4634,7 @@ export class Orchestrator implements OrchestratorCore {
     this.store.updateJob(job.jobId, { status: 'failed', failureKind, output, ...NO_CLAIM, updatedAt: endedAt });
   }
 
-  /** A job that was held and ended by anything but a new hold gives up the ref that kept its verified commit. */
   private async runVerifierJob(job: VerifierJob, startedAt: number): Promise<void> {
-    await this.runVerifierJobOnce(job, startedAt);
-    if (job.held && this.store.getJob(job.jobId)?.status !== 'held') await this.verifier.releaseHeld?.(job.jobId);
-  }
-
-  private async runVerifierJobOnce(job: VerifierJob, startedAt: number): Promise<void> {
     const report = this.store.getReport(job.launchId);
     const summary = String(report?.body['summary'] ?? job.taskId);
     const noChanges = Boolean(report?.body['noChanges']);
@@ -4702,7 +4699,13 @@ export class Orchestrator implements OrchestratorCore {
     } else if (outcome.kind === 'failed') {
       this.failVerifierJob(job, startedAt, outcome.reason.kind, outcome.reason.output ?? outcome.reason.message);
     } else if (outcome.kind === 'held') {
-      recordHeld(this, job, outcome);
+      // INVARIANT: a task cancelled or reopened while its check ran has no submission to decide, so its hold is dropped, never offered.
+      if (this.entry(job.taskId).status.kind !== 'submitted') {
+        this.log.info('held outcome discarded; the task no longer awaits verification', { jobId: job.jobId, taskId: job.taskId });
+        this.store.updateJob(job.jobId, { status: 'dropped', applied: true, ...NO_CLAIM, updatedAt: this.now() });
+      } else {
+        recordHeld(this, job, outcome);
+      }
     } else {
       this.store.updateJob(job.jobId, { status: 'conflict', conflictFiles: outcome.files, conflictSince: outcome.since, ...NO_CLAIM, updatedAt: this.now() });
     }

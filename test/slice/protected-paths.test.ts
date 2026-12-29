@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { TRAILER_LAUNCH, TRAILER_TASK } from '../../src/verify/verifier.js';
 import { gitIn, makeSlice, tsxLoader, type SliceHarness } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -30,7 +31,7 @@ interface Work {
 }
 
 /** A harness in which T0 adds `test/a.test.ts`, then T1 (after T0) does `work`. The check command appends to `checks.log`. */
-async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch?: Work } = {}): Promise<{ checks: () => number }> {
+async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch?: Work; gate?: boolean } = {}): Promise<{ checks: () => number; gate: string }> {
   const dir = mkdtempSync(path.join(tmpdir(), 'orch-protected-'));
   const dirFor = (name: string, launches: Work[]): string => {
     const d = path.join(dir, name);
@@ -38,9 +39,11 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
     launches.forEach((w, i) => writeFileSync(path.join(d, `${i + 1}.json`), JSON.stringify({ ...w, summary: `${name} work`, acceptance: ACCEPTANCE })));
     return d;
   };
-  const t0 = dirFor('t0', [{ files: { 'test/a.test.ts': 'a1\n', 'package.json': '{}\n' } }]);
+  const t0 = dirFor('t0', [{ files: { 'test/a.test.ts': 'l1\nl2\nl3\n', 'package.json': '{}\n' } }]);
   const t1 = dirFor('t1', opts.secondLaunch ? [work, opts.secondLaunch] : [work]);
   const log = path.join(dir, 'checks.log');
+  const gate = path.join(dir, 'gate');
+  const check = opts.gate ? `while [ -f ${gate} ]; do sleep 0.1; done; echo run >> ${log}` : `echo run >> ${log}`;
   h = await makeSlice({
     dir,
     graph: [
@@ -49,9 +52,9 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
       `  - { id: T1, deps: [T0], behavior: "workFromDir:${t1}", acceptanceCriteria: [works] }`,
     ].join('\n'),
     realVerifier: true,
-    config: { leaseTtlMs: 60_000, checkCommand: `echo run >> ${log}`, ...(opts.protectedPaths ? { verifier: { protectedPaths: opts.protectedPaths } } : {}) },
+    config: { leaseTtlMs: 60_000, checkCommand: check, ...(opts.protectedPaths ? { verifier: { protectedPaths: opts.protectedPaths } } : {}) },
   });
-  return { checks: () => (readFileSync(log, 'utf8').match(/run/g) ?? []).length };
+  return { checks: () => (readFileSync(log, 'utf8').match(/run/g) ?? []).length, gate };
 }
 
 const isHeld = (taskId = 'T1') => h!.store.listJobs({ taskId, status: 'held' }).length === 1;
@@ -61,18 +64,26 @@ const post = async (route: string, body: Record<string, unknown> = {}) => {
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 };
 const status = async () => (await (await fetch(`${h!.orch.apiBaseUrl}/v1/status`)).json()) as Record<string, unknown>;
-const trailers = (task: string) => gitIn(h!.repo, 'log', 'main', '--format=%B').split('\n').filter((l) => l === `Orchestrator-Task: ${task}`).length;
+/** How many commits on main carry the task's task trailer and the launch trailer of its latest job, counted apart. */
+const trailers = (task: string) => {
+  const lines = gitIn(h!.repo, 'log', 'main', '--format=%B').split('\n');
+  const launchId = h!.store.listJobs({ taskId: task }).at(-1)?.launchId;
+  return { task: lines.filter((l) => l === `${TRAILER_TASK}: ${task}`).length, launch: lines.filter((l) => l === `${TRAILER_LAUNCH}: ${launchId}`).length };
+};
+const NONE_PUBLISHED = { task: 0, launch: 0 };
+const PUBLISHED = { task: 1, launch: 1 };
+const heldRefs = () => gitIn(h!.repo, 'for-each-ref', 'refs/orchestrator/held');
 
-/** The MCP wait tool, run over stdio against the slice's daemon as a remote one, with the digest as a client reads it. */
-async function waitDigest(): Promise<Record<string, unknown>> {
+/** The MCP wait tool as a host's loop calls it, over stdio against the slice's daemon: a compact actionable wait that does not block. */
+async function actionableWait(): Promise<{ matched: boolean; digest: Record<string, unknown> }> {
   const home = mkdtempSync(path.join(tmpdir(), 'orch-protected-mcp-'));
   scratch.push(home);
   const env = { ...(process.env as Record<string, string>), ORCH_HOME: home, ORCH_URL: h!.orch.apiBaseUrl!, ORCH_REMOTE: '1' };
   const client = new Client({ name: 'protected-paths-test', version: '0' });
   try {
     await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, path.resolve(here, '../../src/operator/mcp.ts'), ], env, stderr: 'pipe' }));
-    const res = await client.callTool({ name: 'wait', arguments: { until: 'any', afterSeq: 0, timeoutMs: 0 } });
-    return (JSON.parse((res as { content: Array<{ text: string }> }).content[0]!.text) as { digest: Record<string, unknown> }).digest;
+    const res = await client.callTool({ name: 'wait', arguments: { until: 'actionable', compact: true, timeoutMs: 0 } });
+    return JSON.parse((res as { content: Array<{ text: string }> }).content[0]!.text) as { matched: boolean; digest: Record<string, unknown> };
   } finally {
     await client.close().catch(() => undefined);
   }
@@ -85,7 +96,7 @@ describe('verifier.protectedPaths', () => {
     await slice(EDIT);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
     expect(await status()).not.toHaveProperty('heldForAccept');
-    expect(await waitDigest()).not.toHaveProperty('heldForAccept');
+    expect((await actionableWait()).digest).not.toHaveProperty('heldForAccept');
     expect(h!.store.listJobs({ status: 'held' })).toEqual([]);
   }, 90_000);
 
@@ -95,11 +106,16 @@ describe('verifier.protectedPaths', () => {
     const job = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
     expect(checks()).toBe(2);
     expect(h!.orch.entry('T1').status.kind).toBe('submitted');
-    expect(trailers('T1')).toBe(0);
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     expect(gitIn(h!.repo, 'rev-parse', 'main')).toBe(job.held!.head);
     const expected = [{ taskId: 'T1', jobId: job.jobId, files: ['test/a.test.ts'] }];
-    expect((await status())['heldForAccept']).toEqual(expected);
-    expect((await waitDigest())['heldForAccept']).toEqual(expected);
+    const s = await status();
+    expect(s['heldForAccept']).toEqual(expected);
+    expect(s['verifying']).toEqual([]);
+    expect((s['workByKind'] as Record<string, { verdict: string }>)['claude-code']?.verdict).toBe('human');
+    expect(h!.orch.quiescent()).toBe(true);
+    expect(await actionableWait()).toMatchObject({ matched: true, digest: { heldForAccept: expected } });
+    expect(heldRefs()).toContain(`refs/orchestrator/held/${job.jobId}`);
     expect(h!.store.listEvents({ kind: 'verify.held' })).toMatchObject([{ taskId: 'T1', payload: { jobId: job.jobId, files: ['test/a.test.ts'] } }]);
     for (let i = 0; i < 5; i++) await h!.orch.tick();
     expect(isHeld()).toBe(true);
@@ -116,7 +132,7 @@ describe('verifier.protectedPaths', () => {
     await slice({ files: { 'test/b.test.ts': 'b\n' } }, { protectedPaths: PROTECTED });
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
     expect(h!.store.listJobs({ status: 'held' })).toEqual([]);
-    expect(trailers('T1')).toBe(1);
+    expect(trailers('T1')).toEqual(PUBLISHED);
   }, 90_000);
 
   it('accepting a held job whose head has not moved publishes the checked tree with the trailers and runs no second check', async () => {
@@ -126,10 +142,10 @@ describe('verifier.protectedPaths', () => {
     expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
     expect(checks()).toBe(ran);
-    expect(trailers('T1')).toBe(1);
+    expect(trailers('T1')).toEqual(PUBLISHED);
     expect(gitIn(h!.repo, 'show', 'main:test/a.test.ts')).toBe('weakened');
     expect(h!.store.listJobs({ taskId: 'T1', status: 'published' })).toHaveLength(1);
-    expect(gitIn(h!.repo, 'for-each-ref', 'refs/orchestrator/held')).toBe('');
+    await h!.waitFor(() => heldRefs() === '', 30_000);
   }, 90_000);
 
   it('accepting a held job whose head moved rebases it and checks it again before publication', async () => {
@@ -143,7 +159,7 @@ describe('verifier.protectedPaths', () => {
     expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
     expect(checks()).toBe(ran + 1);
-    expect(trailers('T1')).toBe(1);
+    expect(trailers('T1')).toEqual(PUBLISHED);
     expect(gitIn(h!.repo, 'rev-parse', 'main~1')).toBe(moved);
     expect(gitIn(h!.repo, 'show', 'main:test/a.test.ts')).toBe('weakened');
     expect(gitIn(h!.repo, 'show', 'main:other.txt')).toBe('other');
@@ -156,7 +172,7 @@ describe('verifier.protectedPaths', () => {
     expect(isHeld()).toBe(true);
     expect((await post('/v1/tasks/T1/reject-held', { reason: 'do not weaken the test; fix the code' })).status).toBe(200);
     await h!.waitFor(() => h!.store.listLaunches({ taskId: 'T1' }).some((l) => l.launchNo === 2), 60_000);
-    expect(trailers('T1')).toBe(0);
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     expect(h!.store.listJobs({ taskId: 'T1', status: 'failed' })).toMatchObject([{ failureKind: 'heldRejected', output: 'do not weaken the test; fix the code' }]);
     const second = h!.store.listLaunches({ taskId: 'T1' }).find((l) => l.launchNo === 2)!;
     const brief = JSON.parse(readFileSync(path.join(second.worktree, '.orchestrator', 'brief.json'), 'utf8')) as { context?: { priorFailure?: { kind: string; message: string; detail?: { files: string[] } }; verifierOutput?: string } };
@@ -168,18 +184,65 @@ describe('verifier.protectedPaths', () => {
     await slice(EDIT, { protectedPaths: PROTECTED });
     await waitHeld();
     const before = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
-    await h!.restart();
+    await h!.restart({ freshStore: true });
     for (let i = 0; i < 8; i++) {
       await h!.orch.tick();
       await new Promise((r) => setTimeout(r, 60));
     }
     expect(h!.store.listJobs({ taskId: 'T1' })).toMatchObject([{ jobId: before.jobId, status: 'held', held: before.held }]);
     expect(h!.orch.entry('T1').status.kind).toBe('submitted');
-    expect(trailers('T1')).toBe(0);
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
     expect((await status())['heldForAccept']).toEqual([{ taskId: 'T1', jobId: before.jobId, files: ['test/a.test.ts'] }]);
     expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
-    expect(trailers('T1')).toBe(1);
+    expect(trailers('T1')).toEqual(PUBLISHED);
+  }, 90_000);
+
+  it('holds again, with the current change, when a recheck gives the accepted file a different change', async () => {
+    const { checks } = await slice({ files: { 'test/a.test.ts': 'weakened\nl2\nl3\n' } }, { protectedPaths: PROTECTED });
+    await waitHeld();
+    const first = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
+    const ran = checks();
+    writeFileSync(path.join(h!.repo, 'test', 'a.test.ts'), 'l1\nl2\nl3 moved\n');
+    gitIn(h!.repo, 'commit', '-q', '-am', 'edit the protected file on the head');
+    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
+    await h!.waitFor(() => isHeld() && h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.held!.fingerprint !== first.held!.fingerprint, 60_000);
+    const again = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
+    expect(again.held).toMatchObject({ files: ['test/a.test.ts'] });
+    expect(again.held).not.toHaveProperty('accepted');
+    expect(checks()).toBe(ran + 1);
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
+    expect(h!.orch.entry('T1').status.kind).toBe('submitted');
+  }, 90_000);
+
+  it('discards a hold that arrives after its task was cancelled, so no decision is offered for it', async () => {
+    const { gate } = await slice(EDIT, { protectedPaths: PROTECTED, gate: true });
+    await h!.waitFor(() => h!.orch.entry('T0').status.kind === 'done', 60_000);
+    writeFileSync(gate, '');
+    await h!.waitFor(() => h!.store.listJobs({ taskId: 'T1', status: 'checking' }).length === 1, 60_000);
+    expect((await post('/v1/tasks/T1/cancel', { reason: 'no longer wanted' })).status).toBe(200);
+    rmSync(gate);
+    await h!.waitFor(() => h!.store.listJobs({ taskId: 'T1', status: 'dropped' }).length === 1, 60_000);
+    expect(h!.store.listJobs({ status: 'held' })).toEqual([]);
+    expect(await status()).not.toHaveProperty('heldForAccept');
+    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(409);
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
+    await h!.waitFor(() => heldRefs() === '', 30_000);
+  }, 90_000);
+
+  it('deletes the held ref once a rejected job has ended', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED });
+    await waitHeld();
+    expect(heldRefs()).not.toBe('');
+    expect((await post('/v1/tasks/T1/reject-held', { reason: 'no' })).status).toBe(200);
+    await h!.waitFor(() => heldRefs() === '', 30_000);
+  }, 90_000);
+
+  it('reads the task in the route as a percent-encoded segment, as the MCP tools and the CLI send it', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED });
+    await waitHeld();
+    expect((await post('/v1/tasks/T%31/accept-held')).status).toBe(200);
+    await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
   }, 90_000);
 
   it('answers 409 for a task with no held job', async () => {

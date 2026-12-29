@@ -24,6 +24,7 @@ import { activeHolds } from '../limits/index.js';
 import { admit } from './schedule.js';
 import { clearPushRetry, PUSH_REFUSED } from '../verify/push-retry.js';
 import { HELD_REJECTED } from '../verify/job.js';
+import { sweepHeldRefs } from './held.js';
 import { expireVerifyLeases } from '../verify/claims.js';
 import { checkTimeBudget } from '../health/budgets.js';
 import { observeFingerprint, recordSignal } from '../health/progress.js';
@@ -232,6 +233,7 @@ export async function drainVerification(o: Orchestrator): Promise<void> {
     expireVerifyLeases(o);
     await retryPendingRemovals(o);
     await applyJobs(o);
+    await sweepHeldRefs(o);
   } finally {
     o.startVerifierIfIdle();
   }

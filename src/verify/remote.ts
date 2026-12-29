@@ -1,7 +1,8 @@
 /**
  * Remote verifier backend (`verifier.mode: remote`). The daemon syncs with origin as the in-process backend does, then
  * offers the job over its API and waits for the result a verifier stores (src/verify/claims.ts). A `verified` result is
- * checked against `refs/verify/<jobId>` on origin, then squashed and published as today. The daemon makes no
+ * checked against `refs/verify/<jobId>` on origin, then squashed and published as today, or held for the operator when
+ * `verifier.protectedPaths` matches its diff. The daemon makes no
  * worktree and runs neither the check nor the prepare command. See specs/verifier-pool.
  */
 import type { Logger } from '../loop/core.js';
@@ -59,6 +60,13 @@ export class RemoteVerifierBackend extends GitVerifierBackend {
         ctx.progress({ status: 'checking', expectedHead });
         ctx.progress({ status: 'verified', verifiedSha: expectedHead });
         return { kind: 'published', publishedSha: expectedHead, verifiedSha: expectedHead };
+      }
+      const accepted = await this.acceptedTree(job, expectedHead);
+      if (accepted) {
+        ctx.progress({ status: 'checking', expectedHead });
+        ctx.progress({ rebasedSha: accepted.rebasedSha });
+        ctx.progress({ status: 'verified', verifiedSha: accepted.rebasedSha });
+        return this.publishVerified(job, ctx, expectedHead, accepted.rebasedSha, accepted.tree, this.opts.repo);
       }
       if (checkCommand === undefined) {
         return { kind: 'failed', reason: { kind: 'checkFailed', message: 'no check command is configured for this repository', output: '' } };

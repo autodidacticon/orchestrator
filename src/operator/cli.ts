@@ -434,9 +434,11 @@ export async function runCli(argv: string[]): Promise<CliResult> {
     case 'unblock':
       return call(base, 'POST', `/v1/tasks/${a}/unblock`, { answer: values.answer, acceptCandidate: values['accept-candidate'] });
     case 'accept-held':
-      return call(base, 'POST', `/v1/tasks/${a}/accept-held`);
+      if (!a) throw new Error('accept-held needs a task id');
+      return call(base, 'POST', `/v1/tasks/${encodeURIComponent(a)}/accept-held`);
     case 'reject-held':
-      return call(base, 'POST', `/v1/tasks/${a}/reject-held`, { reason: values.reason ?? rest.join(' ') });
+      if (!a) throw new Error('reject-held needs a task id');
+      return call(base, 'POST', `/v1/tasks/${encodeURIComponent(a)}/reject-held`, { reason: values.reason ?? rest.join(' ') });
     case 'accept':
       return call(base, 'POST', `/v1/milestones/${a}/accept`, { sha: values.sha, version: Number(values.version) });
     case 'reject':

@@ -353,8 +353,8 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     result(orch.unblock(id as string, { answer: body['answer'] ? String(body['answer']) : undefined, acceptCandidate: body['acceptCandidate'] === true })),
   );
   // A green job held for a protected path waits for one of these. See specs/operator-control "Held jobs".
-  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/accept-held$/, async (_req, _body, [id]) => result(acceptHeld(orch, id as string)));
-  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/reject-held$/, async (_req, body, [id]) => result(rejectHeld(orch, id as string, String(body['reason'] ?? ''))));
+  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/accept-held$/, async (_req, _body, [id]) => result(acceptHeld(orch, decodeURIComponent(id as string))));
+  server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/reject-held$/, async (_req, body, [id]) => result(rejectHeld(orch, decodeURIComponent(id as string), String(body['reason'] ?? ''))));
   server.addRoute('POST', /^\/v1\/milestones\/([^/]+)\/accept$/, async (_req, body, [id]) => result(orch.acceptMilestone(id as string, String(body['sha'] ?? ''), Number(body['version']))));
   server.addRoute('POST', /^\/v1\/milestones\/([^/]+)\/reject$/, async (_req, body, [id]) => result(orch.rejectMilestone(id as string, String(body['note'] ?? ''))));
   server.addRoute('POST', /^\/v1\/pause$/, async () => {

@@ -189,9 +189,10 @@ export interface VerifierJob {
   outOfScopeFiles?: string[];
   /**
    * Set while a green job waits for the operator, and kept after an accept so the re-run knows what was accepted:
-   * the protected files its diff modifies or deletes, the head it was checked on and the verified rebased commit.
+   * the protected files its diff modifies or deletes, the head it was checked on, the verified rebased commit and the
+   * fingerprint of the protected changes the operator was shown, which an accept covers and no other change.
    */
-  held?: { files: string[]; head: string; rebasedSha: string; accepted?: true };
+  held?: { files: string[]; head: string; rebasedSha: string; fingerprint: string; accepted?: true };
   output?: string;
   /** Conflict details. */
   conflictFiles?: string[];

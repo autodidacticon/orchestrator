@@ -232,7 +232,7 @@ export interface FailedWorkContext {
   baseSha?: string;
 }
 
-/** The work a failed launch left for its retry, for the failures that sealed real work: a red or timed-out check, missing acceptance evidence. */
+/** The work a failed launch left for its retry, for the failures that sealed real work: a red or timed-out check, missing acceptance evidence, an operator-rejected hold. */
 export function failedWorkOf(kind: string, launch: { launchId: string; branch: string } | undefined, sealedSha: string): FailedWorkContext | undefined {
   if (!launch || (kind !== 'checkFailed' && kind !== 'checkTimeout' && kind !== 'missingAcceptanceEvidence' && kind !== 'heldRejected')) return undefined;
   return { priorLaunchId: launch.launchId, priorBranch: launch.branch, sealedSha };
