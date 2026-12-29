@@ -29,17 +29,18 @@ export const tsxLoader = path.resolve(here, '../../node_modules/tsx/dist/loader.
 export const fakeCodex = path.resolve(here, '../agents/fake-codex.ts');
 
 /**
- * The shell words that run a TypeScript file under the tsx loader. Runner commands and agent scripts go through
- * `/bin/sh`, so each absolute path is one quoted word: a checkout whose path holds a space or a quote still runs.
+ * The shell words that run a TypeScript file under the tsx loader (or another `--import` entry point). Runner
+ * commands and agent scripts go through `/bin/sh`, so each absolute path is one quoted word: a checkout whose path
+ * holds a space or a quote still runs.
  */
-export function tsxCommand(file: string): string {
-  return `node --import ${shQuote(tsxLoader)} ${shQuote(file)}`;
+export function tsxCommand(file: string, loader: string = tsxLoader): string {
+  return `node --import ${shQuote(loader)} ${shQuote(file)}`;
 }
 
 /** The scripted agent as a runner command. */
 export const scriptedCommand = `${tsxCommand(scriptedAgent)} {briefJson}`;
 /** The real Codex template with the fake standing in for the `codex` executable, so no codex is needed on PATH. */
-export const fakeCodexCommand = DEFAULT_CODEX_COMMAND.replace(/^codex /, `${tsxCommand(fakeCodex)} `);
+export const fakeCodexCommand = DEFAULT_CODEX_COMMAND.replace(/^codex /, () => `${tsxCommand(fakeCodex)} `);
 
 /** Publishes the sealed sha without touching git; the real verifier is group 4. */
 export class PassthroughVerifier implements VerifierBackend {

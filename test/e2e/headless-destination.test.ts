@@ -11,7 +11,7 @@ import { stopDaemon } from '../../src/runs/lifecycle.js';
 import { runPaths } from '../../src/runs/runDir.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import { recordDestination } from '../fixtures/destinations/evidence.js';
-import { fakeCodexCommand, gitIn, makeRepo, tsxLoader } from '../slice/harness.js';
+import { fakeCodexCommand, gitIn, makeRepo, tsxCommand, tsxLoader } from '../slice/harness.js';
 
 const cli = fileURLToPath(new URL('../../src/operator/cli.ts', import.meta.url));
 const fixture = fileURLToPath(new URL('../agents/headless-provider.ts', import.meta.url));
@@ -24,11 +24,11 @@ it('runs an unattended headless graph through all three adapters and resumes the
   const env = { PATH: process.env.PATH, HOME: dir, ORCH_HOME: dir, FIXTURE_DIR: dir,
     ORCH_OPERATOR_TOKEN: 'fixture-operator', ORCH_WORKER_TOKEN: 'fixture-worker' };
   const paths = runPaths(repo, env);
-  const agent = `node --import "${tsxLoader}" "${fixture}"`;
+  const agent = tsxCommand(fixture);
   const config = { capacity: 2, checkCommand: 'true', tickIntervalMs: 100,
-    runnerCommand: DEFAULT_CLAUDE_COMMAND.replace(/^claude/, agent + ' claude-code'),
+    runnerCommand: DEFAULT_CLAUDE_COMMAND.replace(/^claude/, () => `${agent} claude-code`),
     runner: { env: ['FIXTURE_DIR'], codex: { command: fakeCodexCommand },
-      opencode: { command: DEFAULT_OPENCODE_COMMAND.replace(/^opencode/, agent + ' opencode') } } };
+      opencode: { command: DEFAULT_OPENCODE_COMMAND.replace(/^opencode/, () => `${agent} opencode`) } } };
   writeFileSync(path.join(repo, 'orchestrator.yaml'), JSON.stringify(config));
   const invoke = async (...args: string[]) => JSON.parse((await promisify(execFile)(process.execPath,
     ['--import', tsxLoader, cli, ...args, '--repo', repo], { cwd: repo, env, timeout: 30_000 })).stdout);
