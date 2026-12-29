@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Failed work survives a fresh clone while origin holds it
-Recovery SHALL drop a `failedWork` context, and record a `recovery.workLost` event, only when the failed launch's work is lost. A local launch's work is lost when the clone lacks its sealed commit. A remote launch's work is held on origin, never in the daemon's clone, so it SHALL count as lost only when origin confirms it has no such branch; one origin read SHALL decide every such branch at startup, including the launch of a failed verdict not yet applied to its task, and an origin that cannot be read SHALL keep the context. A parked launch whose task's context recovery rewrote SHALL have its brief composed again before any claim.
+Recovery SHALL drop a `failedWork` context only when the failed launch's work is lost: a local launch lacks its sealed commit in the clone, or one origin read shows a remote launch's branch missing. An unreadable origin SHALL keep the context, and a rewritten context SHALL be composed again into its parked launch's brief.
 
 #### Scenario: Remote failed work kept on a fresh clone
 - **WHEN** a remote launch's check failed, its task is unstarted with `failedWork`, origin still has the launch branch, and the daemon restarts on a fresh clone
