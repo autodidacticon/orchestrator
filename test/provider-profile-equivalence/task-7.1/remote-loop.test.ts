@@ -64,6 +64,7 @@ interface Scenario {
   /** What the daemon answers the first-start receipt with; undefined is a lost reply. Default: a 200 spawn. */
   /** A status answer other than the usual 200 (the loop then cannot read who holds the launch). */
   statusCode?: number;
+  emptyStatus?: boolean;
   receipt?: { status: number; body: Record<string, unknown> } | 'lost';
 }
 
@@ -146,6 +147,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
       });
     if (route === '/v1/claims') return claims++ < (s.launches ?? 1) ? json(200, claim) : json(404, { ok: false });
     if (route === '/v1/status' && s.statusCode) return json(s.statusCode, { error: 'unavailable' });
+    if (route === '/v1/status' && s.emptyStatus) return json(200, {});
     if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1' }] });
     if (route.endsWith('/dispatch-receipt')) {
       if (s.receipt === 'lost') throw new TypeError('fetch failed');
@@ -239,8 +241,8 @@ describe('orchestrator-worker (runWorkerLoop): the first-start receipt after set
     ['a 401', { status: 401, body: {} }, false, true],
     ['a 503', { status: 503, body: {} }, false, true],
     ['an older daemon with no route (404)', { status: 404, body: {} }, true, false],
-    ['a reconcile answer (an uncertain earlier spawn, not a grant)', { status: 200, body: { action: 'reconcile' } }, false, true],
-    ['an observe answer (an already-bound worker, not a grant)', { status: 200, body: { action: 'observe' } }, false, true],
+    ['a reconcile answer (a start already authorized to another consumer)', { status: 200, body: { action: 'reconcile' } }, false, false],
+    ['an observe answer (an already-bound worker)', { status: 200, body: { action: 'observe' } }, false, false],
   ];
   for (const [name, receipt, starts, releases] of cases) {
     it(`${name}: ${starts ? 'starts the agent' : 'starts no agent'}${releases ? ' and hands the launch back' : ''}`, async () => {
@@ -261,7 +263,13 @@ describe('orchestrator-worker (runWorkerLoop): a verified provider limit when th
     const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, statusCode: 503, template: limited });
     expect(o.releases).toHaveLength(1);
     expect(o.releases[0]).toMatchObject({ limit: { detail: expect.stringContaining('Rate limit reached') } });
+    expect(o.releases[0]!['limit']).toMatchObject({ resetAfterMs: 20_000 });
     expect(o.releaseHeaders).toEqual(['launch-token']);
+  }, 60_000);
+  it('treats a 200 status with no worker or status data as unknown, not as an ended launch', async () => {
+    const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, emptyStatus: true, template: limited });
+    expect(o.releases).toHaveLength(1);
+    expect(o.releases[0]!['limit']).toMatchObject({ resetAfterMs: 20_000 });
   }, 60_000);
   it('sends nothing for an exit that is no limit', async () => {
     const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, statusCode: 503 });

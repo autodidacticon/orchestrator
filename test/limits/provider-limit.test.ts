@@ -173,6 +173,17 @@ describe('typed and long diagnostics', () => {
     expect(classifyOpenCodeFailure([typed, '{"type":"step_start","part":{}}'].join('\n'))).not.toMatchObject({ reason: 'providerLimit' });
     expect(classifyOpenCodeFailure('{"type":"error","error":{"name":"APIError","data":{"statusCode":500,"message":"Request failed"}}}')).not.toMatchObject({ reason: 'providerLimit' });
   });
+  it('OpenCode: a terminal error that is not an APIError never counts on its status field alone', () => {
+    expect(classifyOpenCodeFailure('{"type":"error","error":{"name":"UnknownError","data":{"statusCode":429,"message":"Request failed"}}}')).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('agy: a reset past the displayed clip is still the hold', () => {
+    const log = JSON.stringify({ event: 'error', message: `RESOURCE_EXHAUSTED: quota exceeded ${'x'.repeat(400)} retry after 30 seconds` });
+    expect(classifyAgyFailure(log)).toMatchObject({ reason: 'providerLimit', resetAfterMs: 30_000 });
+  });
+  it('Codex: a reset on a line after the matching one is still the hold', () => {
+    const log = JSON.stringify({ type: 'error', message: 'rate limit exceeded\nPlease try again in 2 minutes' });
+    expect(classifyCodexFailure(log)).toMatchObject({ reason: 'providerLimit', resetAfterMs: 120_000 });
+  });
   it('a release whose detail names its reset after the displayed text would be clipped keeps that reset', () => {
     const detail = `Rate limit reached ${'x'.repeat(400)} Please try again in 20s`;
     expect(limitFailureOf({ detail })).toMatchObject({ resetAfterMs: 20_000 });

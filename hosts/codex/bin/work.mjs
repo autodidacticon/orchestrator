@@ -210,6 +210,10 @@ export async function runWork(opts, mods) {
         log(`${workerId}: ${c.taskId} held: its pool ran out after the claim; the launch went back uncharged`);
         return 'limited';
       }
+      if (gate === 'bound') {
+        log(`${workerId}: ${c.taskId} a start was already authorized for this launch; leaving it to its owner`);
+        return 'repeated';
+      }
       log(`${workerId}: ${c.taskId} the first-start check got no answer that allows a start; handing the launch back`);
       await release(c, `${kind} was not started: the daemon did not confirm that the launch may start`, false);
       return 'unconfirmed';

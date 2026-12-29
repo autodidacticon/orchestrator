@@ -293,7 +293,7 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
   const fromErrors = named(errors);
   if (fromErrors) return fromErrors;
   // INVARIANT: only the error that ends the run, with no later turn, is a provider limit; a recovered 429 is not.
-  if (terminalError && LIMIT.test(terminalError)) return providerLimitOf(lineOf(terminalError, LIMIT));
+  if (terminalError && LIMIT.test(terminalError)) return providerLimitOf(lineOf(terminalError, LIMIT), terminalError);
   if (refused) return { reason: 'mcpApprovalRefused', detail: refused };
   if (deniedCommand) {
     return { reason: 'sandboxDenied', detail: `${deniedCommand.command}: ${lineOf(deniedCommand.output, NOT_PERMITTED)}` };

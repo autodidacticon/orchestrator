@@ -41,9 +41,12 @@ export function parseLimitReset(line: string): { resetAt?: number; resetAfterMs?
   return ms === undefined ? {} : { resetAfterMs: ms };
 }
 
-/** A limit failure from a line a runner's own classifier already read as an error, with the reset it names. */
-export function providerLimitOf(line: string): LimitFailure {
-  return { reason: 'providerLimit', detail: line.trim().slice(0, MAX_DETAIL), ...parseLimitReset(line) };
+/**
+ * A limit failure from a line a runner's own classifier already read as an error. The reset is read from `diagnostic`,
+ * the whole terminal diagnostic the line came from (bounded), so a reset past the displayed clip or on a following line counts.
+ */
+export function providerLimitOf(line: string, diagnostic: string = line): LimitFailure {
+  return { reason: 'providerLimit', detail: line.trim().slice(0, MAX_DETAIL), ...parseLimitReset(diagnostic.slice(0, MAX_DIAGNOSTIC)) };
 }
 
 /** A runner diagnosis that names a limit: the reason, its log line and the reset the line names. */
@@ -53,6 +56,9 @@ export interface LimitFailure {
   resetAt?: number;
   resetAfterMs?: number;
 }
+
+/** Characters of one terminal diagnostic searched for a reset. */
+const MAX_DIAGNOSTIC = 4000;
 
 /** The latest time a `Date` can hold; a reset past it cannot be formatted. */
 const MAX_DATE_MS = 8.64e15;

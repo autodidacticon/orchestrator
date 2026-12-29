@@ -19,7 +19,7 @@ import {
 } from '../runner/opencode.js';
 import { isAnnouncingShim, resolveShimStartupFailure, shimCommand, shimEnv, type ShimSpec } from '../runner/shim-command.js';
 import { FALLBACK_FILE, gitOut, ORCH_DIR, prepareClone } from './clone.js';
-import { composeAgentCommand, heartbeatEveryMs, launchState, type RemoteClaim, type Schedule, startLoopHeartbeat, startOf } from './claim-plan.js';
+import { composeAgentCommand, heartbeatEveryMs, launchState, launchStatusUsable, type RemoteClaim, type Schedule, startLoopHeartbeat, startOf } from './claim-plan.js';
 import type { ApiCall, ApiResult } from './http.js';
 import { runScriptedAgent } from './scripted.js';
 import { TailKeeper, type UsagePostBody, usagePostBody } from './usage.js';
@@ -302,7 +302,8 @@ async function workClaimed(
     // INVARIANT: the pool is rechecked after the clone and every other setup step, directly before the agent starts; an older daemon that does not answer leaves the claim as the authorization.
     const gate = startVerdict(await call('POST', `/v1/launches/${claim.launchId}/dispatch-receipt`, { operation: 'begin' }, claim.token).catch(() => undefined));
     if (gate !== 'start') {
-      log(gate === 'hold' ? 'held' : 'start-unconfirmed', claim, gate === 'hold' ? 'its pool ran out after the claim; the launch went back uncharged' : 'the first-start check got no answer that allows a start; the launch is handed back');
+      const said = { hold: 'its pool ran out after the claim; the launch went back uncharged', bound: 'a start was already authorized for this launch; leaving it to its owner', unconfirmed: 'the first-start check got no answer that allows a start; the launch is handed back' };
+      log(gate === 'hold' ? 'held' : 'start-' + gate, claim, said[gate]);
       await stopHeartbeat();
       if (gate === 'unconfirmed') await release(call, s, claim, 'the daemon did not confirm that the launch may start', t);
       return ending();
@@ -362,7 +363,7 @@ async function workClaimed(
   let read = false;
   try {
     const st = await call('GET', '/v1/status');
-    if (st.status === 200) {
+    if (st.status === 200 && launchStatusUsable(st.body)) {
       statusBody = st.body;
       state = launchState(st.body, s.workerId, claim);
       read = true;
@@ -579,15 +580,16 @@ async function postFallback(call: ApiCall, claim: RemoteClaim, clone: string, te
 
 /**
  * What the first-start receipt allows. Only a positive answer (a new start, or a start it already authorized) starts the
- * agent; a 404 is a daemon without the route and leaves the claim as the authorization; a lost reply, a refusal or a
- * server error is unconfirmed and starts nothing.
+ * agent; a 404 is a daemon without the route and leaves the claim as the authorization. `reconcile` and `observe` mean a
+ * start was already authorized, possibly to another consumer that is running it: this one starts nothing and releases
+ * nothing. A lost reply, a refusal or a server error is unconfirmed and starts nothing.
  */
-export function startVerdict(res: ApiResult | undefined): 'start' | 'hold' | 'unconfirmed' {
+export function startVerdict(res: ApiResult | undefined): 'start' | 'hold' | 'bound' | 'unconfirmed' {
   if (res === undefined) return 'unconfirmed';
   if (res.status === 404) return 'start';
   if (res.status !== 200) return 'unconfirmed';
   const action = res.body['action'];
-  return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : 'unconfirmed';
+  return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : action === 'reconcile' || action === 'observe' ? 'bound' : 'unconfirmed';
 }
 
 export async function release(call: ApiCall, s: Pick<WorkerLaunchConfig, 'workerId'>, claim: RemoteClaim, reason: string, t: LaunchTools, limit?: { detail?: string; resetAt?: number; resetAfterMs?: number }): Promise<void> {

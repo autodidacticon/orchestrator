@@ -538,7 +538,7 @@ export function startVerdict(res) {
   if (res.status === 404) return 'start';
   if (res.status !== 200) return 'unconfirmed';
   const action = res.body?.action;
-  return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : 'unconfirmed';
+  return action === 'hold' ? 'hold' : action === 'spawn' ? 'start' : action === 'reconcile' || action === 'observe' ? 'bound' : 'unconfirmed';
 }
 
 export function makeClient(base, retryWindowMs = 60_000) {

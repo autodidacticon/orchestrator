@@ -25,6 +25,23 @@ export function poolOf(config: Pick<Config, 'limits'>, runner: RunnerKind, model
   return hit?.name ?? runner;
 }
 
+/**
+ * The exhausted pool that holds every launch of `runner` whose model is not yet known, or undefined when some pool such a launch could
+ * draw from is open. The pools are those matching the runner up to the first one that takes any model, then the runner's own pool.
+ */
+export function runnerHold(config: Pick<Config, 'limits'>, runner: RunnerKind, holds: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
+  const names: string[] = [];
+  let open = true;
+  for (const p of config.limits.pools) {
+    if (p.runners && !p.runners.includes(runner)) continue;
+    names.push(p.name);
+    if (!p.models) { open = false; break; }
+  }
+  if (open) names.push(runner);
+  const held = names.map((n) => holds.get(n));
+  return held.every((h) => h !== undefined) ? held[0] : undefined;
+}
+
 function read(store: Pick<Store, 'getKv'>): Record<string, ExhaustedPool> {
   const raw = store.getKv(KEY);
   if (!raw) return {};

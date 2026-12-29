@@ -19,7 +19,7 @@ import type { Graph, GraphNode, Id } from '../graph/model.js';
 import * as q from '../graph/query.js';
 import type { GraphSource } from '../graph/source.js';
 import { limitFailureOf, limitResetAt } from '../limits/index.js';
-import { activeHolds, type ExhaustedPool, exhaustedPools, markExhausted, poolOf } from '../limits/index.js';
+import { activeHolds, type ExhaustedPool, exhaustedPools, markExhausted, poolOf, runnerHold } from '../limits/index.js';
 import type { AgentRunner, RunnerFailure, TokenUsage, Usage } from '../runner/runner.js';
 import {
   type AttemptContext, failedWorkOf,
@@ -1856,12 +1856,13 @@ export class Orchestrator implements OrchestratorCore {
 
   /**
    * `limitHold` for a launch, at the profile it executes: a negotiated binding's target, else the routes an unbound
-   * portable launch could still take (see `routeHold`), else its own runner and model.
+   * portable launch could still take (see `routeHold`), else its own runner and model. An `exact` start (an exact claim, its
+   * preview and its receipt) and a live launch run the source profile, so only the source's pool decides.
    */
-  launchHold(l: Launch, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now())): ExhaustedPool | undefined {
+  launchHold(l: Launch, holds: ReadonlyMap<string, ExhaustedPool> = activeHolds(this.store, this.now()), exact = false): ExhaustedPool | undefined {
     const target = negotiatedRecord(l)?.target;
     if (target) return this.limitHold(target.runner as RunnerKind, target.model, holds);
-    if (l.portable) return this.heldOnEveryRoute(l.taskId, { runner: runnerOf(l), model: l.model }, holds);
+    if (l.portable && !exact && l.status !== 'live') return this.heldOnEveryRoute(l.taskId, { runner: runnerOf(l), model: l.model }, holds);
     return this.limitHold(runnerOf(l), l.model, holds);
   }
 
@@ -2688,7 +2689,7 @@ export class Orchestrator implements OrchestratorCore {
       if (!latest) return { status: 404, body: { error: `task ${opts.taskId} has no launch`, paused: false } };
       if (latest.status !== 'claimable') return { status: 409, body: { ok: false, reason: `launch of ${opts.taskId} is ${latest.status}`, state: latest.status, launchId: latest.launchId } };
       // A launch a negotiated claim has reserved is not handed to anyone else while the reservation stands.
-      const cooling = this.launchHold(latest);
+      const cooling = this.launchHold(latest, undefined, true);
       if (cooling) return refusal(409, 'poolExhausted', `launch of ${opts.taskId} is held until pool ${cooling.name} resets`, { launchId: latest.launchId, pool: cooling.name, resetAt: cooling.resetAt });
       if (activeBinding(latest, this.now())) return { status: 409, body: { ok: false, code: 'reserved', reason: `launch of ${opts.taskId} is reserved by a negotiated claim`, state: latest.status, launchId: latest.launchId } };
       if (!runs(latest)) {
@@ -2698,7 +2699,7 @@ export class Orchestrator implements OrchestratorCore {
     } else {
       const at = this.now();
       const holds = activeHolds(this.store, at);
-      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at) && !this.launchHold(l, holds)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
+      launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at) && !this.launchHold(l, holds, true)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
       if (!launch) return { status: 404, body: { error: kinds ? `nothing is claimable for runner ${kinds.join(', ')}` : 'nothing is claimable', paused: false } };
     }
     const wait = claimGated(this, launch, () => this.grantClaim(opts)); const early = wait && await wait; if (early) return early;
@@ -2713,7 +2714,7 @@ export class Orchestrator implements OrchestratorCore {
       // Recheck inside the grant: still parked and not reserved by a negotiated claim (3.2). Nothing awaits between the
       // choice above and here, so this holds in one daemon; it keeps the grant exclusive if that ever changes.
       const cur = this.store.getLaunch(launch!.launchId);
-      if (cur?.status !== 'claimable' || activeBinding(cur, now) || this.launchHold(cur)) return false;
+      if (cur?.status !== 'claimable' || activeBinding(cur, now) || this.launchHold(cur, undefined, true)) return false;
       // An expired reservation left on the row does not travel into a live exact launch; its rollback is recorded
       // here (task 3.4). It was never promoted (a promotion keeps it active), so the brief in place is the source's.
       lapsed = cur.pendingBinding;
@@ -2982,13 +2983,13 @@ export class Orchestrator implements OrchestratorCore {
    * only when every route's pool is, and the hold named is the source's.
    */
   private heldOnEveryRoute(taskId: Id, source: { runner: string; model: string | undefined }, holds: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
-    const routes: Array<{ runner: string; model: string | undefined }> = [source];
-    if (this.parksPortable()) {
-      if (this.store.getKv('dispatch.profile')) routes[0] = this.destinationTarget(taskId) ?? source;
-      else for (const t of this.effective().profileEquivalence.value.allowedTargets) if (t.runner !== source.runner) routes.push({ runner: t.runner, model: undefined });
-    }
-    const held = routes.map((r) => this.limitHold(r.runner as RunnerKind, r.model, holds));
-    return held.every((h) => h !== undefined) ? held[0] : undefined;
+    const first = (r: { runner: string; model: string | undefined }) => this.limitHold(r.runner as RunnerKind, r.model, holds);
+    if (!this.parksPortable()) return first(source);
+    if (this.store.getKv('dispatch.profile')) return first(this.destinationTarget(taskId) ?? source);
+    const held = first(source);
+    if (!held || (this.payloadOf(this.requireNode(taskId)) as { profilePolicy?: unknown }).profilePolicy === 'exact') return held;
+    const open = this.effective().profileEquivalence.value.allowedTargets.some((t) => runnerHold(this.config, t.runner as RunnerKind, holds) === undefined);
+    return open ? undefined : held;
   }
 
   private destinationTarget(taskId: Id): { runner: string; model: string | undefined } | undefined {
@@ -3135,7 +3136,7 @@ export class Orchestrator implements OrchestratorCore {
     const order = [...facts.claimable].sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt);
     const pool = access === 'remote' && readDestination(this.store)?.value === 'remote-pool';
     const addExactCandidate = (l: Launch): void => {
-      const cooling = this.launchHold(l);
+      const cooling = this.launchHold(l, undefined, true);
       if (cooling) {
         incompatible.push({ taskId: l.taskId, launchId: l.launchId, reason: 'poolExhausted', detail: `pool ${cooling.name} resets at ${new Date(cooling.resetAt).toISOString()}` });
         return;

@@ -200,3 +200,25 @@ describe('recovery relaunch of an unheld pool that is interrupted before its rep
     expect(second.store.listLaunches({ status: ['preparing', 'launching', 'live'] })).toHaveLength(1);
   });
 });
+
+describe('recovery that finds the limit on a live death', () => {
+  it('records the hold before a parked row on the same pool is rebuilt, so it is settled uncharged instead of prepared', async () => {
+    const h = harness(graphOf(task('A'), task('B')), { capacity: 2 });
+    await h.orch.tick();
+    const a = h.launchOf('A');
+    const b = h.launchOf('B');
+    h.store.updateLaunch(b.launchId, { status: 'claimable', claimableAt: h.now.value });
+    h.runner.failureScript.set(a.launchId, { reason: 'providerLimit', detail: 'Rate limit reached', resetAfterMs: 120_000 });
+    h.runner.die(a.launchId);
+    const prepared: string[] = [];
+    h.workspace.exists = async () => false;
+    const prepare = h.workspace.prepare.bind(h.workspace);
+    h.workspace.prepare = async (...x: Parameters<typeof prepare>) => (prepared.push(x[0].launchId), prepare(...x));
+    const o = new Orchestrator({ store: harnessStore(path.join(h.dir, 'store.sqlite')), config: h.orch.config, graphSource: h.source, runner: new MultiRunner(h.runners), workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+    await o.loadGraph();
+    await recover(o);
+    expect(prepared).toEqual([]);
+    expect(o.store.getLaunch(b.launchId)).toMatchObject({ status: 'ended', endReason: 'poolExhausted' });
+    expect(o.entry('B')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+  });
+});

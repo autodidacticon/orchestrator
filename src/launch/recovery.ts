@@ -189,47 +189,7 @@ async function recoverNow(o: Orchestrator): Promise<void> {
   // one is reset to reserved with its source brief restored, so the tick completes it afresh for the same worker.
   await o.recoverNegotiatedBindings();
 
-  // Parked launches stay parked; a worktree lost while the daemon was down is prepared again for the same launch.
-  for (const launch of store.listLaunches({ status: 'claimable' })) {
-    const entry = o.entry(launch.taskId);
-    const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
-    if (!owns) {
-      o.endLaunch(launch, 'superseded');
-      await workspace.remove(launch);
-      continue;
-    }
-    // INVARIANT: a parked row on a held pool is settled before recovery rebuilds anything for it, so it returns through ordinary admission at the reset.
-    if (await settleHeldParked(o, launch)) continue;
-    await refreshParkedBrief(o, launch);
-    // With a prepare command set, a parked launch it has not run for is ended and admission makes it again; one it ran
-    // for stays parked as it is. See specs/crash-recovery "Prepare command at recovery".
-    if (o.config.prepareCommand !== undefined) {
-      const why = await unpreparedCause(o, launch, o.config.prepareCommand);
-      if (why && endUnprepared(o, launch, why)) await workspace.remove(launch).catch(() => undefined);
-      continue;
-    }
-    if (!(await workspace.exists(launch))) {
-      await workspace.remove(launch);
-      // A base the clone lacks (or any failure to prepare) fails the task at no cost instead of ending the daemon,
-      // which would crash-loop on the same durable state. See specs/crash-recovery "Re-preparing a parked launch".
-      let error: string | undefined;
-      const baseLost = await commitMissing(o.config.repoPath, launch.baseSha);
-      if (!baseLost) {
-        try {
-          await workspace.prepare(launch, o.briefInput(launch));
-        } catch (err) {
-          error = String(err);
-        }
-      }
-      if (baseLost || error !== undefined) {
-        failUnpreparable(o, launch, baseLost, error);
-        await workspace.remove(launch).catch(() => undefined);
-        continue;
-      }
-      store.appendEvent({ kind: 'launch.reprepared', taskId: launch.taskId, launchId: launch.launchId, payload: {} }, o.now());
-    }
-  }
-
+  // INVARIANT: live deaths are recorded before parked rows are judged, so a limit one of them finds holds the pool before recovery rebuilds a parked row on it.
   for (const launch of store.listLaunches({ status: 'live' })) {
     const entry = o.entry(launch.taskId);
     const owns = entry.lease?.launchId === launch.launchId;
@@ -282,7 +242,46 @@ async function recoverNow(o: Orchestrator): Promise<void> {
     if (o.entry(launch.taskId).status.kind !== 'submitted') await workspace.remove(launch);
   }
 
-  for (const launch of store.listLaunches({ status: 'claimable' })) await settleHeldParked(o, launch);
+  // Parked launches stay parked; a worktree lost while the daemon was down is prepared again for the same launch.
+  for (const launch of store.listLaunches({ status: 'claimable' })) {
+    const entry = o.entry(launch.taskId);
+    const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
+    if (!owns) {
+      o.endLaunch(launch, 'superseded');
+      await workspace.remove(launch);
+      continue;
+    }
+    // INVARIANT: a parked row on a held pool is settled before recovery rebuilds anything for it, so it returns through ordinary admission at the reset.
+    if (await settleHeldParked(o, launch)) continue;
+    await refreshParkedBrief(o, launch);
+    // With a prepare command set, a parked launch it has not run for is ended and admission makes it again; one it ran
+    // for stays parked as it is. See specs/crash-recovery "Prepare command at recovery".
+    if (o.config.prepareCommand !== undefined) {
+      const why = await unpreparedCause(o, launch, o.config.prepareCommand);
+      if (why && endUnprepared(o, launch, why)) await workspace.remove(launch).catch(() => undefined);
+      continue;
+    }
+    if (!(await workspace.exists(launch))) {
+      await workspace.remove(launch);
+      // A base the clone lacks (or any failure to prepare) fails the task at no cost instead of ending the daemon,
+      // which would crash-loop on the same durable state. See specs/crash-recovery "Re-preparing a parked launch".
+      let error: string | undefined;
+      const baseLost = await commitMissing(o.config.repoPath, launch.baseSha);
+      if (!baseLost) {
+        try {
+          await workspace.prepare(launch, o.briefInput(launch));
+        } catch (err) {
+          error = String(err);
+        }
+      }
+      if (baseLost || error !== undefined) {
+        failUnpreparable(o, launch, baseLost, error);
+        await workspace.remove(launch).catch(() => undefined);
+        continue;
+      }
+      store.appendEvent({ kind: 'launch.reprepared', taskId: launch.taskId, launchId: launch.launchId, payload: {} }, o.now());
+    }
+  }
 
   for (const launch of relaunch) {
     const entry = o.entry(launch.taskId);

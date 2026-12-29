@@ -10,8 +10,8 @@ afterEach(async () => {
   h = undefined;
 });
 
-async function http(h: SliceHarness, route: string, body: Record<string, unknown>) {
-  const res = await fetch(`${h.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+async function http(h: SliceHarness, route: string, body: Record<string, unknown>, headers: Record<string, string> = {}) {
+  const res = await fetch(`${h.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
@@ -63,5 +63,44 @@ describe('a task whose negotiated destination is a held pool', () => {
     await h.orch.tick();
     expect(h.store.listLaunches({ status: 'claimable' })).toEqual([]);
     expect(h.orch.limitPools()).toEqual(expect.arrayContaining([expect.objectContaining({ name: 'claude-code', held: 1 })]));
+  });
+  it('an exact claim of a parked portable task follows its source pool, whatever route is open elsewhere', async () => {
+    h = await makeSlice({ graph: G, config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } });
+    await h.orch.tick();
+    const launch = h.store.listLaunches({ status: 'claimable' })[0]!;
+    const source = launch.runner as 'claude-code' | 'codex';
+    const other = source === 'codex' ? 'claude-code' : 'codex';
+    markExhausted(h.store, { name: source, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    expect(h.orch.launchHold(launch)).toBeUndefined();
+    const refused = await http(h, '/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: 'poolExhausted', pool: source });
+    h.store.setKv('limit.pools', '{}');
+    markExhausted(h.store, { name: other, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    const granted = await http(h, '/v1/claims', { workerId: 'w1', taskId: 'T1' });
+    expect(granted.status).toBe(200);
+    const begin = await http(h, `/v1/launches/${granted.body['launchId']}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${granted.body['token']}` });
+    expect(begin.body['action']).toBe('spawn');
+  });
+
+  it('an exact-only task has no other route: its source pool alone holds it', async () => {
+    h = await makeSlice({ graph: G.replace('behavior: hang', 'behavior: hang, profilePolicy: exact'), config: { leaseTtlMs: 60_000, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } });
+    const source = h.orch.selectionFor('T1').runner;
+    markExhausted(h.store, { name: source, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    expect(h.orch.routeHold('T1')).toMatchObject({ name: source });
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: ['claimable', 'preparing', 'launching', 'live'] })).toEqual([]);
+  });
+
+  it('a model-specific pool of an allowed target keeps that route open while the target runner pool is held', async () => {
+    h = await makeSlice({
+      graph: G,
+      config: { leaseTtlMs: 60_000, limits: { pools: [{ name: 'astra', runners: ['claude-code', 'codex'], models: ['gpt-6.2-astra'] }] }, runner: { mode: 'pull', claimWindowMs: 60_000, confirmProfile: false, profileEquivalence: POLICY as never } } as never,
+    });
+    const source = h.orch.selectionFor('T1').runner;
+    const other = source === 'codex' ? 'claude-code' : 'codex';
+    markExhausted(h.store, { name: source, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    markExhausted(h.store, { name: other, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    expect(h.orch.routeHold('T1')).toBeUndefined();
   });
 });

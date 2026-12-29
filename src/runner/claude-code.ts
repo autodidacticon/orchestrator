@@ -111,7 +111,7 @@ export function classifyClaudeFailure(text: string): { reason: ClaudeFailureReas
   // INVARIANT: only a final JSON error result is a provider limit; a plain line shares the log with tool and agent output and stays an ordinary failure.
   const lastLine = lines[lines.length - 1];
   const terminal = lastLine === undefined ? undefined : terminalErrorOf(lastLine);
-  return terminal && LIMIT.test(terminal) ? providerLimitOf(terminal.split('\n').find((l) => LIMIT.test(l)) ?? terminal) : undefined;
+  return terminal && LIMIT.test(terminal) ? providerLimitOf(terminal.split('\n').find((l) => LIMIT.test(l)) ?? terminal, terminal) : undefined;
 }
 
 /**

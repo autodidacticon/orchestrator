@@ -261,6 +261,11 @@ export function composeAgentCommand(template: string, claim: Pick<RemoteClaim, '
   });
 }
 
+/** Whether a status body carries what `launchState` reads; an empty or partial one cannot show who owns a launch. */
+export function launchStatusUsable(status: Record<string, unknown>): boolean {
+  return Array.isArray(status['workers']) && typeof status['byStatus'] === 'object' && status['byStatus'] !== null;
+}
+
 /** Where the daemon has a launch after its agent exited: reported, still held by this worker, or ended. */
 export function launchState(status: Record<string, unknown>, workerId: string, claim: Pick<RemoteClaim, 'launchId' | 'taskId'>): 'reported' | 'held' | 'ended' {
   const by = (status['byStatus'] ?? {}) as Record<string, unknown>;

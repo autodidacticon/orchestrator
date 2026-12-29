@@ -1042,8 +1042,8 @@ describe('work.js claimer by path (GH-182) and stop on the daemon verdict (GH-19
     ['a 503', { status: 503 }, false, true],
     ['a 200 with no action', { status: 200 }, false, true],
     ['a legacy 404', { status: 404 }, true, false],
-    ['reconcile', { status: 200, action: 'reconcile' }, false, true],
-    ['observe', { status: 200, action: 'observe' }, false, true],
+    ['reconcile: a start already authorized, left to its owner', { status: 200, action: 'reconcile' }, false, false],
+    ['observe: a worker already bound, left to its owner', { status: 200, action: 'observe' }, false, false],
   ])('first start: %s', async (_name, begin, works, releases) => {
     const r = await runWorkflow({ claims: [launch], begin });
     expect(r.prompts.some((p) => p.label === 'work work-1 T1')).toBe(works);

@@ -116,7 +116,7 @@ function startVerdict(res) {
   if (!res) return 'unconfirmed'
   if (res.status === 404) return 'start'
   if (res.status !== 200) return 'unconfirmed'
-  return res.action === 'hold' ? 'hold' : res.action === 'spawn' ? 'start' : 'unconfirmed'
+  return res.action === 'hold' ? 'hold' : res.action === 'spawn' ? 'start' : res.action === 'reconcile' || res.action === 'observe' ? 'bound' : 'unconfirmed'
 }
 
 const OUTCOME_SCHEMA = {
@@ -259,6 +259,10 @@ async function loop(i) {
       }
     }
     const gate = startVerdict(await agent(`Call the orchestrator operator MCP tool dispatch_receipt (load it with ToolSearch if needed) with launchId "${c.launchId}", token "${c.token}" and operation "begin". Return { status, action }: the answer's HTTP status and its action field (status 0 when the call failed). Do nothing else.`, { label: `begin ${workerId} ${c.taskId}`, phase: 'Claim', schema: RECEIPT_SCHEMA, model: claimModel, effort: claimEffort }))
+    if (gate === 'bound') {
+      log(`${workerId}: ${c.taskId} a start was already authorized for this launch; leaving it to its owner`)
+      continue
+    }
     if (gate === 'hold') {
       log(`${workerId}: ${c.taskId} held: its pool ran out after the claim; the launch went back uncharged`)
       continue
