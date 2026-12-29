@@ -3043,7 +3043,10 @@ export class Orchestrator implements OrchestratorCore {
           ...(ruled.rule ? { rule: { id: ruled.rule.id, ...(ruled.rule.target.effort !== undefined ? { effort: ruled.rule.target.effort } : {}), effortAction: ruled.rule.target.effortAction } } : {}),
           omissionSupported: true,
         });
-        if (!effort || effort.ok) models.push(target.value.model);
+        if (effort?.ok === false) continue;
+        const omitted = effort?.ok === true && effort.action === 'omit';
+        if (omitted && executionConstraintRefusal({ launchAccess: this.config.runner.access, target: { runner: t.runner, commitPolicy: this.commitPolicyFor(t.runner as RunnerKind), effortAction: 'omit' }, ...this.opencodeCommandFact() })) continue;
+        models.push(target.value.model);
       }
       if (models.length === 0) continue;
       out.push({ runner: t.runner, models });

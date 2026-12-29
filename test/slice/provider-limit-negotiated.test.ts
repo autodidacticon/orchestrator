@@ -213,4 +213,67 @@ describe('a task whose negotiated destination is a held pool', () => {
     markExhausted(h.store, { name: 'deepseek', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
     expect(h.orch.routeHold('T1')).toMatchObject({ name: 'kimi' });
   });
+
+  it('dispatches a model-scoped hold\'s task across its reset only once unrelated work gives up the only slot', async () => {
+    let now = 1_000_000;
+    const graph = `nodes:
+  - { id: T1, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }
+  - { id: T2, deps: [], behavior: hang, model: claude-sonnet-5-5, description: d, acceptanceCriteria: [a] }
+`;
+    h = await makeSlice({ graph, clock: () => now, config: { capacity: 1, leaseTtlMs: 600_000, health: { gapAfterMs: 0 }, limits: { pools: [{ name: 'opus', runners: ['claude-code'], models: ['claude-opus-5-5'] }] }, runner: { mode: 'pull', claimWindowMs: 600_000 } } as never });
+    expect(h.orch.selectionFor('T1')).toMatchObject({ runner: 'claude-code', model: 'claude-opus-5-5' });
+    expect(h.orch.selectionFor('T2')).toMatchObject({ runner: 'claude-code', model: 'claude-sonnet-5-5' });
+    markExhausted(h.store, { name: 'opus', resetAt: now + 60_000, reason: 'usage limit reached' }, now);
+    await h.orch.tick();
+    expect(h.store.listLaunches({ status: ['claimable', 'preparing', 'launching', 'live'] }).map((l) => l.taskId)).toEqual(['T2']);
+    const held = await http(h, '/v1/claims', { workerId: 'w-opus', taskId: 'T1' });
+    expect(held.status).toBe(404);
+    expect(h.orch.routeHold('T1')).toMatchObject({ name: 'opus' });
+    const unrelated = await http(h, '/v1/claims', { workerId: 'w-sonnet', taskId: 'T2' });
+    expect(unrelated.status).toBe(200);
+    const begin = await http(h, `/v1/launches/${unrelated.body['launchId']}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${unrelated.body['token']}` });
+    expect(begin.body['action']).toBe('spawn');
+    now += 61_000;
+    await h.orch.tick();
+    expect(h.orch.limitPools()).toEqual([]);
+    expect(h.orch.entry('T1').status.kind).toBe('unstarted');
+    expect(h.store.listLaunches({ status: ['claimable', 'preparing', 'launching'] })).toEqual([]);
+    const crowded = await http(h, '/v1/claims', { workerId: 'w-opus', taskId: 'T1' });
+    expect(crowded.status).not.toBe(200);
+    h.store.setEntry('T2', { ...h.orch.entry('T2'), status: { kind: 'done' } as never });
+    h.store.updateLaunch(String(unrelated.body['launchId']), { status: 'ended' } as never);
+    await h.orch.tick();
+    const claimed = await http(h, '/v1/claims', { workerId: 'w-opus', taskId: 'T1' });
+    expect(claimed.status).toBe(200);
+    const spawn = await http(h, `/v1/launches/${claimed.body['launchId']}/dispatch-receipt`, { operation: 'begin' }, { authorization: `Bearer ${claimed.body['token']}` });
+    expect(spawn.body['action']).toBe('spawn');
+  });
+
+  it.each([
+    ['an authorized command that would send the omitted effort rules the route out', 'opencode run --format json --pure -m {model} --variant {effort} < {brief}', 'kimi'],
+    ['the built-in command leaves the omission route open', undefined, undefined],
+  ])('%s', async (_what, command, held) => {
+    const kimi = 'openrouter/moonshotai/kimi-k3.1-pro';
+    const qwen = 'openrouter/qwen/qwen3-coder-next';
+    const route = { runner: 'opencode', servingProvider: 'openrouter', endpointPolicy: 'team-openrouter' };
+    const policy = {
+      mode: 'pull-equivalent',
+      allowLossyEffort: true,
+      allowedTargets: [{ ...route, provider: 'moonshotai' }, { ...route, provider: 'qwen' }],
+      endpointPolicies: [{ id: 'team-openrouter', route: 'gateway', servingProvider: 'openrouter', endpoints: ['deepinfra'] }],
+      targets: [openWeightTargetCell('qwen3-coder-next', 'team-openrouter')],
+      rules: [{ id: 'omit-qwen', source: { model: kimi }, target: { ...route, author: 'qwen', model: qwen, effortAction: 'omit' } }],
+    };
+    h = await makeSlice({
+      graph: G,
+      config: {
+        leaseTtlMs: 60_000,
+        limits: { pools: [{ name: 'kimi', runners: ['opencode'], models: [kimi] }, { name: 'qwen', runners: ['opencode'], models: [qwen] }] },
+        runner: { mode: 'pull', kind: 'opencode', claimWindowMs: 60_000, confirmProfile: false, opencode: { model: kimi, effort: 'high', ...(command ? { command } : {}) }, profileEquivalence: policy as never },
+      } as never,
+    });
+    markExhausted(h.store, { name: 'kimi', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    if (held) expect(h.orch.routeHold('T1')).toMatchObject({ name: held });
+    else expect(h.orch.routeHold('T1')).toBeUndefined();
+  });
 });

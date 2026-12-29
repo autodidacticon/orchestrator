@@ -284,13 +284,16 @@ export function launchState(status: Record<string, unknown>, workerId: string, c
 }
 
 /**
- * INVARIANT: a task still running or waiting with no live launch listed for it cannot show whether our launch ended or a
- * daemon-spawned successor took over (the status lists only worker-held launches). It is not an end: a verified limit
- * is settled through the scoped release, which the daemon refuses for a launch that is not this worker's.
+ * INVARIANT: a task still running or waiting is a confirmed successor's only when the status names a live launch ID for
+ * it that is not ours and none that is; otherwise (nothing listed, a partial entry without a launch ID, or ours listed
+ * without a worker) ownership is unresolved, and a verified limit is settled through the scoped release, which the
+ * daemon refuses for a launch that is not this worker's.
  */
 export function launchOwnershipOpen(status: Record<string, unknown>, claim: Pick<RemoteClaim, 'launchId' | 'taskId'>): boolean {
   const by = (status['byStatus'] ?? {}) as Record<string, unknown>;
   const active = ['running', 'waiting'].some((k) => Array.isArray(by[k]) && (by[k] as unknown[]).includes(claim.taskId));
-  const workers = Array.isArray(status['workers']) ? (status['workers'] as Array<Record<string, unknown>>) : [];
-  return active && !workers.some((w) => w['taskId'] === claim.taskId);
+  if (!active) return false;
+  const listed = [status['liveLaunches'], status['workers']].flatMap((l) => (Array.isArray(l) ? (l as Array<Record<string, unknown>>) : []));
+  const ids = listed.filter((e) => e['taskId'] === claim.taskId && typeof e['launchId'] === 'string').map((e) => e['launchId']);
+  return ids.length === 0 || ids.includes(claim.launchId);
 }

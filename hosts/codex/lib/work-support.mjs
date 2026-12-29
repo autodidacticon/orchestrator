@@ -513,7 +513,9 @@ export function ownershipDetail(s, workerId, c) {
   const entry = (s.body.workers ?? []).find((w) => w.id === workerId && w.launchId === c.launchId);
   const by = s.body.byStatus ?? {};
   const state = entry && ((by.running ?? []).includes(c.taskId) || (by.waiting ?? []).includes(c.taskId)) ? 'held' : 'gone';
-  const open = state === 'gone' && ((by.running ?? []).includes(c.taskId) || (by.waiting ?? []).includes(c.taskId)) && !(s.body.workers ?? []).some((w) => w.taskId === c.taskId);
+  const active = (by.running ?? []).includes(c.taskId) || (by.waiting ?? []).includes(c.taskId);
+  const ids = [s.body.liveLaunches, s.body.workers].flatMap((l) => (Array.isArray(l) ? l : [])).filter((e) => e.taskId === c.taskId && typeof e.launchId === 'string').map((e) => e.launchId);
+  const open = state === 'gone' && active && (ids.length === 0 || ids.includes(c.launchId));
   return { state, open, shimReady: entry?.shimReady, shimContacted: entry?.shimContacted, native: Boolean(entry?.native) };
 }
 

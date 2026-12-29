@@ -638,7 +638,7 @@ describe('profile negotiation (provider-profile-equivalence 4.2)', async () => {
 });
 
 describe('launchStatusUsable: only consistent ownership fields can say a launch ended', async () => {
-  const { launchStatusUsable } = await import('../../src/worker/loop.js');
+  const { launchOwnershipOpen, launchStatusUsable } = await import('../../src/worker/loop.js');
   const claim = { launchId: 'L1', taskId: 'T1' };
   const by = (over: Record<string, string[]>) => ({ running: [], waiting: [], submitted: [], done: [], ...over });
   it('accepts a status that lists the task and the launch consistently', () => {
@@ -649,11 +649,15 @@ describe('launchStatusUsable: only consistent ownership fields can say a launch 
     expect(launchStatusUsable({ workers: [{ id: 'w-1' }], byStatus: by({ running: ['T1'] }) }, claim, 'w-1')).toBe(false);
     expect(launchStatusUsable({ workers: [{ id: 'w-1', launchId: 'L1', taskId: 'T1' }], byStatus: { ...by({}), blocked: ['T1'] } }, claim, 'w-1')).toBe(false);
   });
-  it('leaves ownership open only while the task runs with no launch listed for it', async () => {
-    const { launchOwnershipOpen } = await import('../../src/worker/loop.js');
+  it('leaves ownership open unless the status names another live launch for the task', () => {
     expect(launchOwnershipOpen({ workers: [], byStatus: by({ running: ['T1'] }) }, claim)).toBe(true);
-    expect(launchOwnershipOpen({ workers: [{ id: 'w-2', launchId: 'L2', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(false);
+    expect(launchOwnershipOpen({ workers: [{ id: 'w-2', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(true);
+    expect(launchOwnershipOpen({ workers: [], liveLaunches: [{ launchId: 'L1', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(true);
     expect(launchOwnershipOpen({ workers: [], byStatus: by({ submitted: ['T1'] }) }, claim)).toBe(false);
+  });
+  it('treats a live launch ID of another launch for the task as a confirmed successor', () => {
+    expect(launchOwnershipOpen({ workers: [], liveLaunches: [{ launchId: 'L2', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(false);
+    expect(launchOwnershipOpen({ workers: [{ id: 'w-2', launchId: 'L2', taskId: 'T1' }], byStatus: by({ running: ['T1'] }) }, claim)).toBe(false);
   });
   it('rejects an empty status that lists the task nowhere', () => {
     expect(launchStatusUsable({ workers: [], byStatus: {} }, claim, 'w-1')).toBe(false);
