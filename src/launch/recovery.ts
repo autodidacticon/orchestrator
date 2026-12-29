@@ -11,7 +11,7 @@ import { readDestination } from '../runs/destination.js';
 import { holdClaims } from '../loop/schedule.js';
 import { remoteBrief, startLaunch } from './launch.js';
 import type { AttemptContext } from '../state/status.js';
-import { accessOf, type Launch, type VerifierJob } from '../state/store.js';
+import { accessOf, cachedContext, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
 import { TRAILER_LAUNCH } from '../verify/verifier.js';
 import { findTrailer, git } from '../workspace/git.js';
@@ -451,20 +451,6 @@ async function judgeRemoteFailedWork(o: Orchestrator, contexts: AttemptContext[]
   const tips = await o.origin.branchTips(branches).catch(() => undefined);
   for (const b of branches) lost.set(b, tips !== undefined && !tips.has(b));
   return lost;
-}
-
-/**
- * The attempt context a parked launch's written brief carries, read from the brief itself: a stop between the scrub of
- * a task's carry and the refresh of that brief leaves the lost ref only here.
- */
-async function cachedContext(launch: Launch): Promise<AttemptContext | undefined> {
-  if (accessOf(launch) === 'remote') return launch.briefJson?.['context'] as AttemptContext | undefined;
-  const text = await readFile(path.join(launch.worktree, '.orchestrator', 'brief.json'), 'utf8').catch(() => undefined);
-  try {
-    return text ? (JSON.parse(text) as { context?: AttemptContext }).context : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** Failed check verdicts the tick has not applied yet: the retry they cause will name the launch's sealed work. */

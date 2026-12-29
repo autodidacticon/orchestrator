@@ -2,13 +2,15 @@
  * Store interface. Synchronous on purpose: node:sqlite is synchronous, which
  * makes a claim, a dedup write, or a transition one transaction.
  */
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { RunnerAccess } from '../config.js';
 import type { BindingBackoff, BoundBinding, PendingBinding, ProfileResolution } from '../launch/negotiation.js';
 import type { Id } from '../graph/model.js';
 import type { RouteAccounting } from '../health/budgets.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
-import type { Entry } from './status.js';
+import type { AttemptContext, Entry } from './status.js';
 
 export type LaunchStatus = 'preparing' | 'claimable' | 'launching' | 'live' | 'ended' | 'revoked';
 
@@ -17,6 +19,20 @@ export type RunnerMode = 'spawn' | 'pull' | 'mixed';
 /** The access a launch was created for; a row from before `access` existed is local. See specs/pull-runner "Access modes". */
 export function accessOf(launch: Pick<Launch, 'access'>): RunnerAccess {
   return launch.access ?? 'local';
+}
+
+/**
+ * The attempt context a parked launch's written brief carries, read from the brief itself: a stop between the scrub of
+ * a task's carry and the refresh of that brief leaves the lost ref only here.
+ */
+export async function cachedContext(launch: Launch): Promise<AttemptContext | undefined> {
+  if (accessOf(launch) === 'remote') return launch.briefJson?.['context'] as AttemptContext | undefined;
+  const text = await readFile(path.join(launch.worktree, '.orchestrator', 'brief.json'), 'utf8').catch(() => undefined);
+  try {
+    return text ? (JSON.parse(text) as { context?: AttemptContext }).context : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A session's operator MCP server registered with the daemon: its pid chain and, once ended, why. */

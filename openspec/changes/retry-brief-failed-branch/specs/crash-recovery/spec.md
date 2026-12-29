@@ -34,17 +34,17 @@ A parked launch whose cached brief context names a lost ref exactly SHALL have i
 - **WHEN** the daemon stops after the carry scrub and before the brief refresh, and the sealed commit is missing from the clone
 - **THEN** no start serves a brief naming the sealed commit
 
-### Requirement: Claims wait for recovery only for a retry launch
-From before the graph loads, a claim that could be served a retry launch SHALL wait for startup recovery and be refused when recovery fails; a claim that can only reach a first launch SHALL not wait.
+### Requirement: Claims wait only for a brief recovery may rewrite
+From before the graph loads, a claim of a launch whose written brief carries failed work SHALL wait for startup recovery and be refused when recovery fails; a claim of any other launch SHALL not wait.
 
-#### Scenario: Claim during recovery
-- **WHEN** a remote worker claims while recovery is still judging a retry's failed work at origin
-- **THEN** the claim is answered after recovery and its brief names no lost ref
+#### Scenario: Affected retry waits, others do not
+- **WHEN** a worker claims a retry whose brief carries failed work while recovery runs, and others claim an unrelated retry and a first launch
+- **THEN** only the first waits, and it is served after recovery
 
 #### Scenario: Retry claim after the carry is scrubbed
-- **WHEN** recovery has removed a task's `failedWork` but not yet refreshed its parked brief, and a worker claims
+- **WHEN** recovery has removed a task's `failedWork` but not yet refreshed its parked brief, and a worker claims it
 - **THEN** the claim waits until the refresh is done
 
-#### Scenario: First launch during recovery
-- **WHEN** a worker claims a first launch while recovery runs
-- **THEN** the claim is served at once
+#### Scenario: Recovery failed
+- **WHEN** startup recovery fails and a worker claims a retry whose brief carries failed work
+- **THEN** the claim is refused

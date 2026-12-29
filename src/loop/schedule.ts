@@ -8,7 +8,7 @@ import type { Config, StageName } from '../config.js';
 import type { Graph, GraphNode, Id } from '../graph/model.js';
 import { criticalPathLength } from '../graph/query.js';
 import type { Overlay } from '../state/status.js';
-import type { Store } from '../state/store.js';
+import { cachedContext, type Launch } from '../state/store.js';
 
 export interface ScheduleContext {
   graph: Graph;
@@ -209,13 +209,12 @@ export function holdClaims(o: object): (ok: boolean) => void {
 }
 
 /**
- * Whether a claim may go on while startup recovery runs. A retry launch (launchNo above 1) may still hold a cached brief
- * naming work the clone lost, so a claim that could be served one waits for recovery and is refused when it failed; a
- * claim that can only reach a first launch never waits. A claim bound to an offer names no task here, so it waits whenever
- * any parked launch is a retry. See specs/crash-recovery "Claims wait only for a retry".
+ * What a claim of the chosen launch must wait for while startup recovery runs: undefined when it need not wait, else
+ * the claim made again once recovery succeeded, or a refusal when it failed. Only a launch whose written brief carries failed work waits, since recovery may still
+ * rewrite that brief; the claim is refused when recovery failed. See specs/crash-recovery "Claims wait only for a brief recovery may rewrite".
  */
-export async function recoveryAllows(o: { store: Store }, taskId: string | undefined): Promise<boolean> {
+export async function claimGated<R>(o: object, launch: Launch, again: () => Promise<R>): Promise<R | { status: 409; body: Record<string, unknown> } | undefined> {
   const gate = claimGates.get(o);
-  if (!gate) return true;
-  return !o.store.listLaunches({ status: 'claimable', ...(taskId ? { taskId } : {}) }).some((l) => l.launchNo > 1) || gate.done;
+  if (!gate || !(await cachedContext(launch))?.failedWork) return undefined;
+  return (await gate.done) ? again() : { status: 409, body: { ok: false, code: 'notClaimable', error: 'Startup recovery did not finish; claim again after the restart.' } };
 }

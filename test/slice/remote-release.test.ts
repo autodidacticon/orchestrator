@@ -339,38 +339,49 @@ describe('a remote claim during startup recovery', () => {
 });
 
 describe('claims while startup recovery is held', () => {
-  async function parkedRetry(f: Fixture): Promise<{ h: SliceHarness; settle: (ok: boolean) => void }> {
-    const h = await start(f);
-    const { launch } = await claim(h);
-    expect((await release(h, launch, {})).status).toBe(200);
-    await h.orch.tick();
-    expect(h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!.launchNo).toBeGreaterThan(1);
-    expect(h.orch.entry('T1').carry?.failedWork).toBeUndefined();
-    return { h, settle: holdClaims(h.orch) };
-  }
+  const TWO = 'nodes:\n  - { id: T1, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }\n  - { id: T2, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }\n';
+  const claimTask = (h: SliceHarness, workerId: string, taskId: string) => http(h, '/v1/claims', { workerId, access: 'remote', taskId });
   const waits = (p: Promise<unknown>) => Promise.race([p.then(() => 'served'), new Promise((r) => setTimeout(() => r('waiting'), 300))]);
 
-  it('a retry launch waits whatever context its task carries, then is served once recovery succeeds', async () => {
-    const { h, settle } = await parkedRetry(fixture());
-    const claimed = http(h, '/v1/claims', { workerId: 'w2', access: 'remote' });
-    expect(await waits(claimed)).toBe('waiting');
-    settle(true);
-    expect((await claimed).status).toBe(200);
-  }, 60_000);
-
-  it('a retry launch is refused when recovery failed', async () => {
-    const { h, settle } = await parkedRetry(fixture());
-    const claimed = http(h, '/v1/claims', { workerId: 'w2', access: 'remote' });
-    settle(false);
-    expect(await claimed).toMatchObject({ status: 409, body: { code: 'notClaimable' } });
-  }, 60_000);
-
-  it('a first launch is claimed at once while recovery is held', async () => {
+  /** T1 is retried with failed work in its brief; T2 is retried with none; T3 is a first launch. */
+  async function run(): Promise<{ h: SliceHarness; settle: (ok: boolean) => void }> {
     const f = fixture();
-    const h = await start(f);
+    const h = await makeSlice({ graph: `${TWO}  - { id: T3, deps: [], behavior: hang, description: d, acceptanceCriteria: [a] }\n`, dir: f.dir, repo: f.repo, config: { ...remoteRun(f.bare), runner: { mode: 'pull' as const, access: 'remote' as const, claimWindowMs: 60_000 } } });
+    harnesses.push(h);
     await h.orch.tick();
-    holdClaims(h.orch);
-    expect((await http(h, '/v1/claims', { workerId: 'w1', access: 'remote' })).status).toBe(200);
+    const first = new Map<string, Launch>();
+    for (const t of ['T1', 'T2']) {
+      const c = await claimTask(h, `w-${t}`, t);
+      expect(c.status).toBe(200);
+      first.set(t, h.store.getLaunch(String(c.body['launchId']))!);
+      expect((await release(h, first.get(t)!, {})).status).toBe(200);
+    }
+    const l1 = first.get('T1')!;
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: { failedWork: { priorLaunchId: l1.launchId, priorBranch: l1.branch, sealedSha: 'a'.repeat(40) } } });
+    await h.orch.tick();
+    await h.store.durable();
+    expect(h.store.listLaunches({ taskId: 'T1', status: 'claimable' })[0]!.briefMarkdown).toContain(l1.branch);
+    expect(h.store.listLaunches({ taskId: 'T2', status: 'claimable' })[0]!.launchNo).toBeGreaterThan(1);
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), carry: undefined });
+    return { h, settle: holdClaims(h.orch) };
+  }
+
+  it('an affected retry waits whatever its task now carries and is served once recovery succeeds, while other claims go through', async () => {
+    const { h, settle } = await run();
+    const affected = claimTask(h, 'w1', 'T1');
+    expect(await waits(affected)).toBe('waiting');
+    expect((await claimTask(h, 'w2', 'T2')).status).toBe(200);
+    expect((await http(h, '/v1/claims', { workerId: 'w3', access: 'remote', taskId: 'T3' })).status).toBe(200);
+    settle(true);
+    expect((await affected).status).toBe(200);
+  }, 60_000);
+
+  it('an affected retry is refused when recovery failed, and an unaffected claim is still served', async () => {
+    const { h, settle } = await run();
+    const affected = claimTask(h, 'w1', 'T1');
+    settle(false);
+    expect(await affected).toMatchObject({ status: 409, body: { code: 'notClaimable' } });
+    expect((await claimTask(h, 'w2', 'T2')).status).toBe(200);
   }, 60_000);
 });
 

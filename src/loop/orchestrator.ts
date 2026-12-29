@@ -48,7 +48,7 @@ import { RemoteWorkspace, workspaceByAccess } from '../workspace/remote-workspac
 import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METHODS, waitDurable, WORKSPACE_METHODS } from '../state/gate.js';
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
-import { chainPolicy, type Deferral, holdClaims, type Policy, recoveryAllows } from './schedule.js';
+import { chainPolicy, type Deferral, claimGated, holdClaims, type Policy } from './schedule.js';
 import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
 import { DEFAULT_AVAILABILITY_TTL_MS, type ProbeInput, probeRunner, type RunnerAvailability, RunnerAvailabilityCache } from '../runner/availability.js';
@@ -2462,7 +2462,6 @@ export class Orchestrator implements OrchestratorCore {
    * "Claim", "Worker identity", and "Access modes".
    */
   async claim(opts: ClaimRequest): Promise<ApiResponse> {
-    if (!(await recoveryAllows(this, opts.taskId))) return refusal(409, 'notClaimable', 'Startup recovery did not finish; claim again after the restart.');
     const result = await this.grantClaim(opts);
     if (result.status === 200) {
       const current = this.store.getLaunch(String(result.body.launchId));
@@ -2579,6 +2578,7 @@ export class Orchestrator implements OrchestratorCore {
       launch = [...this.store.listLaunches({ status: 'claimable' })].filter((l) => runs(l) && !activeBinding(l, at)).sort((a, b) => (a.claimableAt ?? a.createdAt) - (b.claimableAt ?? b.createdAt) || a.createdAt - b.createdAt).at(0);
       if (!launch) return { status: 404, body: { error: kinds ? `nothing is claimable for runner ${kinds.join(', ')}` : 'nothing is claimable', paused: false } };
     }
+    const early = await claimGated(this, launch, () => this.grantClaim(opts)); if (early) return early;
     const entry = this.entry(launch.taskId);
     if (entry.status.kind !== 'running' || entry.lease?.launchId !== launch.launchId) {
       return { status: 409, body: { ok: false, reason: `launch ${launch.launchId} is superseded`, state: launch.status } };
@@ -2739,6 +2739,7 @@ export class Orchestrator implements OrchestratorCore {
     // its task and unreserved, its eligibility with the same target, and this worker holding no launch or other
     // reservation. Exactly one of two racing claims passes it; the other writes nothing.
     const { launch, binding } = chosen;
+    const early = await claimGated(this, launch, () => this.negotiatedClaim(opts, req, kinds, access, credentialHash)); if (early) return early;
     const reserved = this.store.transaction((): { launch: Launch } | { refused: ApiResponse } => {
       const stale = this.reservationRecheck(launch.launchId, binding, req, kinds, workerId, facts);
       if (stale) return { refused: stale };
