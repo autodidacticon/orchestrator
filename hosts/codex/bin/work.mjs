@@ -286,8 +286,8 @@ export async function runWork(opts, mods) {
           let state;
           try {
             const s = await http('GET', '/v1/status');
-            state = s.status === 200 && usableStatus(s.body, workerId, c) ? launchState(s.body, workerId, c) : 'running';
-            if (s.status === 200 && usableStatus(s.body, workerId, c)) {
+            state = s.status === 200 && usableStatus(s.body, workerId, c, false) ? launchState(s.body, workerId, c) : 'running';
+            if (s.status === 200 && usableStatus(s.body, workerId, c, false)) {
               const limit = silenceLimitMs(opts.maxSilenceMs, c, s.body, maxSilenceMs);
               if (limit !== maxSilenceMs) log(`${workerId}: ${c.taskId} silence limit ${maxSilenceMs}ms -> ${limit}ms (the daemon's health.stuckFailAfterMs)`);
               maxSilenceMs = limit;

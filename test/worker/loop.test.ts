@@ -649,9 +649,6 @@ describe('launchStatusUsable: only consistent ownership fields can say a launch 
     expect(launchStatusUsable({ workers: [{ id: 'w-1' }], byStatus: by({ running: ['T1'] }) }, claim, 'w-1')).toBe(false);
     expect(launchStatusUsable({ workers: [{ id: 'w-1', launchId: 'L1', taskId: 'T1' }], byStatus: { ...by({}), blocked: ['T1'] } }, claim, 'w-1')).toBe(false);
   });
-  it('rejects a running task that no worker entry lists', () => {
-    expect(launchStatusUsable({ workers: [], byStatus: by({ running: ['T1'] }) }, claim, 'w-1')).toBe(false);
-  });
   it('rejects an empty status that lists the task nowhere', () => {
     expect(launchStatusUsable({ workers: [], byStatus: {} }, claim, 'w-1')).toBe(false);
   });

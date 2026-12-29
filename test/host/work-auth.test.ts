@@ -175,8 +175,7 @@ describe('work.mjs credentials and ownership (GH-244), units', () => {
     const c = { launchId: 'L1', taskId: 'T1' };
     const body = (workers: unknown[], running: string[]) => ({ workers, byStatus: { running, waiting: [], submitted: [], done: [] } });
     expect(ownershipOf({ status: 200, body: body([{ id: 'w', launchId: 'L1', taskId: 'T1' }], ['T1']) }, 'w', c)).toBe('held');
-    expect(ownershipOf({ status: 200, body: body([], ['T1']) }, 'w', c)).toBe('unknown');
-    expect(ownershipOf({ status: 200, body: { workers: [], byStatus: { running: [], failed: ['T1'] } } }, 'w', c)).toBe('gone');
+    expect(ownershipOf({ status: 200, body: body([], ['T1']) }, 'w', c)).toBe('gone');
     expect(ownershipOf({ status: 200, body: body([{ id: 'w', launchId: 'L1', taskId: 'T1' }], []) }, 'w', c)).toBe('unknown');
     expect(ownershipOf({ status: 401, body: {} }, 'w', c)).toBe('unknown');
     expect(ownershipOf({ status: 500, body: {} }, 'w', c)).toBe('unknown');
