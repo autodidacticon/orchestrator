@@ -144,6 +144,8 @@ describe('tracker refresh', () => {
       ['assignee', { ...read, assignees: [] }],
       ['revision', { ...read, revision: '2' }],
       ['gone', { absent: true }],
+      ['reparented', { ...read, parent: 'acme#7' }],
+      ['priority', { ...read, priority: '1' }],
     ];
     for (const [name, edited] of edits) {
       const answer = await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': edited } });
@@ -152,6 +154,33 @@ describe('tracker refresh', () => {
     expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': read, 'acme#9': read } })).body).toMatchObject({ unchanged: false, changed: ['acme#9'] });
     expect(await digest()).toMatchObject({ trackerRefreshDue: true });
     expect(JSON.stringify((await api('GET', '/v1/outbox')).body)).not.toContain('observed');
+  });
+
+  it('refuses a malformed observation map and leaves the refresh due, and an unknown field', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit' }], tracker: { ...tracker, observed: { 'acme#1': { title: 'a' } } } });
+    now += MINUTE;
+    for (const bad of ['text', ['acme#1'], { 'acme#1': { title: 5 } }, { 'acme#1': { colour: 'red' } }, { 'acme#1': null }]) {
+      expect((await api('POST', '/v1/tracker/refreshed', { observed: bad as never })).status, JSON.stringify(bad)).toBe(400);
+    }
+    expect(await digest()).toMatchObject({ trackerRefreshDue: true });
+  });
+
+  it('imports an edit made between the read and its acknowledgement or import at the next interval', async () => {
+    let now = 1_000_000;
+    h = await makeSlice({ graph: 'nodes: []', fileGraph: true, clock: () => now, config: { tracker: { refreshMs: MINUTE } } as never });
+    const issue = (title: string) => ({ updated: '2026-01-01T00:00:00Z', state: 'open', title });
+    await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit' }], tracker: { ...tracker, observed: { 'acme#1': issue('a') } } });
+    now += MINUTE;
+    const readBefore = issue('a');
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': readBefore } })).body).toMatchObject({ unchanged: true });
+    now += MINUTE;
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': issue('b') } })).body).toMatchObject({ unchanged: false, changed: ['acme#1'] });
+    const imported = await api('PUT', '/v1/graph', { nodes: [{ id: 'T1', behavior: 'commitAndSubmit', title: 'b' }], tracker: { ...tracker, observed: { 'acme#1': issue('b') } } });
+    expect(imported.body).toMatchObject({ accepted: true });
+    now += MINUTE;
+    expect((await api('POST', '/v1/tracker/refreshed', { observed: { 'acme#1': issue('c') } })).body).toMatchObject({ unchanged: false });
   });
 
   it('keeps the previous observations when a session reports a failed read', async () => {

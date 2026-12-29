@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import idleCase from './cases/tracker-refresh-idle/case.js';
 import offCase from './cases/tracker-refresh-off/case.js';
 import enabledCase from './cases/tracker-refresh/case.js';
 import { refreshOperator } from './cases/tracker-refresh/fixture.js';
@@ -25,6 +26,16 @@ describe('tracker refresh through the installed plugin', () => {
     const record = await attempt(enabledCase.id);
     expect(record.outcome, record.reason).toBe('passed');
     expect(record.cleanup.ok).toBe(true);
+  }, 120_000);
+
+  it('with refreshMs on and a tracker that never changes: one import, then one list and one report per refresh, and no further import', async () => {
+    const record = await attempt(idleCase.id);
+    expect(record.outcome, record.reason).toBe('passed');
+  }, 120_000);
+
+  it('rejects a host that imports at every refresh of an unchanged tracker', async () => {
+    const record = await attempt(idleCase.id, refreshOperator(true, { alwaysImport: true, idleConfirmations: 5 }));
+    expect(record.outcome).toBe('failed');
   }, 120_000);
 
   it('with refreshMs off: one import, one tracker read, no refresh facts', async () => {

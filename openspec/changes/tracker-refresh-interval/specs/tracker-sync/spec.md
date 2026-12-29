@@ -16,7 +16,7 @@
 - **THEN** it returns with no events and the digest reports the refresh as due
 
 ### Requirement: The last tracker read
-The read time sets only the cadence; what changed is decided from the recorded `observed` values. It SHALL be the latest of the tracker's recording time, which a `PUT /v1/graph` that names the tracker sets when the graph was read (accepted or refused), and the latest `POST /v1/tracker/refreshed` without `failed`. That route SHALL answer 409 when no tracker is recorded.
+The read time sets only the cadence. It SHALL be the latest of the tracker's recording time, set by a `PUT /v1/graph` that names the tracker once the graph was read, and the latest `POST /v1/tracker/refreshed` answering `unchanged: true`. A changed answer leaves the refresh due and `failed: true` restarts the interval only. That route SHALL answer 409 with no tracker recorded and 400 for malformed `observed`.
 
 #### Scenario: Nothing changed
 - **WHEN** a session calls `POST /v1/tracker/refreshed` while a refresh is due

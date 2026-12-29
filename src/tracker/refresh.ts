@@ -1,5 +1,6 @@
 /** Tracker re-reads on an interval. See specs/tracker-sync "Tracker refresh on an interval". */
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import type { Config } from '../config.js';
 import { type Store, trackerOf } from '../state/store.js';
 
@@ -35,18 +36,15 @@ export function trackerRefreshDue(config: Config, store: Store, now: number): bo
   return read !== undefined && now - Math.max(read, stamped(store, ATTEMPT_AT)) >= every;
 }
 
-/** What a session read of one issue: its fields, or a signature already computed. Arrays are sets, so their order never counts. */
-export interface IssueObservation {
-  updated?: string;
-  state?: string;
-  revision?: string;
-  title?: string;
-  description?: string;
-  blockers?: string[];
-  labels?: string[];
-  assignees?: string[];
-  absent?: boolean;
-}
+/** What a session read of one issue. Arrays are sets, so their order never counts. `parent` is the tracker identity of the issue's parent when it is a child of the root, `priority` the tracker's own number or name; both reach the imported graph. */
+export const observationSchema = z
+  .object({
+    updated: z.string(), state: z.string(), revision: z.string(), title: z.string(), description: z.string(), parent: z.string(), priority: z.string(),
+    blockers: z.array(z.string()), labels: z.array(z.string()), assignees: z.array(z.string()), absent: z.boolean(),
+  })
+  .partial()
+  .strict();
+export type IssueObservation = z.infer<typeof observationSchema>;
 
 /** The signature the checkpoint keeps: a SHA-256 over one canonical JSON document, so no field can run into another and no two different observations share an input. */
 export function signatureOf(observation: string | IssueObservation): string {
@@ -54,7 +52,7 @@ export function signatureOf(observation: string | IssueObservation): string {
   const sorted = (a?: string[]) => (a ? [...a].sort() : []);
   const canonical = JSON.stringify([
     observation.absent === true, observation.updated ?? null, observation.state ?? null, observation.revision ?? null, observation.title ?? null,
-    observation.description ?? null, sorted(observation.blockers), sorted(observation.labels), sorted(observation.assignees),
+    observation.description ?? null, observation.parent ?? null, observation.priority ?? null, sorted(observation.blockers), sorted(observation.labels), sorted(observation.assignees),
   ]);
   return createHash('sha256').update(canonical).digest('hex');
 }

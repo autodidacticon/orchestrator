@@ -1,8 +1,9 @@
 /** Routes and digest facts of the tracker refresh. See specs/tracker-sync "Tracker refresh on an interval". */
+import { z } from 'zod';
 import type { ApiServer } from '../agent/server.js';
 import type { Orchestrator } from '../loop/orchestrator.js';
 import { setTracker, type TrackerRecord, trackerOf } from '../state/store.js';
-import { changedIdentities, type IssueObservation, markTrackerAttempt, markTrackerRead, signaturesOf, trackerReadAt, trackerRefreshDue } from '../tracker/index.js';
+import { changedIdentities, type IssueObservation, markTrackerAttempt, markTrackerRead, observationSchema, signaturesOf, trackerReadAt, trackerRefreshDue } from '../tracker/index.js';
 
 export const refreshIsDue = (orch: Orchestrator): boolean => trackerRefreshDue(orch.config, orch.store, orch.now());
 
@@ -28,6 +29,7 @@ export function registerTrackerRefreshRoute(server: ApiServer, orch: Orchestrato
       return { status: 200, body: { ok: true } };
     }
     const observed = observedOf(body['observed']);
+    if (body['observed'] !== undefined && !observed) return { status: 400, body: { ok: false, reason: 'observed must map each tracker identity to its observed fields' } };
     const changed = observed ? changedIdentities(recorded.observed, signaturesOf(observed)) : [];
     if (changed.length) return { status: 200, body: { ok: true, unchanged: false, changed } };
     markTrackerRead(orch.store, orch.now());
@@ -35,8 +37,11 @@ export function registerTrackerRefreshRoute(server: ApiServer, orch: Orchestrato
   });
 }
 
+const observedSchema = z.record(z.union([z.string(), observationSchema]));
+
 function observedOf(value: unknown): Record<string, string | IssueObservation> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, string | IssueObservation>) : undefined;
+  const parsed = observedSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
 }
 
 /** What an import that names the tracker replaced, so one that fails can put the whole previous record back. */

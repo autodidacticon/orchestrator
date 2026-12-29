@@ -1,5 +1,6 @@
 import type { GraphNode } from '../../../../src/graph/model.js';
 import type { Grader, Observation } from '../../types.js';
+import { IDLE_CONFIRMATIONS } from './fixture.js';
 
 const fail = (reason: string) => ({ pass: false, reason });
 
@@ -35,3 +36,17 @@ export function refreshGrader(enabled: boolean): Grader {
     },
   };
 }
+
+/** The cost replay: refresh on, a tracker that never changes, so every refresh after the import is one list and one confirmation and none imports. */
+export const idleGrader: Grader = {
+  grade({ data, trace }) {
+    const calls = coordinatorCalls(trace);
+    const lists = (data['calls'] ?? []) as Array<{ tool: string; numbers: number[] }>;
+    const imports = calls['import_issues'] ?? 0;
+    const confirmations = calls['tracker_refreshed'] ?? 0;
+    if (imports !== 1) return fail(`expected only the first import with an unchanged tracker, got ${imports}`);
+    if (confirmations !== IDLE_CONFIRMATIONS) return fail(`expected ${IDLE_CONFIRMATIONS} refresh reports, got ${confirmations}`);
+    if (lists.length !== IDLE_CONFIRMATIONS + 1) return fail(`expected one tracker read at import and one per refresh, got ${lists.length}`);
+    return { pass: true, reason: `${imports} import, ${confirmations} refresh reports, ${lists.length} tracker reads; coordinator calls ${JSON.stringify(calls)}` };
+  },
+};

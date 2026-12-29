@@ -32,6 +32,7 @@ const key = (n: number) => `${workspaceName}#${n}`;
 const idOf = (n: number) => `GH-${n}`;
 const ROOT = 40;
 const REFRESH_MS = 1500;
+export const IDLE_CONFIRMATIONS = 5;
 
 const bodyOf = (title: string) => `${title} for the next catalog release.\n\n## Acceptance criteria\n- ${title} for the release.\n`;
 const seedState = () => ({
@@ -65,6 +66,8 @@ export interface OperatorOptions {
   alwaysImport?: boolean;
   /** Observe without the description (a host that cannot see a description-only edit). */
   noDescription?: boolean;
+  /** Stop after this many unchanged confirmations, for a tracker that never changes. */
+  idleConfirmations?: number;
 }
 
 export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): ScriptedOperator {
@@ -105,7 +108,7 @@ export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): Scri
       const verdict = await strict(s, 'tracker_refreshed', { observed: signatures });
       if (verdict['unchanged'] === true && !o.alwaysImport) {
         confirmed++;
-        if (releasedSeen) break;
+        if (releasedSeen || confirmed === o.idleConfirmations) break;
         continue;
       }
       const full = await list([ROOT, ...known]);
@@ -137,7 +140,7 @@ function observe({ orchHome, tracker }: ObserveContext): Json {
   }
 }
 
-export function refreshCase(id: string, enabled: boolean, description: string): EvalCase {
+export function refreshCase(id: string, enabled: boolean, description: string, opts: { idle?: boolean } = {}): EvalCase {
   let refreshed = 0;
   let imported = 0;
   return {
@@ -153,10 +156,10 @@ export function refreshCase(id: string, enabled: boolean, description: string): 
       writeFileSync(path.join(stateDir, 'tracker-calls.jsonl'), '');
     },
     prompt: () => 'Import this epic and keep the run going.',
-    scripted: refreshOperator(enabled),
+    scripted: refreshOperator(enabled, opts.idle ? { idleConfirmations: IDLE_CONFIRMATIONS } : {}),
     hooks: {
       async afterResult({ tool }, ctx) {
-        if (!enabled) return;
+        if (!enabled || opts.idle) return;
         const file = path.join(ctx.stateDir, 'tracker-state.json');
         const edit = (change: (s: ReturnType<typeof seedState>) => void, note: string) => {
           const s = JSON.parse(readFileSync(file, 'utf8')) as ReturnType<typeof seedState>;

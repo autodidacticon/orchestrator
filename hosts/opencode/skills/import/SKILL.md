@@ -202,13 +202,15 @@ progress is simply not mirrored. The daemon records the tracker and from then on
 run back through the `orchestrator-run` skill: issues move to in progress, done, or
 cancelled, and comments appear where a human is needed.
 
-Also pass `tracker.observed`, so the first refresh finds nothing changed: for every issue you read,
+Only when the `outbox` tool's `policy.refreshMs` is above 0 (it is 0 by default, and then you send no
+`tracker.observed` and the import is exactly as before), also pass `tracker.observed`, so the first
+refresh finds nothing changed: for every issue you read,
 the root, its children and every external blocker, the tracker's own identity for it (for a project
 or milestone root, that project or milestone, not a synthetic key; for GitHub `owner/repo#<number>`)
-mapped to `{ updated, state, revision, title, description, blockers, labels, assignees }`, exactly as
+mapped to `{ updated, state, revision, title, description, parent, priority, blockers, labels, assignees }`, exactly as
 the `run` skill's refresh section defines it: the last-updated value, the state, the tracker's
-revision when it returns one, the title and description as held, and the blocker identities, labels
-and assignees as lists. Take them from the reads you already made for this import, not from a new
+revision when it returns one, the title and description as held, the parent's identity when the issue is a child of the root, the
+priority as the import maps it, and the blocker identities, labels and assignees as lists. Take them from the reads you already made for this import, not from a new
 read, and send no hash: the daemon makes one signature of each and compares later reads itself.
 
 ## 5. Report

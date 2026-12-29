@@ -217,7 +217,8 @@ describe('tracker refresh, end to end through a reference host', () => {
     await host.refresh();
     now += MINUTE;
     await host.refresh();
-    expect(h.store.listEvents({ kind: 'graph.payloadChanged' })).toHaveLength(1);
+    const launchId = h.orch.entry('T1').lease!.launchId;
+    expect(h.store.getLaunch(launchId)?.notices?.filter((n) => n.kind === 'payloadChanged')).toHaveLength(1);
     expect({ imports: host.imports, confirmations: host.confirmations }).toEqual({ imports: 1, confirmations: 1 });
   }, 60_000);
 

@@ -8,7 +8,7 @@ When the digest has `trackerRefreshDue`, the run skill of every host SHALL read 
 - **THEN** the skill makes no tracker read for the refresh
 
 ### Requirement: Run skill sends observations
-The skill SHALL send each issue's observation (last-updated value, state, revision, title, description, blockers, labels, assignees, or `absent: true` for an issue the tracker confirms gone) to `tracker_refreshed`.
+The skill SHALL send each issue's observation (last-updated value, state, revision, title, description, parent, priority, blockers, labels, assignees, or `absent: true` for an issue the tracker confirms gone) to `tracker_refreshed`.
 
 #### Scenario: Observation without a hash
 - **WHEN** a refresh is due
@@ -58,3 +58,10 @@ When a refresh import answers `accepted: false`, the run skill SHALL tell the us
 #### Scenario: A run's own write
 - **WHEN** an observation differs only because this run wrote to the issue
 - **THEN** the skill imports once, which changes nothing, and records the new observation
+
+### Requirement: Import sends observations only with refresh on
+The import skill of every host SHALL pass `tracker.observed` only when the policy's `refreshMs` is above 0, so an import with refresh off sends the payload it always sent.
+
+#### Scenario: Refresh off
+- **WHEN** the policy's `refreshMs` is 0
+- **THEN** the import call carries no `tracker.observed`

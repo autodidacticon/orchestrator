@@ -6,6 +6,7 @@ import { stringify as toYaml } from 'yaml';
 import { z } from 'zod';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
 import { hasOtherAssignee } from '../tracker/identity.js';
+import { observationSchema } from '../tracker/index.js';
 import { isAnyModelName, isEffort, isModelNameFor, isRunnerKind } from '../runner/selection.js';
 
 export const issueStateSchema = z.enum(['open', 'inProgress', 'done', 'cancelled']);
@@ -33,13 +34,6 @@ export const importOptionsSchema = z.object({
   inProgress: z.enum(['external', 'task']).default('external'),
   gated: z.boolean().default(true),
 });
-
-export const observationSchema = z
-  .object({
-    updated: z.string().optional(), state: z.string().optional(), revision: z.string().optional(), title: z.string().optional(), description: z.string().optional(),
-    blockers: z.array(z.string()).optional(), labels: z.array(z.string()).optional(), assignees: z.array(z.string()).optional(), absent: z.boolean().optional(),
-  })
-  .strict();
 
 /** The tracker an import came from; recorded by the daemon so effects can be derived. See specs/graph-import "Tracker record". */
 export const trackerSchema = z
