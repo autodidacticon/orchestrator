@@ -211,7 +211,7 @@ export class GitVerifierBackend implements VerifierBackend {
     const matchers = globs.map(scopeGlob);
     const protectedChanges = (await changesBetween(diffDir, expectedHead, rebasedSha)).filter((c) => c.kind !== 'added' && matchers.some((m) => m(c.path)));
     if (protectedChanges.length === 0) return undefined;
-    const fingerprint = createHash('sha256').update(protectedChanges.map((c) => `${c.kind}\0${c.before}\0${c.after}\0${c.path}`).join('\n')).digest('hex');
+    const fingerprint = createHash('sha256').update(protectedChanges.map((c) => `${c.kind}\0${c.modes}\0${c.before}\0${c.after}\0${c.path}`).join('\n')).digest('hex');
     if (job.held?.accepted && job.held.fingerprint === fingerprint) return undefined;
     return { files: protectedChanges.map((c) => c.path), fingerprint };
   }
@@ -227,11 +227,11 @@ export class GitVerifierBackend implements VerifierBackend {
     return tree.code === 0 ? { rebasedSha: held.rebasedSha, tree: tree.stdout.trim() } : undefined;
   }
 
-  async sweepHeld(keep: (jobId: string) => boolean): Promise<void> {
+  async sweepHeld(keep: (jobId: string) => boolean | Promise<boolean>): Promise<void> {
     const prefix = heldRefOf('');
     const listed = await git(this.opts.repo, ['for-each-ref', '--format=%(refname)', prefix], { allowFail: true });
     for (const ref of listed.stdout.split('\n').filter(Boolean)) {
-      if (!keep(ref.slice(prefix.length))) await git(this.opts.repo, ['update-ref', '-d', ref], { allowFail: true });
+      if (!(await keep(ref.slice(prefix.length)))) await git(this.opts.repo, ['update-ref', '-d', ref], { allowFail: true });
     }
   }
 

@@ -46,6 +46,20 @@ describe('changesBetween', () => {
     expect(changes.find((c) => c.path === 'keep.txt')).toMatchObject({ before: keepBefore, after: gitIn(repo, 'rev-parse', 'HEAD:keep.txt') });
   });
 
+  it('reports the file mode on each side, so a change of mode alone is a different change', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'orch-changes-'));
+    dirs.push(dir);
+    const repo = makeRepo(dir);
+    writeFileSync(path.join(repo, 'run.sh'), 'echo hi\n');
+    gitIn(repo, 'add', '-A');
+    gitIn(repo, 'commit', '-q', '-m', 'base');
+    const from = gitIn(repo, 'rev-parse', 'HEAD');
+    gitIn(repo, 'update-index', '--chmod=+x', 'run.sh');
+    gitIn(repo, 'commit', '-q', '-m', 'make executable');
+    const changes = await changesBetween(repo, from, gitIn(repo, 'rev-parse', 'HEAD'));
+    expect(changes).toMatchObject([{ path: 'run.sh', kind: 'modified', modes: '100644>100755' }]);
+  });
+
   it('throws when the diff cannot be read instead of answering with no changes', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'orch-changes-'));
     dirs.push(dir);

@@ -50,7 +50,8 @@ import { RemoteWorkspace, workspaceByAccess } from '../workspace/remote-workspac
 import { gateOnDurable, RUNNER_METHODS, StoreFatalError, storeLag, VERIFIER_METHODS, waitDurable, WORKSPACE_METHODS } from '../state/gate.js';
 import type { BriefInput, FallbackReport, SealResult, Workspace } from '../workspace/workspace.js';
 import type { Logger, OrchestratorCore } from './core.js';
-import { heldField, heldTaskIds, recordHeld } from './held.js';
+import { heldField, heldReport, recordHeld, withoutHeld } from './held.js';
+import { countByKind } from './usage-facts.js';
 import { chainPolicy, type Deferral, claimGated, holdClaims, type Policy, outOfScopeReport, publishJob } from './schedule.js';
 import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
@@ -456,7 +457,6 @@ export interface StatusReport {
   trackerErrors: TrackerError[];
   /** Tasks waiting for the tracker to confirm ownership before launch. */
   ownershipPending: Id[]; outOfScope: Array<{ taskId: Id; files: string[] }>;
-  /** Green jobs held for an accept because their diff modifies or deletes a protected file; absent while none is. See specs/integration-pipeline "Protected paths hold a green job". */
   heldForAccept?: Array<{ taskId: Id; jobId: string; files: string[] }>;
   /** Candidates skipped by the scope filter in the last admission pass; empty while paused. See specs/operator-control "Status report: deferred candidates". */
   deferred: Deferral[];
@@ -4303,13 +4303,12 @@ export class Orchestrator implements OrchestratorCore {
     const counts = Object.fromEntries(
       RUNNER_KINDS.map((k) => [k, { claimable: claimableByKind[k], preparing: preparingByKind[k], working: workingByKind[k] }]),
     ) as Record<RunnerKind, WorkCounts>;
-    const held = heldTaskIds(this.store);
     const run: WorkRunFacts = {
       finished: q.finished(g, o),
       stalled: q.stalled(g, o, live),
       paused: this.isPaused(),
-      verifying: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task' && !held.has(id)).length,
-      heldForAccept: held.size,
+      verifying: withoutHeld(this, awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task')).length,
+      heldForAccept: heldReport(this).length,
       openQuestions: q.openQuestions(g, o).length,
       milestonesAwaitingReview: awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'milestone').length,
     };
@@ -4348,8 +4347,7 @@ export class Orchestrator implements OrchestratorCore {
     const { claimable, preparing, prepareRetry, ownership, preparingByKind, claimableByKind, counts, run } = this.workFacts();
     const { finished, stalled, paused } = run;
     const awaitingReview = q.awaitingReview(g, o);
-    const held = heldTaskIds(this.store);
-    const verifying = awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task' && !held.has(id));
+    const verifying = withoutHeld(this, awaitingReview.filter((id) => g.nodes.get(id)?.kind === 'task'));
     const openQuestions = q.openQuestions(g, o);
     const workByKind = workByKindOf(run, counts);
     return {
@@ -4401,7 +4399,7 @@ export class Orchestrator implements OrchestratorCore {
       workers: this.store.listLaunches({ status: 'live' }).filter((l) => l.worker).map((l) => ({ id: l.worker!.id, launchId: l.launchId, taskId: l.taskId, claimedAt: l.worker!.claimedAt, ...(l.worker!.native ? { native: l.worker!.native } : workerShimFields(l)) })),
       tracker: trackerOf(this.store),
       ownershipPending: ownership, outOfScope: outOfScopeReport(this.store),
-      ...heldField(this.store),
+      ...heldField(this),
       outboxPending: this.store.countOutbox('pending'),
       trackerErrors: this.trackerErrors(),
       deferred: this.isPaused() ? [] : this._deferred,
@@ -4699,13 +4697,7 @@ export class Orchestrator implements OrchestratorCore {
     } else if (outcome.kind === 'failed') {
       this.failVerifierJob(job, startedAt, outcome.reason.kind, outcome.reason.output ?? outcome.reason.message);
     } else if (outcome.kind === 'held') {
-      // INVARIANT: a task cancelled or reopened while its check ran has no submission to decide, so its hold is dropped, never offered.
-      if (this.entry(job.taskId).status.kind !== 'submitted') {
-        this.log.info('held outcome discarded; the task no longer awaits verification', { jobId: job.jobId, taskId: job.taskId });
-        this.store.updateJob(job.jobId, { status: 'dropped', applied: true, ...NO_CLAIM, updatedAt: this.now() });
-      } else {
-        recordHeld(this, job, outcome);
-      }
+      recordHeld(this, job, outcome);
     } else {
       this.store.updateJob(job.jobId, { status: 'conflict', conflictFiles: outcome.files, conflictSince: outcome.since, ...NO_CLAIM, updatedAt: this.now() });
     }
@@ -4863,13 +4855,6 @@ async function writeAtomic(file: string, content: string): Promise<void> {
   const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmp, content, { encoding: 'utf8', mode: 0o600 });
   await rename(tmp, file);
-}
-
-/** Launches per runner kind, every kind present (zero when none). */
-function countByKind(launches: readonly Launch[]): Record<RunnerKind, number> {
-  const out = zeroByKind();
-  for (const l of launches) out[runnerOf(l)] += 1;
-  return out;
 }
 
 /** A launch row or a runner's read counts as usage through any of cost, turns, duration, or tokens. */

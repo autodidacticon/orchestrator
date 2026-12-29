@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { TRAILER_LAUNCH, TRAILER_TASK } from '../../src/verify/verifier.js';
 import { gitIn, makeSlice, tsxLoader, type SliceHarness } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -31,7 +30,7 @@ interface Work {
 }
 
 /** A harness in which T0 adds `test/a.test.ts`, then T1 (after T0) does `work`. The check command appends to `checks.log`. */
-async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch?: Work; gate?: boolean } = {}): Promise<{ checks: () => number; gate: string }> {
+async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch?: Work; gate?: boolean; second?: string } = {}): Promise<{ checks: () => number; gate: string }> {
   const dir = mkdtempSync(path.join(tmpdir(), 'orch-protected-'));
   const dirFor = (name: string, launches: Work[]): string => {
     const d = path.join(dir, name);
@@ -39,6 +38,7 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
     launches.forEach((w, i) => writeFileSync(path.join(d, `${i + 1}.json`), JSON.stringify({ ...w, summary: `${name} work`, acceptance: ACCEPTANCE })));
     return d;
   };
+  const second = opts.second ?? 'T1';
   const t0 = dirFor('t0', [{ files: { 'test/a.test.ts': 'l1\nl2\nl3\n', 'package.json': '{}\n' } }]);
   const t1 = dirFor('t1', opts.secondLaunch ? [work, opts.secondLaunch] : [work]);
   const log = path.join(dir, 'checks.log');
@@ -49,7 +49,7 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
     graph: [
       'nodes:',
       `  - { id: T0, deps: [], behavior: "workFromDir:${t0}", acceptanceCriteria: [works] }`,
-      `  - { id: T1, deps: [T0], behavior: "workFromDir:${t1}", acceptanceCriteria: [works] }`,
+      `  - { id: ${JSON.stringify(second)}, deps: [T0], behavior: "workFromDir:${t1}", acceptanceCriteria: [works] }`,
     ].join('\n'),
     realVerifier: true,
     config: { leaseTtlMs: 60_000, checkCommand: check, ...(opts.protectedPaths ? { verifier: { protectedPaths: opts.protectedPaths } } : {}) },
@@ -58,7 +58,7 @@ async function slice(work: Work, opts: { protectedPaths?: string[]; secondLaunch
 }
 
 const isHeld = (taskId = 'T1') => h!.store.listJobs({ taskId, status: 'held' }).length === 1;
-const waitHeld = () => h!.waitFor(isHeld, 60_000, { abort: () => h!.orch.entry('T1').status.kind === 'done' ? 'T1 was published' : undefined });
+const waitHeld = (taskId = 'T1') => h!.waitFor(() => isHeld(taskId), 60_000, { abort: () => h!.orch.entry(taskId).status.kind === 'done' ? `${taskId} was published` : undefined });
 const post = async (route: string, body: Record<string, unknown> = {}) => {
   const res = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
@@ -68,26 +68,28 @@ const status = async () => (await (await fetch(`${h!.orch.apiBaseUrl}/v1/status`
 const trailers = (task: string) => {
   const lines = gitIn(h!.repo, 'log', 'main', '--format=%B').split('\n');
   const launchId = h!.store.listJobs({ taskId: task }).at(-1)?.launchId;
-  return { task: lines.filter((l) => l === `${TRAILER_TASK}: ${task}`).length, launch: lines.filter((l) => l === `${TRAILER_LAUNCH}: ${launchId}`).length };
+  return { task: lines.filter((l) => l === `Orchestrator-Task: ${task}`).length, launch: lines.filter((l) => l === `Orchestrator-Launch: ${launchId}`).length };
 };
 const NONE_PUBLISHED = { task: 0, launch: 0 };
 const PUBLISHED = { task: 1, launch: 1 };
 const heldRefs = () => gitIn(h!.repo, 'for-each-ref', 'refs/orchestrator/held');
 
 /** The MCP wait tool as a host's loop calls it, over stdio against the slice's daemon: a compact actionable wait that does not block. */
-async function actionableWait(): Promise<{ matched: boolean; digest: Record<string, unknown> }> {
+async function mcpCall(name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> {
   const home = mkdtempSync(path.join(tmpdir(), 'orch-protected-mcp-'));
   scratch.push(home);
   const env = { ...(process.env as Record<string, string>), ORCH_HOME: home, ORCH_URL: h!.orch.apiBaseUrl!, ORCH_REMOTE: '1' };
   const client = new Client({ name: 'protected-paths-test', version: '0' });
   try {
     await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, path.resolve(here, '../../src/operator/mcp.ts'), ], env, stderr: 'pipe' }));
-    const res = await client.callTool({ name: 'wait', arguments: { until: 'actionable', compact: true, timeoutMs: 0 } });
-    return JSON.parse((res as { content: Array<{ text: string }> }).content[0]!.text) as { matched: boolean; digest: Record<string, unknown> };
+    const res = await client.callTool({ name, arguments: args });
+    return JSON.parse((res as { content: Array<{ text: string }> }).content[0]!.text) as Record<string, unknown>;
   } finally {
     await client.close().catch(() => undefined);
   }
 }
+
+const actionableWait = (timeoutMs = 0) => mcpCall('wait', { until: 'actionable', compact: true, timeoutMs }) as Promise<{ matched: boolean; digest: Record<string, unknown> }>;
 
 const EDIT: Work = { files: { 'test/a.test.ts': 'weakened\n' } };
 
@@ -102,6 +104,7 @@ describe('verifier.protectedPaths', () => {
 
   it('holds a green job that modifies a protected file, names it in the status and the wait digest, and publishes nothing', async () => {
     const { checks } = await slice(EDIT, { protectedPaths: PROTECTED });
+    const pending = actionableWait(60_000);
     await waitHeld();
     const job = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
     expect(checks()).toBe(2);
@@ -114,6 +117,7 @@ describe('verifier.protectedPaths', () => {
     expect(s['verifying']).toEqual([]);
     expect((s['workByKind'] as Record<string, { verdict: string }>)['claude-code']?.verdict).toBe('human');
     expect(h!.orch.quiescent()).toBe(true);
+    expect(await pending).toMatchObject({ matched: true, digest: { heldForAccept: expected } });
     expect(await actionableWait()).toMatchObject({ matched: true, digest: { heldForAccept: expected } });
     expect(heldRefs()).toContain(`refs/orchestrator/held/${job.jobId}`);
     expect(h!.store.listEvents({ kind: 'verify.held' })).toMatchObject([{ taskId: 'T1', payload: { jobId: job.jobId, files: ['test/a.test.ts'] } }]);
@@ -243,6 +247,38 @@ describe('verifier.protectedPaths', () => {
     await waitHeld();
     expect((await post('/v1/tasks/T%31/accept-held')).status).toBe(200);
     await h!.waitFor(() => h!.orch.entry('T1').status.kind === 'done', 60_000);
+  }, 90_000);
+
+  it('accepts and rejects through the MCP tools for a task id that needs percent-encoding', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED, second: 'T:1' });
+    await waitHeld('T:1');
+    expect(await mcpCall('reject_held', { task: 'T:1', reason: 'not this edit' })).toMatchObject({ ok: true });
+    await h!.waitFor(() => h!.store.listLaunches({ taskId: 'T:1' }).some((l) => l.launchNo === 2), 60_000);
+    expect(h!.store.listJobs({ taskId: 'T:1', status: 'failed' })).toMatchObject([{ failureKind: 'heldRejected', output: 'not this edit' }]);
+    await waitHeld('T:1');
+    expect(await mcpCall('accept_held', { task: 'T:1' })).toMatchObject({ ok: true });
+    await h!.waitFor(() => h!.orch.entry('T:1').status.kind === 'done', 60_000);
+    expect(trailers('T:1')).toEqual(PUBLISHED);
+  }, 120_000);
+
+  it('answers 400 for a task segment with a malformed percent escape', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED });
+    await waitHeld();
+    expect((await post('/v1/tasks/T%E0%A4%A/accept-held')).status).toBe(400);
+    expect((await post('/v1/tasks/T%zz/reject-held', { reason: 'x' })).status).toBe(400);
+    expect(isHeld()).toBe(true);
+  }, 90_000);
+
+  it('holds again when a recheck gives the accepted file the same content change under a different mode', async () => {
+    await slice(EDIT, { protectedPaths: PROTECTED });
+    await waitHeld();
+    const first = h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!;
+    gitIn(h!.repo, 'update-index', '--chmod=+x', 'test/a.test.ts');
+    gitIn(h!.repo, 'commit', '-q', '-m', 'make the protected file executable');
+    expect((await post('/v1/tasks/T1/accept-held')).status).toBe(200);
+    await h!.waitFor(() => isHeld() && h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.held!.fingerprint !== first.held!.fingerprint, 60_000);
+    expect(h!.store.listJobs({ taskId: 'T1', status: 'held' })[0]!.held).not.toHaveProperty('accepted');
+    expect(trailers('T1')).toEqual(NONE_PUBLISHED);
   }, 90_000);
 
   it('answers 409 for a task with no held job', async () => {

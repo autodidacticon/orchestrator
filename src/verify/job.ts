@@ -95,7 +95,7 @@ export interface VerifierBackend {
    * Delete each ref that keeps a held job's verified commit reachable whose job `keep` does not answer true for. A job
    * keeps its ref while it is held, requeued after an accept, or running; the ref goes once the job has ended.
    */
-  sweepHeld?(keep: (jobId: string) => boolean): Promise<void>;
+  sweepHeld?(keep: (jobId: string) => boolean | Promise<boolean>): Promise<void>;
   /** Remove temporary verification worktrees left by a crash. Called at recovery. */
   sweepTemp?(): Promise<void>;
 }
