@@ -21,7 +21,6 @@ import { type Launch, runnerOf, type VerifierJob } from '../state/store.js';
 import type { TagPushResult } from '../workspace/workspace.js';
 import type { Orchestrator } from './orchestrator.js';
 import { activeHolds } from '../limits/index.js';
-import { coolingTasks, noteCooled, waitsForSlot } from './cooling.js';
 import { admit } from './schedule.js';
 import { clearPushRetry, PUSH_REFUSED } from '../verify/push-retry.js';
 import { expireVerifyLeases } from '../verify/claims.js';
@@ -447,13 +446,14 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
       await removeOrRetryLater(o, launch);
     }
   }
+  const holds = activeHolds(o.store, o.now());
+  // INVARIANT: a launch that has not started and draws from a held pool returns to unstarted before admission counts slots and scopes, so a held pool costs nothing else and its work re-enters normal admission at the reset.
+  for (const l of o.store.listLaunches({ status: ['claimable', 'preparing', 'launching'] })) {
+    if (!o.releaseHeldLaunch(l)) continue;
+    await o.workspace.remove(l).catch(() => undefined);
+  }
   const g = o.graph();
   const overlay = o.overlay();
-  // One read of the cooling pools for this whole scan. A launch parked or preparing on one holds no slot and no scope
-  // until its reset, so other pools' tasks stay admissible. See specs/scheduling-policy "A held pool costs nothing else".
-  const holds = activeHolds(o.store, o.now());
-  noteCooled(o, holds);
-  const cooling = coolingTasks(o, holds);
   let running = 0;
   let waiting = 0;
   const resumables: Id[] = [];
@@ -462,14 +462,14 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
   for (const [id, node] of g.nodes) {
     const e = overlay.get(id);
     if (!e) continue;
-    if (e.status.kind === 'running' && !cooling.has(id)) running++;
+    if (e.status.kind === 'running') running++;
     if (e.status.kind === 'waiting') {
       waiting++;
       if (e.status.answer !== undefined) resumables.push(id);
     }
-    if (node.kind === 'task' && (e.status.kind === 'running' || e.status.kind === 'waiting' || e.status.kind === 'submitted') && !cooling.has(id)) held.add(id);
+    if (node.kind === 'task' && (e.status.kind === 'running' || e.status.kind === 'waiting' || e.status.kind === 'submitted')) held.add(id);
   }
-  for (const l of o.store.listLaunches({ status: 'claimable' })) if (!cooling.has(l.taskId)) held.add(l.taskId);
+  for (const l of o.store.listLaunches({ status: 'claimable' })) held.add(l.taskId);
   // A task whose model or effort would come from a built-in default under the profile hold is not a candidate:
   // it takes no capacity and defers nothing. See specs/model-selection "Profile hold at admission".
   const profileCtx = { hold: o.confirmProfile(), mode: o.effectiveMode() };
@@ -528,7 +528,7 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
   for (const id of admission.launches) {
     if (o.dispatchHeld()) return;
     if (readDestination(o.store)) {
-      const current = [...o.overlay()].filter(([id, e]) => e.status.kind === 'running' && !cooling.has(id)).length;
+      const current = [...o.overlay()].filter(([id, e]) => e.status.kind === 'running').length;
       if (current >= destinationCapacity(o.store, o.effective().config)) return;
       if (!o.destinationAccepts(id)) continue;
     }
@@ -598,7 +598,7 @@ export async function spawnDueLaunches(o: Orchestrator): Promise<void> {
     if (o.now() - (listed.claimableAt ?? listed.createdAt) < window) continue;
     // A parked launch whose runner is confirmed missing stays claimable: the daemon's spawn would fail and spend an
     // attempt, while a worker that claims it runs its own CLI. See docs/spawn-runner-availability.md.
-    if (o.launchHold(listed) || waitsForSlot(o, listed)) continue;
+    if (o.launchHold(listed)) continue;
     if (o.runnerMissing(runnerOf(listed))) {
       o.noteRunnerHold(listed.taskId, runnerOf(listed), true);
       continue;

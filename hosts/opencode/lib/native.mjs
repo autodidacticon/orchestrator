@@ -92,6 +92,7 @@ export function createDispatcher({ client, operator, parentID, directory, capaci
       if (!model || !providers.connected.includes(row.modelSpec.providerID) || (row.effort && !model.variants?.[row.effort]))
         throw new Error('Connected OpenCode provider does not offer the requested model and variant');
       const permit = await receipt(row, 'begin');
+      if (permit.action === 'hold') { active.delete(row.launchId); return; }
       if (permit.action === 'observe' && permit.workerRef === row.childId && row.childId) return;
       if (permit.action !== 'spawn' || row.childId) throw new Error('Uncertain OpenCode spawn; a fresh child cannot be started');
       if (closed) return;

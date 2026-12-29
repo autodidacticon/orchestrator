@@ -281,7 +281,7 @@ async function recoverNow(o: Orchestrator): Promise<void> {
   for (const launch of relaunch) {
     const entry = o.entry(launch.taskId);
     const owns = entry.lease?.launchId === launch.launchId && entry.status.kind === 'running';
-    // A cooling pool returns the task to admission, which starts it after the reset. See specs/scheduling-policy "Exhausted pool holds new launches".
+    // A held pool returns the task to admission, which starts it after the reset. See specs/scheduling-policy "Exhausted pool holds new launches".
     if (owns && o.launchHold(launch)) {
       store.transaction(() => {
         o.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released');

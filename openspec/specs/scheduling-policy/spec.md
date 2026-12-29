@@ -149,7 +149,7 @@ A death diagnosed `providerLimit` SHALL mark its pool exhausted until the reset 
 - **THEN** the `codex` task launches, no further `claude-code` task launches until the reset, and held tasks launch at the next tick after it
 
 ### Requirement: A held pool is enforced at every start boundary
-Every path that starts or hands out a launch SHALL decide the hold on the pool the launch would execute on, a negotiated target's pool when one is bound: exact and negotiated claims, claims previews, dispatch offers, prepared spawn and recovery relaunch. The final spawn SHALL check again and, on a held pool, end the launch and return its task to `unstarted` with no attempt spent.
+Every path that starts or hands out a launch SHALL decide the hold on the pool it would execute on, a negotiated target's when bound: claims, previews, offers, prepared spawn, recovery relaunch. The final spawn SHALL check again directly before the process exists, and a native first-start receipt SHALL settle alike; on a held pool, end the launch and return its task to `unstarted` with no attempt spent.
 
 #### Scenario: Pool exhausted between admission and spawn
 - **WHEN** a prepared launch's pool becomes exhausted before the runner spawns it
@@ -160,7 +160,7 @@ Every path that starts or hands out a launch SHALL decide the hold on the pool t
 - **THEN** the launch is listed as incompatible with reason `poolExhausted`, as a claim would refuse it
 
 ### Requirement: A held pool costs nothing else
-A task held by an exhausted pool SHALL take no capacity, defer no other task and spend no attempt; tasks on other pools SHALL be admitted as usual. The daemon SHALL NOT count itself quiescent while a pool holds a task.
+A launch not yet started on an exhausted pool SHALL end as `poolExhausted` at the next tick and return its task to `unstarted`, so a held task takes no capacity or scope and spends no attempt; after the reset it re-enters normal admission, and tasks on other pools SHALL be admitted as usual. The daemon SHALL NOT count itself quiescent while a pool holds a task.
 
 #### Scenario: A held task defers nothing
 - **WHEN** capacity is 1 and the only ready task is held by an exhausted pool

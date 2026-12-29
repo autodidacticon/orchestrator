@@ -43,9 +43,8 @@ export function destinationCapacity(store: Store, config: Config): number {
 export function dispatchSlots(o: Orchestrator): number {
   const capacity = destinationCapacity(o.store, o.effective().config);
   const now = o.now();
-  const cooling = o.coolingTasks();
   const occupied = o.store.listLaunches({ status: ['claimable', 'live', 'launching'] })
-    .filter(l => !cooling.has(l.taskId) && (l.status !== 'claimable' || activeBinding(l, now))).length;
+    .filter(l => (l.status !== 'claimable' || activeBinding(l, now))).length;
   return Math.max(0, capacity - occupied);
 }
 
@@ -108,7 +107,7 @@ export function readyDispatch(o: Orchestrator, consumer: Consumer, capacity: unk
       // A runner match alone is insufficient when the destination supplied an explicit inventory.
       const effective = candidate.effective;
       if (candidate.claim === 'exact' && profile && !exactInventoryMatch(profile.value, effective)) continue;
-      // An offer on a cooling pool is withheld, as admission withholds the task. See specs/scheduling-policy "Exhausted pool holds new launches".
+      // An offer on a held pool is withheld, as admission withholds the task. See specs/scheduling-policy "Exhausted pool holds new launches".
       if (o.limitHold(effective.runner as RunnerKind, effective.model)) continue;
       const profileDigest = profile?.value.digest;
       const key = 'dispatch.offer.' + secretHash(JSON.stringify([candidate.launchId, candidate.claim, graphRev, policyDigest, capabilityDigest]));

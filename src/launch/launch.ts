@@ -14,6 +14,7 @@ import type { Lease } from '../state/status.js';
 import type { Launch, RunnerMode } from '../state/store.js';
 import { applyTransition } from '../state/transitions.js';
 import type { OrchestratorCore } from '../loop/core.js';
+import { StartRefused } from '../runner/runner.js';
 
 export function branchName(taskId: Id, launchNo: number): string {
   return `task/${taskId}/l${launchNo}`;
@@ -134,7 +135,7 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
   const { launchId, taskId } = launch;
   store.updateLaunch(launchId, { status: 'launching' });
   await store.durable();
-  // INVARIANT: checked after the flush, the last await before the process starts: a worker release may have exhausted the pool meanwhile, and nothing spawns on a cooling pool.
+  // INVARIANT: checked after the flush, the last await before the process starts: a worker release may have exhausted the pool meanwhile, and nothing spawns on a held pool.
   if (core.releaseHeldLaunch(launch)) {
     await core.workspace.remove(launch).catch(() => undefined);
     return store.getLaunch(launchId) ?? launch;
@@ -150,7 +151,15 @@ export async function spawnLaunch(core: OrchestratorCore, launch: Launch): Promi
     const occupied = store.listLaunches({ status: ['live', 'launching'] }).filter(l => l.launchId !== launchId).length;
     if (core.dispatchHeld() || occupied >= core.effective().config.capacity) return parkLaunch(core, current, 'spawn');
   }
-  const { pid, shimAnnounces } = await runner.spawn(launch, core.agentEnv(launch));
+  let started: Awaited<ReturnType<typeof runner.spawn>>;
+  try {
+    started = await runner.spawn(launch, core.agentEnv(launch), () => !core.launchHeld(launch));
+  } catch (err) {
+    if (!(err instanceof StartRefused) || !core.releaseHeldLaunch(launch)) throw err;
+    await core.workspace.remove(launch).catch(() => undefined);
+    return store.getLaunch(launchId) ?? launch;
+  }
+  const { pid, shimAnnounces } = started;
   crashPoint('launch.afterSpawn');
 
   const spawnedAt = core.now();

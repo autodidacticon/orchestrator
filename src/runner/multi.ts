@@ -21,8 +21,8 @@ export class MultiRunner implements AgentRunner {
     return r;
   }
 
-  async spawn(launch: Launch, env: Record<string, string>): Promise<SpawnResult> {
-    return this.require(launch).spawn(launch, env);
+  async spawn(launch: Launch, env: Record<string, string>, admit?: () => boolean): Promise<SpawnResult> {
+    return this.require(launch).spawn(launch, env, admit);
   }
 
   async alive(launch: Launch): Promise<boolean> {

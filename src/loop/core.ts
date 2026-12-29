@@ -56,4 +56,6 @@ export interface OrchestratorCore {
    * `unstarted` in one transaction, spending no attempt, and answer true. See specs/scheduling-policy "Exhausted pool holds new launches".
    */
   releaseHeldLaunch(launch: Launch): boolean;
+  /** Whether the launch's pool is exhausted now; the start rule `releaseHeldLaunch` and a runner's `admit` share. */
+  launchHeld(launch: Launch): boolean;
 }
