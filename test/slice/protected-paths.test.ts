@@ -250,15 +250,15 @@ describe('verifier.protectedPaths', () => {
   }, 90_000);
 
   it('accepts and rejects through the MCP tools for a task id that needs percent-encoding', async () => {
-    await slice(EDIT, { protectedPaths: PROTECTED, second: 'T:1' });
-    await waitHeld('T:1');
-    expect(await mcpCall('reject_held', { task: 'T:1', reason: 'not this edit' })).toMatchObject({ ok: true });
-    await h!.waitFor(() => h!.store.listLaunches({ taskId: 'T:1' }).some((l) => l.launchNo === 2), 60_000);
-    expect(h!.store.listJobs({ taskId: 'T:1', status: 'failed' })).toMatchObject([{ failureKind: 'heldRejected', output: 'not this edit' }]);
-    await waitHeld('T:1');
-    expect(await mcpCall('accept_held', { task: 'T:1' })).toMatchObject({ ok: true });
-    await h!.waitFor(() => h!.orch.entry('T:1').status.kind === 'done', 60_000);
-    expect(trailers('T:1')).toEqual(PUBLISHED);
+    await slice(EDIT, { protectedPaths: PROTECTED, second: 'T+1', secondLaunch: EDIT });
+    await waitHeld('T+1');
+    expect(await mcpCall('reject_held', { task: 'T+1', reason: 'not this edit' })).toMatchObject({ ok: true });
+    await h!.waitFor(() => h!.store.listLaunches({ taskId: 'T+1' }).some((l) => l.launchNo === 2), 60_000);
+    expect(h!.store.listJobs({ taskId: 'T+1', status: 'failed' })).toMatchObject([{ failureKind: 'heldRejected', output: 'not this edit' }]);
+    await waitHeld('T+1');
+    expect(await mcpCall('accept_held', { task: 'T+1' })).toMatchObject({ ok: true });
+    await h!.waitFor(() => h!.orch.entry('T+1').status.kind === 'done', 60_000);
+    expect(trailers('T+1')).toEqual(PUBLISHED);
   }, 120_000);
 
   it('answers 400 for a task segment with a malformed percent escape', async () => {
