@@ -113,9 +113,10 @@ describe('runner command composition', () => {
  * What `/bin/sh -c` hands the command's program: each argument, and what it reads on stdin. A shell function of the
  * program's name stands in for it, so the words are the shell's own parse of the composed command.
  */
-function shellArgs(cmd: string, cwd: string, shell = '/bin/sh', env: Readonly<Record<string, string>> = {}): { args: string[]; stdin: string } {
+function shellArgs(cmd: string, cwd: string, shell = '/bin/sh', env: Readonly<Record<string, string | undefined>> = {}): { args: string[]; stdin: string } {
   const program = /^(?:#[^\n]*\n)*(\S+)/.exec(cmd)![1]!;
-  const out = execFileSync(shell, ['-c', `${program}() { printf '%s\\000' "$@"; printf 'STDIN='; cat; }\n${cmd}`], { cwd, env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const childEnv = Object.fromEntries(Object.entries({ ...process.env, ...env }).filter(([, value]) => value !== undefined));
+  const out = execFileSync(shell, ['-c', `${program}() { printf '%s\\000' "$@"; printf 'STDIN='; cat; }\n${cmd}`], { cwd, env: childEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const parts = out.split('\0');
   return { args: parts.slice(0, -1), stdin: parts.at(-1)!.replace(/^STDIN=/, '') };
 }
@@ -272,7 +273,7 @@ describe('path slots reach the shell as one word', () => {
     for (const shell of ['/bin/sh', ...(existsSync('/bin/dash') ? ['/bin/dash'] : [])]) {
       for (const wt of [worktree, odd, bothQuotes, braces]) {
         const slots = { ...fixedSlots({ ...launch, worktree: wt }), tag: shellWord('end$1') };
-        expect(shellArgs(substitute(parameterSlots, slots), dir, shell)).toEqual({ args: [wt, wt, `'${wt}'`, wt], stdin: `${wt} ${wt} '${wt}'\n` });
+        expect(shellArgs(substitute(parameterSlots, slots), dir, shell, { OVERRIDE: undefined })).toEqual({ args: [wt, wt, `'${wt}'`, wt], stdin: `${wt} ${wt} '${wt}'\n` });
         expect(shellArgs(substitute(parameterSlots, slots), dir, shell, { OVERRIDE: 'set' })).toEqual({ args: ['set', 'set', 'set', 'set'], stdin: 'set set set\n' });
         expect(shellArgs(substitute(parameterDefault, slots), dir, shell)).toEqual({ args: [wt, wt], stdin: 'the brief' });
         expect(shellArgs(substitute(continuedDelimiter, slots), dir, shell)).toEqual({ args: [wt], stdin: 'the brief' });
