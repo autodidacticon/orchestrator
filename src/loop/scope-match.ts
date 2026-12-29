@@ -190,50 +190,86 @@ function compile(glob: string): Automaton {
     return result;
   };
 
-  const resolved = new Map<Exit, Exit | null>();
-  /** Gathers an exit's own slashes and those of every exit it falls through to, each exit visited once. */
-  const resolveExit = (exit: Exit): Exit | null => {
-    if (resolved.has(exit)) return resolved.get(exit) as Exit | null;
-    const seen = new Set<Exit>([exit]);
-    const slashes = new Set<number>();
-    let end = false;
-    const pending = [exit];
-    for (let e = pending.pop(); e !== undefined; e = pending.pop()) {
-      if (e.end) end = true;
-      for (const k of e.slashes) slashes.add(k);
+  const endMemo = new Map<Exit, boolean>();
+  /** Whether the glob can end right after a `**` that stops at this exit, through any chain of empty alternatives. */
+  const reachesEnd = (exit: Exit): boolean => {
+    const stack = [exit];
+    for (let e = stack[stack.length - 1]; e !== undefined; e = stack[stack.length - 1]) {
+      if (endMemo.has(e)) {
+        stack.pop();
+        continue;
+      }
+      const next: Exit[] = [];
+      let pendingChild = false;
+      let found = e.end;
       for (const position of e.follow) {
-        const next = exitAt(position);
-        if (next && !seen.has(next)) {
-          seen.add(next);
-          pending.push(next);
-        }
+        const child = exitAt(position);
+        if (!child) continue;
+        const known = endMemo.get(child);
+        if (known === undefined) {
+          next.push(child);
+          pendingChild = true;
+        } else if (known) found = true;
+      }
+      if (pendingChild) for (const child of next) stack.push(child);
+      else {
+        endMemo.set(e, found);
+        stack.pop();
       }
     }
-    const out = slashes.size || end ? { id: exitCount++, slashes: [...slashes], follow: [], end } : null;
-    resolved.set(exit, out);
-    return out;
+    return endMemo.get(exit) as boolean;
   };
 
-  /** What a whole-segment `**` leads to once it ends before a `/`: a hub that skips that `/` when `**` matches no directory, and a state that reaches the `/` after one or more directories. */
+  /** What a whole-segment `**` leads to once it ends before a `/`: a state that skips that `/` when `**` matches no directory, and one that reaches the `/` after one or more directories. Each exit has one such pair, linked to the pairs of the exits it falls through to, so shared continuations are never copied. */
   const skipTo = new Map<number, number[]>();
   const reachTo = new Map<number, number[]>();
+  const pairs2 = new Map<Exit, { skip: number; reach: number }>();
+  const pairOf = (top: Exit): { skip: number; reach: number } => {
+    const built = pairs2.get(top);
+    if (built) return built;
+    const make = (exit: Exit): { skip: number; reach: number } => {
+      const pair = { skip: add(), reach: add() };
+      pairs2.set(exit, pair);
+      for (const k of exit.slashes) {
+        const skips = skipTo.get(k) ?? [];
+        const reaches = reachTo.get(k) ?? [];
+        skips.push(pair.skip);
+        reaches.push(pair.reach);
+        skipTo.set(k, skips);
+        reachTo.set(k, reaches);
+      }
+      return pair;
+    };
+    const root = make(top);
+    const pending = [top];
+    for (let e = pending.pop(); e !== undefined; e = pending.pop()) {
+      const pair = pairs2.get(e) as { skip: number; reach: number };
+      for (const position of e.follow) {
+        const child = exitAt(position);
+        if (!child) continue;
+        let childPair = pairs2.get(child);
+        if (!childPair) {
+          childPair = make(child);
+          pending.push(child);
+        }
+        leadTo(pair.skip, childPair.skip);
+        leadTo(pair.reach, childPair.reach);
+      }
+    }
+    return root;
+  };
   const hubs = new Map<Exit, { skip: number; first: number }>();
   const hubsOf = (exit: Exit): { skip: number; first: number } => {
     let hub = hubs.get(exit);
     if (!hub) {
-      const skip = add();
+      const { skip, reach } = pairOf(exit);
       const first = add();
       const inner = add();
       const separator = add();
-      const reach = add();
       (edges[first] as Edge[]).push({ test: notSlash, to: inner });
       (edges[inner] as Edge[]).push({ test: notSlash, to: inner }, { test: slash, to: separator });
       (edges[separator] as Edge[]).push({ test: notSlash, to: inner });
       (eps[inner] as number[]).push(reach);
-      for (const k of exit.slashes) {
-        skipTo.set(k, [...(skipTo.get(k) ?? []), skip]);
-        reachTo.set(k, [...(reachTo.get(k) ?? []), reach]);
-      }
       hubs.set(exit, (hub = { skip, first }));
     }
     return hub;
@@ -255,7 +291,7 @@ function compile(glob: string): Automaton {
       i = cls.end - 1;
     } else if (ch === '*' && glob[i + 1] === '*') {
       const found = exitAt(i + 2);
-      const exit = found && resolveExit(found);
+      const exit = found;
       const entry = bound;
       const lastInAlternative = top !== undefined && groupOf.has(i + 2);
       if (lastInAlternative) {
@@ -270,7 +306,7 @@ function compile(glob: string): Automaton {
         bound = undefined;
       } else loop(notSlash);
       if (entry !== undefined && exit) {
-        if (exit.end) {
+        if (reachesEnd(exit)) {
           const rest = add();
           (edges[rest] as Edge[]).push({ test: anyChar, to: rest });
           (eps[rest] as number[]).push(cur);

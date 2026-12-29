@@ -108,6 +108,10 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/a/b/leaf', chain)).toBe(true);
     expect(inScopeGlob('src/leaf', chain)).toBe(true);
     expect(inScopeGlob('src/a/leaf2', chain)).toBe(false);
+    const stars = `${'{**,/a,}'.repeat(3000)}/leaf`;
+    expect(inScopeGlob('leaf', stars)).toBe(true);
+    expect(inScopeGlob('x/y/leaf', stars)).toBe(true);
+    expect(inScopeGlob('x/leaf2', stars)).toBe(false);
     const mixedStart = '{api/,ui}**/leaf';
     expect(inScopeGlob('api/a/b/leaf', mixedStart)).toBe(true);
     expect(inScopeGlob('api/leaf', mixedStart)).toBe(true);
