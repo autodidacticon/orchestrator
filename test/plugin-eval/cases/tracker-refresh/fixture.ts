@@ -21,22 +21,22 @@ import { trackerOf } from '../../../../src/state/store.js';
 import { tsxLoader } from '../../../slice/harness.js';
 import type { EvalCase, ObserveContext, OperatorSession, ScriptedOperator } from '../../types.js';
 
-type Json = Record<string, unknown>;
-interface Record_ {
+export type Json = Record<string, unknown>;
+export interface Record_ {
   sub_issues: number[];
   number: number; title: string; body: string; html_url: string; updated_at: string; state: string; state_reason: string | null;
   labels: string[]; assignees: string[]; blocked_by: number[];
 }
 
 const workspaceName = 'catalog-team/catalog';
-const key = (n: number) => `${workspaceName}#${n}`;
-const idOf = (n: number) => `GH-${n}`;
-const ROOT = 40;
+export const key = (n: number) => `${workspaceName}#${n}`;
+export const idOf = (n: number) => `GH-${n}`;
+export const ROOT = 40;
 const REFRESH_MS = 1500;
 export const IDLE_WINDOW_MS = 6000;
 export const STALL_LIST = [ROOT, 42, 43];
 
-const bodyOf = (title: string) => `${title} for the next catalog release.\n\n## Acceptance criteria\n- ${title} for the release.\n`;
+export const bodyOf = (title: string) => `${title} for the next catalog release.\n\n## Acceptance criteria\n- ${title} for the release.\n`;
 const seedState = (stall = false) => ({
   issues: {
     '40': { title: 'Catalog release', body: bodyOf('Catalog release'), updated_at: '2026-01-01T00:00:00Z', state: 'open', labels: [], assignees: [], blocked_by: [] },
@@ -57,7 +57,7 @@ export const observationOf = (r: Record_, withDescription = true): Json => ({
   assignees: r.assignees,
 });
 
-async function strict(s: OperatorSession, tool: string, args: Json = {}): Promise<Json> {
+export async function strict(s: OperatorSession, tool: string, args: Json = {}): Promise<Json> {
   const r = await s.call(tool, { ...args, repo: s.repo });
   if (r.isError) throw new Error(`${tool} failed: ${r.text.slice(0, 500)}`);
   return r.json ?? {};
@@ -136,7 +136,7 @@ export function refreshOperator(enabled: boolean, o: OperatorOptions = {}): Scri
   };
 }
 
-function observe({ orchHome, tracker }: ObserveContext): Json {
+export function observe({ orchHome, tracker }: ObserveContext): Json {
   const calls = readFileSync(path.join(path.dirname(tracker.file), 'tracker-calls.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as { tool: string; numbers: number[] });
   const runs = path.join(orchHome, 'runs');
   const stores = (existsSync(runs) ? readdirSync(runs) : []).map((dir) => path.join(runs, dir, 'store.sqlite')).filter(existsSync);

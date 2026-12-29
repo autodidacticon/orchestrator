@@ -44,7 +44,7 @@ function expectRecordShape(r: AttemptRecord): void {
 describe('plugin eval harness, offline', () => {
   it('discovers cases by directory and keeps graders out of case modules', async () => {
     const cases = await loadCases([CASES_DIR, SELFTEST_CASES_DIR]);
-    expect(cases.map((c) => c.id)).toEqual(['answer-question', 'failing-grader-example', 'human-decision', 'import-owned-blocker', 'refused-comment-notice', 'resume-tracker-sync', 'resume-tracker-sync-control', 'review-label-a', 'review-label-b', 'review-revision-race', 'tracker-refresh', 'tracker-refresh-idle', 'tracker-refresh-idle-off', 'tracker-refresh-off', 'tracker-refresh-stall', 'hung-operator', 'operator-error']);
+    expect(cases.map((c) => c.id)).toEqual(['answer-question', 'failing-grader-example', 'human-decision', 'import-owned-blocker', 'refused-comment-notice', 'resume-tracker-sync', 'resume-tracker-sync-control', 'review-label-a', 'review-label-b', 'review-revision-race', 'tracker-refresh', 'tracker-refresh-idle', 'tracker-refresh-idle-off', 'tracker-refresh-off', 'tracker-refresh-refusal', 'tracker-refresh-replay', 'tracker-refresh-replay-off', 'tracker-refresh-stall', 'hung-operator', 'operator-error']);
     for (const c of cases) {
       expect(path.dirname(c.graderFile)).toBe(c.dir);
       expect(readFileSync(path.join(c.dir, 'case.ts'), 'utf8')).not.toMatch(/from ['"][^'"]*grader/);

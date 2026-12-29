@@ -27,7 +27,7 @@ interface Brief {
 const briefPath = process.argv[2] ?? path.join(process.cwd(), '.orchestrator', 'brief.json');
 const brief = JSON.parse(readFileSync(briefPath, 'utf8')) as Brief;
 const cwd = brief.worktree;
-const behaviorRaw = String(brief.task['behavior'] ?? 'commitAndSubmit');
+const behaviorRaw = String(brief.task['behavior'] ?? process.env['EVAL_BEHAVIOR'] ?? 'commitAndSubmit');
 const [behavior, param] = behaviorRaw.split(':') as [string, string | undefined];
 let seq = 0;
 
@@ -154,7 +154,7 @@ async function main(): Promise<void> {
       const until = Date.now() + Number(param ?? 1000);
       while (Date.now() < until) {
         await api('heartbeat', { progress: 'working' });
-        await sleep(100);
+        await sleep(Number(process.env['EVAL_HEARTBEAT_MS'] ?? 100));
       }
       writeAndCommit();
       await api('report', submitBody());
