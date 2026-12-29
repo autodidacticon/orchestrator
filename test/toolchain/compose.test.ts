@@ -206,6 +206,18 @@ describe('path slots reach the shell as one word', () => {
     }
   });
 
+  it('a slot after a command substitution holding a quoted command substitution, or a redirection to or from a file named `case`, gets the quotes the shell reads there', () => {
+    const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
+    const template = [
+      'prog "$(printf %s "$(printf %s "a)b")"; printf %s "{worktree}")" "$(printf %s "`printf %s "a)b"`"; printf %s "{worktree}")"',
+      '"$(<case cat; printf %s "{worktree}")" "$(>|case :; printf %s "{worktree}")" {worktree}',
+    ].join(' ');
+    for (const wt of [worktree, odd]) {
+      writeFileSync(path.join(dir, 'case'), 'in');
+      expect(shellArgs(substitute(template, fixedSlots({ ...launch, worktree: wt })), dir).args).toEqual([`a)b${wt}`, `a)b${wt}`, `in${wt}`, wt, wt]);
+    }
+  });
+
   // EXTERNAL: macOS /bin/sh (bash 3.2) itself ends `$(` at a case pattern's `)`, so these two run under dash, the Debian and Ubuntu /bin/sh.
   it.skipIf(!existsSync('/bin/dash'))('a slot in a here document delimiter, or after a command substitution holding a case pattern, a comment, a here document or a case argument, gets the quotes the shell reads there', () => {
     const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');

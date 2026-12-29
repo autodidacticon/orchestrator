@@ -143,7 +143,7 @@ const ENDS_A_WORD = /[ \t\n;&|()<>]/;
  * `'{brief}'`. The template is read as POSIX sh reads it: quotes, backslash escapes and line continuations, `#`
  * comments, here documents, `$((...))` arithmetic, which ends at its own closing parentheses, and `$(...)` and
  * backquoted commands, whose text starts unquoted for the shell they run in and whose end `substitutionEnd` finds past
- * case patterns, comments, here document bodies and arithmetic. A slot inside a string
+ * case patterns, comments, here document bodies, arithmetic and nested commands. A slot inside a string
  * another shell reads, such as `sh -c "..."`, is escaped for this template's quotes only.
  * See specs/toolchain-discovery "Path slots reach the shell as one word".
  */

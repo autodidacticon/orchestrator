@@ -136,6 +136,7 @@ describe('OpenCode per-launch config', () => {
     expect(checkCommandPatterns('x=$(git rev-parse HEAD # a ) b\n) && make')).toEqual(['x=$(git rev-parse HEAD # a ) b\n)', 'git rev-parse HEAD', 'make']);
     expect(checkCommandPatterns('x=$((1 << 2\n)); ./scripts/check-local')).toEqual(['x=$((1 << 2\n))', './scripts/check-local']);
     expect(checkCommandPatterns('y=$(echo $((1 << 2\n))) && ./scripts/check-local')).toEqual(['y=$(echo $((1 << 2\n)))', 'echo $((1 << 2\n))', './scripts/check-local']);
+    expect(checkCommandPatterns('x=$(<case); ./scripts/check-local')).toEqual(['x=$(<case)', '<case', './scripts/check-local']);
     expect(checkCommandPatterns('npm test # && rm -rf ~')).toEqual(['npm test']);
     expect(checkCommandPatterns('# setup\nnpm ci\nnpm test #run\necho a#b "#c" $#')).toEqual(['npm ci', 'npm test', 'echo a#b "#c" $#']);
   });

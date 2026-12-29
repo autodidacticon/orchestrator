@@ -43,8 +43,10 @@ function reservedWordAt(s: string, i: number): string | undefined {
 
 /**
  * The index just past the `)` that closes a `$(` whose text starts at `i`, or the string's length when none does. As the
- * shell does, it skips quotes, `#` comments, here document bodies and `$((...))` arithmetic, and reads a `)` ending a case
- * pattern as part of it. `case` is a keyword only where a command starts, and `esac` only there or where a pattern would.
+ * shell does, it skips quotes, `#` comments and here document bodies, skips a nested `$(...)`, `$((...))` or backquoted
+ * command with its own scanner, also inside double quotes, and reads a `)` ending a case pattern as part of it. `case` is
+ * a keyword only where a command starts, which a redirection's operand does not, and `esac` only there or where a
+ * pattern would.
  */
 export function substitutionEnd(s: string, i: number): number {
   let depth = 1;
@@ -73,14 +75,14 @@ export function substitutionEnd(s: string, i: number): number {
     if (c === '\\' && quote !== "'") {
       if (!quote && s[i + 1] !== '\n') wordStart = commandStart = false;
       i++;
+    } else if (quote !== "'" && (c === '`' || (c === '$' && s[i + 1] === '('))) {
+      i = (c === '`' ? backtickEnd(s, i + 1) : s[i + 2] === '(' ? arithmeticEnd(s, i + 3) : substitutionEnd(s, i + 2)) - 1;
+      if (!quote) wordStart = commandStart = false;
     } else if (quote) {
       if (c === quote) quote = undefined;
     } else if (c === '#' && wordStart) {
       const nl = s.indexOf('\n', i);
       i = (nl < 0 ? s.length : nl) - 1;
-    } else if (c === '$' && s[i + 1] === '(' && s[i + 2] === '(') {
-      i = arithmeticEnd(s, i + 3) - 1;
-      wordStart = commandStart = false;
     } else if (c === '<' && s[i + 1] === '<') {
       const { doc, end } = heredocOperator(s, i);
       if (doc) heredocs.push(doc);
@@ -109,11 +111,12 @@ export function substitutionEnd(s: string, i: number): number {
       wordStart = false;
       i += reserved.length - 1;
     } else {
-      if (c === '"' || c === "'" || c === '`') quote = c;
+      if (c === '"' || c === "'") quote = c;
       else if (c === '(' && !patternParen) depth++;
       else if (c === ';' && inCase && (s[i + 1] === ';' || s[i + 1] === '&')) pattern = 'next';
+      const redirection = /[<>]/.test(c) || (/[&|]/.test(c) && /[<>]/.test(s[i - 1] ?? ''));
       wordStart = /[\s;&|()<>]/.test(c);
-      commandStart = /[\n;&|()]/.test(c) || (wordStart && commandStart);
+      commandStart = !redirection && (/[\n;&|()]/.test(c) || (wordStart && commandStart));
     }
   }
   return s.length;
