@@ -20,7 +20,7 @@ describe('run skills refresh the tracker only when it changed', () => {
       const start = text.indexOf('2d. Refresh the tracker');
       expect(start, 'section 2d exists').toBeGreaterThan(-1);
       const section = text.slice(start, start + 7000);
-      for (const needle of ['`trackerRefreshDue: true`', '`observed`', '`trackerImport`', '`importRoot`', '`importOptions`', 'one compact list query', '`{ absent: true }`', 'you never hash or compare anything', 'never one capped list', 'with `failed: true`', 'tell the user once, until a refresh succeeds', 'When the answer has `unchanged: true`, stop', 'do not call `import_issues`', '`options` set to `trackerImport.importOptions`', 'then read a fresh digest', '`accepted: false`', '`graphReadFailed`', '`depsChangedStarted`', 'every set you already reported in this run', 'Never apply the change yourself', 'make no tracker read', 'it is not a second full import']) {
+      for (const needle of ['`trackerRefreshDue: true`', '`observed`', '`trackerImport`', '`importRoot`', '`importOptions`', 'one compact list query', '`{ absent: true }`', 'you never hash or compare anything', 'never one capped list', 'with `failed: true`', 'tell the user once, until a refresh succeeds', 'When the answer has `unchanged: true`, stop', 'do not call `import_issues`', '`options` set to `trackerImport.importOptions`', 'then read a fresh digest', '`accepted: false`', '`graphReadFailed`', '`depsChangedStarted`', 'every set you already reported in this run', 'Never apply the change yourself', 'including the closing summary', 'make no tracker read', 'it is not a second full import']) {
         expect(section, needle).toContain(needle);
       }
     });
