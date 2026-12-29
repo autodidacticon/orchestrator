@@ -150,6 +150,7 @@ describe('durable publishing record', () => {
 class DyingVerifier extends GitVerifierBackend {
   land: 'checking' | 'verified' | 'publishing' | undefined;
   hang = false;
+  parked = false;
   override async run(job: VerifierJob, ctx: VerifierContext): Promise<VerifierOutcome> {
     if (this.hang) {
       ctx.progress({ status: 'checking', expectedHead: job.baseSha });
@@ -160,6 +161,7 @@ class DyingVerifier extends GitVerifierBackend {
     const out = await super.run(job, ctx);
     if (out.kind !== 'published') throw new Error(`expected a publication, got ${out.kind}`);
     ctx.progress(status === 'publishing' ? { status } : { status, squashSha: undefined });
+    this.parked = true;
     return new Promise(() => undefined);
   }
 }
@@ -200,7 +202,7 @@ describe('recovery looks on origin before declaring a commit lost', () => {
     const verifier = dyingVerifier(o.dir, o.repo);
     verifier.land = 'publishing';
     h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit, scope: ["src/api/**"] }', verifier, dir: o.dir, repo: o.repo, config: pushOn(o.origin) });
-    await h.waitFor(() => h!.store.listJobs({ taskId: 'T1' })[0]?.status === 'publishing' && launchCommits(o.origin, h!.store.listJobs({ taskId: 'T1' })[0]!.launchId).length === 1, 30_000);
+    await h.waitFor(() => h!.store.listJobs({ taskId: 'T1' })[0]?.status === 'publishing' && verifier.parked && launchCommits(o.origin, h!.store.listJobs({ taskId: 'T1' })[0]!.launchId).length === 1, 30_000);
     await h.store.durable();
     verifier.land = undefined;
 
@@ -216,7 +218,7 @@ describe('recovery looks on origin before declaring a commit lost', () => {
     const verifier = dyingVerifier(o.dir, o.repo);
     verifier.land = 'publishing';
     h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: commitAndSubmit, scope: ["src/api/**"] }', verifier, dir: o.dir, repo: o.repo });
-    await h.waitFor(() => h!.store.listJobs({ taskId: 'T1' })[0]?.status === 'publishing' && launchCommits(o.repo, h!.store.listJobs({ taskId: 'T1' })[0]!.launchId).length === 1, 30_000);
+    await h.waitFor(() => h!.store.listJobs({ taskId: 'T1' })[0]?.status === 'publishing' && verifier.parked && launchCommits(o.repo, h!.store.listJobs({ taskId: 'T1' })[0]!.launchId).length === 1, 30_000);
     await h.store.durable();
     verifier.land = undefined;
 

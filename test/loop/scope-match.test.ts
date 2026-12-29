@@ -74,6 +74,13 @@ describe('scope glob matching', () => {
     expect(inScopeGlob('src/web/c.ts', 'src/{**,api}/b.ts')).toBe(false);
     expect(inScopeGlob('src/a/bsuffix', 'src/{**,api}suffix')).toBe(false);
     expect(inScopeGlob('src/xsuffix', 'src/{**,api}suffix')).toBe(true);
+    expect(inScopeGlob('src/ab.ts', 'src/{**,api}/b.ts')).toBe(false);
+    const both = 'src/{**,api}{/b.ts,/c.ts}';
+    expect(inScopeGlob('src/x/y/b.ts', both)).toBe(true);
+    expect(inScopeGlob('src/c.ts', both)).toBe(true);
+    expect(inScopeGlob('src/api/b.ts', both)).toBe(true);
+    expect(inScopeGlob('src/x/d.ts', both)).toBe(false);
+    expect(inScopeGlob('src/xb.ts', both)).toBe(false);
     expect(inScopeGlob('src/a/x.ts', 'src/{a,[}]}/x.ts')).toBe(true);
     expect(inScopeGlob('src/}/x.ts', 'src/{a,[}]}/x.ts')).toBe(true);
     expect(inScopeGlob('src/b/x.ts', 'src/{a,[}]}/x.ts')).toBe(false);
@@ -94,6 +101,13 @@ describe('scope glob matching', () => {
     const wide = `{${Array.from({ length: 150_000 }, (_, i) => `d${i}`).join(',')}}/x.ts`;
     expect(inScopeGlob('d149999/x.ts', wide)).toBe(true);
     expect(inScopeGlob('d150000/x.ts', wide)).toBe(false);
+    const globstars = `src/{${'**,'.repeat(50_000)}api}/x.ts`;
+    expect(inScopeGlob('src/p/q/x.ts', globstars)).toBe(true);
+    expect(inScopeGlob('src/x.ts', globstars)).toBe(true);
+    expect(inScopeGlob('src/px.ts', globstars)).toBe(false);
+    const wideTails = `{${'**,'.repeat(20_000)}api}{${Array.from({ length: 20_000 }, (_, i) => `/d${i}`).join(',')}}`;
+    expect(inScopeGlob('p/q/d19999', wideTails)).toBe(true);
+    expect(inScopeGlob('p/q/e', wideTails)).toBe(false);
   }, 30_000);
 
   it('compiles a long run of unclosed brackets in linear time', () => {
