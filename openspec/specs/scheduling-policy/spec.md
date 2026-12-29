@@ -133,3 +133,10 @@ When `scheduling.scopes` is disabled, nothing SHALL be deferred.
 #### Scenario: Overlapping tasks admitted together
 - **WHEN** `scheduling.scopes` is false, capacity is free for all three, and A, B and E with overlapping scopes are ready
 - **THEN** A, B and E are all launched and the deferred list is empty
+
+### Requirement: Provider limit pools
+Launches that share a provider account or API limit SHALL draw from a named pool. A launch SHALL belong to the first pool of `limits.pools` whose `runners` and `models` lists it matches (an omitted list matches all), else to a pool named by its runner kind. A death diagnosed `providerLimit` SHALL mark its pool exhausted until the reset time the log named, else until `limits.defaultResetMs` (default 15 minutes) after the death; a later reset SHALL replace an earlier one and an earlier one SHALL NOT shorten a hold. The mark SHALL be durable and appended as a `pool.exhausted` event. Until the reset time admission SHALL NOT launch a task on the pool and a parked launch on it SHALL NOT be spawned. A held task SHALL take no capacity, defer no other task and spend no attempt, tasks on other pools SHALL be admitted as usual, and the daemon SHALL NOT count itself quiescent while a pool holds a task.
+
+#### Scenario: One pool is exhausted
+- **WHEN** a `claude-code` launch dies on a limit that resets in 90 seconds and a `codex` task is ready
+- **THEN** the `codex` task launches, no further `claude-code` task launches until 90 seconds have passed, and the held tasks launch at the next tick after that

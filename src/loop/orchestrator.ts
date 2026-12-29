@@ -11,13 +11,14 @@ import { remoteBrief } from '../launch/launch.js';
 import { scrubCarry } from '../brief/lost.js';
 import { checkSubmission, optionalFullSha, remoteSealedSha } from '../agent/seal.js';
 import { crashPoint } from '../crash.js';
-import { checkCommandForTask, commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, type RunnerAccess, storeDurabilityWarning } from '../config.js';
+import { checkCommandForTask, commitPolicyOfKind, type Config, DEFAULT_CONTENDED_RETRIES, DEFAULT_GAP_AFTER_MS, DEFAULT_LIMIT_RESET_MS, DEFAULT_GAP_HOLD_MS, remoteAccessError, remoteVerifierError, RUNNER_ACCESSES, type RunnerAccess, storeDurabilityWarning } from '../config.js';
 import { type Gap, GapClock, noteIntervalMs } from '../health/gaps.js';
 import { classifyReload, type ReloadReason } from '../graph/diff.js';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
 import type { Graph, GraphNode, Id } from '../graph/model.js';
 import * as q from '../graph/query.js';
 import type { GraphSource } from '../graph/source.js';
+import { type ExhaustedPool, exhaustedPools, holdOf, markExhausted, poolOf } from '../limits/pools.js';
 import type { AgentRunner, RunnerFailure, TokenUsage, Usage } from '../runner/runner.js';
 import {
   type AttemptContext, failedWorkOf,
@@ -359,6 +360,11 @@ function withResolution(l: Launch): { profileResolution?: ProfileResolution } {
   return r ? { profileResolution: r } : {};
 }
 
+/** An exhausted pool with the count of tasks it holds back. */
+export interface LimitPoolReport extends ExhaustedPool {
+  held: number;
+}
+
 export interface StatusReport {
   finished: boolean;
   stalled: boolean;
@@ -449,6 +455,8 @@ export interface StatusReport {
   ownershipPending: Id[]; outOfScope: Array<{ taskId: Id; files: string[] }>;
   /** Candidates skipped by the scope filter in the last admission pass; empty while paused. See specs/operator-control "Status report: deferred candidates". */
   deferred: Deferral[];
+  /** Pools held by a provider limit until their reset; see `limitPools`. */
+  limitPools: LimitPoolReport[];
   /** The daemon's own life: quiescence, idle time, and the configured window. See specs/operator-control "Idle exit". */
   idle: { quiescent: boolean; idleMs: number; exitAfterMs: number };
   /** Live session attachments and the claimed launches each holds. See specs/operator-control "Session attachments". */
@@ -656,6 +664,8 @@ export class Orchestrator implements OrchestratorCore {
     if (this.effectiveMode() !== 'pull' && this.store.listLaunches({ status: 'claimable' }).length) return false;
     if (this.store.listJobs({ applied: false }).length) return false;
     if (this.pendingCascade()) return false;
+    // Tasks held by an exhausted pool start at its reset, so the daemon must still be there then.
+    if (this.limitPools().some((p) => p.held > 0)) return false;
     // A task waiting out a prepare retry will be launched by a tick, whatever its retryAt says. See specs/pull-runner "Prepare failure limit".
     if (this.config.prepareCommand !== undefined && pendingPrepareRetries(this).length) return false;
     return true;
@@ -1790,7 +1800,8 @@ export class Orchestrator implements OrchestratorCore {
       const uncharged =
         failure?.reason === 'startupContended' &&
         this.store.listEvents({ kind: 'launch.failed', taskId: launch.taskId }).filter((e) => e.payload?.['reason'] === 'startupContended' && e.payload['charged'] === false).length < allowance;
-      const payload = { ...(failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}) } : {}), charged: !uncharged };
+      const limited = failure?.reason === 'providerLimit' ? this.markLimitPool(launch, failure) : undefined;
+      const payload = { ...(failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}) } : {}), ...(limited ? { pool: limited.name, resetAt: limited.resetAt } : {}), charged: !uncharged && !limited };
       this.store.appendEvent({ kind: 'launch.failed', taskId: launch.taskId, launchId: launch.launchId, payload }, this.now());
       // A spawned launch that failed on login or model access gets proposals too; normal health handling still decides
       // the retry, and nothing is rerouted (task 2.4, design §7).
@@ -1798,11 +1809,53 @@ export class Orchestrator implements OrchestratorCore {
         const { alternatives, unmapped } = this.spawnAlternativesFor(launch.taskId);
         this.store.appendEvent({ kind: 'launch.runnerAlternatives', taskId: launch.taskId, launchId: launch.launchId, payload: { reason: failure.reason, runner: runnerOf(launch), model: launch.model, effort: launch.effort, alternatives, unmapped, applied: false } }, this.now());
       }
-      if (!uncharged) return this.fail(launch.taskId, reason, 'orchestrator', trigger);
-      // The `released` row leaves attempts unchanged; the next brief still names the contended death.
+      if (!uncharged && !limited) return this.fail(launch.taskId, reason, 'orchestrator', trigger);
+      // The `released` row leaves attempts unchanged; the next brief still names the death.
       const entry = this.entry(launch.taskId);
-      return this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', { carry: { ...(entry.carry ?? {}), priorFailure: reason } }, { reason: 'startupContended' });
+      return this.transition(launch.taskId, { kind: 'unstarted' }, 'orchestrator', 'released', { carry: { ...(entry.carry ?? {}), priorFailure: reason } }, { reason: failure?.reason ?? 'startupContended', ...(limited ? { pool: limited.name, resetAt: limited.resetAt } : {}) });
     });
+  }
+
+  /**
+   * Mark the pool of a launch that died on a provider limit exhausted until the reset its log named, else for
+   * `limits.defaultResetMs`. Appends `pool.exhausted`; the caller holds the store transaction.
+   * See specs/scheduling-policy "Provider limit pools".
+   */
+  private markLimitPool(launch: Launch, failure: RunnerFailure): ExhaustedPool {
+    const now = this.now();
+    const wait = this.config.limits.defaultResetMs ?? DEFAULT_LIMIT_RESET_MS;
+    const resetAt = failure.resetAt ?? now + (failure.resetAfterMs ?? wait);
+    const name = poolOf(this.config, runnerOf(launch), launch.model);
+    const pool = markExhausted(this.store, { name, resetAt, reason: failure.detail ?? 'provider limit', launchId: launch.launchId }, now);
+    this.store.appendEvent({ kind: 'pool.exhausted', taskId: launch.taskId, launchId: launch.launchId, payload: { pool: pool.name, resetAt: pool.resetAt, reason: pool.reason } }, now);
+    return pool;
+  }
+
+  /** The exhausted pool a launch on `runner` and `model` would draw from, when its reset is still ahead. */
+  limitHold(runner: RunnerKind, model: string | undefined): ExhaustedPool | undefined {
+    return holdOf(this.store, poolOf(this.config, runner, model), this.now());
+  }
+
+  /**
+   * Pools exhausted by a provider limit and not yet reset, each with the unstarted tasks and parked launches it holds.
+   * See specs/operator-control "Status report: limit pools".
+   */
+  limitPools(): LimitPoolReport[] {
+    const now = this.now();
+    const pools = exhaustedPools(this.store, now);
+    if (!pools.length || !this.hasGraph()) return pools.map((p) => ({ ...p, held: 0 }));
+    const held = new Map<string, number>();
+    const count = (runner: RunnerKind, model: string | undefined): void => {
+      const name = poolOf(this.config, runner, model);
+      held.set(name, (held.get(name) ?? 0) + 1);
+    };
+    for (const node of this.graph().nodes.values()) {
+      if (node.kind !== 'task' || this.entry(node.id).status.kind !== 'unstarted') continue;
+      const sel = this.selectionFor(node.id);
+      count(sel.runner, sel.model);
+    }
+    for (const l of this.store.listLaunches({ status: 'claimable' })) count(runnerOf(l), l.model);
+    return pools.map((p) => ({ ...p, held: held.get(p.name) ?? 0 }));
   }
 
   /** Read a spawned launch's usage from its runner and store it once. A claimed launch has no log: its worker posts usage instead. */
@@ -4122,6 +4175,7 @@ export class Orchestrator implements OrchestratorCore {
       outboxPending: this.store.countOutbox('pending'),
       trackerErrors: this.trackerErrors(),
       deferred: this.isPaused() ? [] : this._deferred,
+      limitPools: this.limitPools(),
       idle: { quiescent: this.quiescent(), idleMs: this.idleMs(), exitAfterMs: this.config.daemon.idleExitMs },
       attachments: this.attachments(),
       config: report.config,

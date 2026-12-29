@@ -43,6 +43,10 @@ export interface RunnerFailure {
   reason: string;
   /** The log line that shows it. */
   detail?: string;
+  /** For `providerLimit`: when the limit resets, as epoch milliseconds the log named. */
+  resetAt?: number;
+  /** For `providerLimit`: how long from the failure the log said to wait; `resetAt` wins when both are set. */
+  resetAfterMs?: number;
 }
 
 export interface AgentRunner {

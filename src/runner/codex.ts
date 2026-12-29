@@ -13,6 +13,7 @@ import type { CodexSandbox } from './selection.js';
 import { DEFAULT_CODEX_COMMAND } from './command.js';
 import { fixedSlots, logPath, SubprocessRunner, substitute, type SubprocessRunnerOptions } from './subprocess.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
+import { withProviderLimit } from '../limits/provider-limit.js';
 import { formatEnvFile, isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
 export { DEFAULT_CODEX_COMMAND };
@@ -169,7 +170,7 @@ export class CodexRunner extends SubprocessRunner {
   /** Why the launch ended without a report, from the same log; see `classifyCodexFailure`. */
   async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
     const text = await readFile(logPath(this.cxOpts.logDir, launch.launchId), 'utf8').catch(() => undefined);
-    return text === undefined ? undefined : classifyCodexFailure(text);
+    return text === undefined ? undefined : withProviderLimit(text, classifyCodexFailure(text));
   }
 }
 

@@ -279,6 +279,13 @@ The wait digest SHALL carry `profileHeld`: one entry `{ runner, missing, tasks }
 - **WHEN** no graph is loaded
 - **THEN** the digest's `profileHeld` is `[]`
 
+### Requirement: Wait digest: limitPools
+The wait digest SHALL carry `limitPools`: one entry `{ name, resetAt, held }` per pool held by a provider limit (scheduling-policy "Provider limit pools"), in the status report's order. It SHALL be an empty list when no pool is held and when no graph is loaded.
+
+#### Scenario: A held pool is in the digest
+- **WHEN** a launch's limit failure holds the `claude-code` pool until a reset time
+- **THEN** the digest's `limitPools` is `[{ name: "claude-code", resetAt, held }]`
+
 ### Requirement: Configure tool: endLive
 The `configure` tool SHALL take `endLive`, a boolean, and SHALL send it as `endLive: true` beside the patch to `PUT /v1/config`, never inside the patch, so it is neither folded with the runner arguments nor stored. The tool SHALL return the route's 409 with `wouldEnd` unchanged, as an error. The `start` tool SHALL NOT take `endLive`.
 

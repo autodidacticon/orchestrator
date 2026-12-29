@@ -8,6 +8,7 @@ import path from 'node:path';
 import type { Launch } from '../state/store.js';
 import { logPath, SubprocessRunner, type SubprocessRunnerOptions } from './subprocess.js';
 import type { RunnerFailure, SpawnResult, TokenUsage, Usage } from './runner.js';
+import { withProviderLimit } from '../limits/provider-limit.js';
 import { isAnnouncingShim, shimCommand, shimEnv, type ShimSpec } from './shim-command.js';
 
 export { DEFAULT_CLAUDE_COMMAND } from './command.js';
@@ -54,7 +55,7 @@ export class ClaudeCodeRunner extends SubprocessRunner {
   /** Why the launch ended without a report, when Claude's output names an auth, model, flag, or MCP error. */
   async readFailure(launch: Launch): Promise<RunnerFailure | undefined> {
     const text = await readFile(logPath(this.ccOpts.logDir, launch.launchId), 'utf8').catch(() => undefined);
-    return text === undefined ? undefined : classifyClaudeFailure(text);
+    return text === undefined ? undefined : withProviderLimit(text, classifyClaudeFailure(text));
   }
 }
 

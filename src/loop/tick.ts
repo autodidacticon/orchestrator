@@ -479,7 +479,12 @@ export async function admitAndLaunch(o: Orchestrator): Promise<void> {
       o.noteRunnerHold(id, o.selectionFor(id).runner, false);
       return false;
     })
-    .filter((id) => o.config.prepareCommand === undefined || prepareRetryDue(o.store, id, retryNow));
+    .filter((id) => o.config.prepareCommand === undefined || prepareRetryDue(o.store, id, retryNow))
+    // A task whose pool is exhausted takes no capacity and defers nothing until the pool's reset. See specs/scheduling-policy "Provider limit pools".
+    .filter((id) => {
+      const sel = o.selectionFor(id);
+      return !o.limitHold(sel.runner, sel.model);
+    });
   const admission = admit(resumables, candidates, {
     graph: g,
     overlay,
@@ -586,6 +591,7 @@ export async function spawnDueLaunches(o: Orchestrator): Promise<void> {
     if (o.now() - (listed.claimableAt ?? listed.createdAt) < window) continue;
     // A parked launch whose runner is confirmed missing stays claimable: the daemon's spawn would fail and spend an
     // attempt, while a worker that claims it runs its own CLI. See docs/spawn-runner-availability.md.
+    if (o.limitHold(runnerOf(listed), listed.model)) continue;
     if (o.runnerMissing(runnerOf(listed))) {
       o.noteRunnerHold(listed.taskId, runnerOf(listed), true);
       continue;

@@ -2103,3 +2103,10 @@ The viewer SHALL support zoom and status filtering in every layout. Switching la
 - **AND** Tree and Horizontal show all paths to matches while Folder shows one shortest path per match
 - **AND** the viewer shows the match count or an empty result with a clear filter action
 - **AND** choosing All statuses restores the previously expanded branches
+
+### Requirement: Status report: limit pools
+The status report SHALL carry `limitPools`: one entry `{ name, resetAt, reason, launchId?, held }` per pool whose reset time is still ahead, soonest reset first, where `held` counts the unstarted tasks and parked launches that would draw from it. It SHALL be an empty list when no pool is exhausted.
+
+#### Scenario: A pool is held
+- **WHEN** a limit failure marks `claude-code` exhausted for 60 seconds with two tasks unstarted
+- **THEN** `limitPools` is `[{ name: "claude-code", resetAt, reason, launchId, held: 2 }]`, and `[]` after the reset time
