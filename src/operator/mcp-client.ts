@@ -43,6 +43,7 @@ export function digestSatisfies(digest: Record<string, unknown>, until: Until | 
         digest['stalled'] === true ||
         Boolean(digest['pausedReason']) ||
         digest['outboxReady'] === true ||
+        digest['trackerRefreshDue'] === true ||
         DECISION_LISTS.some((key) => Array.isArray(digest[key]) && digest[key].length > 0)
       );
     case 'question':
@@ -333,7 +334,7 @@ export class OperatorClient {
       digest = (r.body['digest'] as Record<string, unknown>) ?? {};
       let matched = digestSatisfies(digest, opts.until, collected.length);
       const decisions = actionable ? JSON.stringify([digest['stalled'], digest['pausedReason'], ...DECISION_LISTS.map((key) => digest[key])]) : undefined;
-      if (actionable && shown === decisions && !collected.length && !digest['finished'] && !digest['outboxReady']) matched = false;
+      if (actionable && shown === decisions && !collected.length && !digest['finished'] && !digest['outboxReady'] && !digest['trackerRefreshDue']) matched = false;
       if (matched || Date.now() >= deadline) {
         if (decisions !== undefined) this.lastActionable = { repo: bound, seq, decisions };
         if (opts.compact && actionable) {
@@ -343,6 +344,8 @@ export class OperatorClient {
             'stalled',
             'pausedReason',
             'outboxReady',
+            'trackerRefreshDue',
+            'trackerReadAt',
             'trackerAnswersFromComments',
             'stallRoots',
             'completed',

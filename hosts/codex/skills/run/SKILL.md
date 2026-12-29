@@ -54,7 +54,7 @@ The bounded timeout is below the server's `tool_timeout_sec`.
 
 On every return, including completion, check the latest digest. When `outboxReady` is true,
 drain effects before acting on the digest. If `trackerAnswersFromComments` is true and a
-question is open, relay eligible answers.
+question is open, relay eligible answers. When `trackerRefreshDue` is true, refresh the tracker (section 2d).
 
 Follow [tracker synchronization](references/tracker.md)
 for these cases and tracker errors.

@@ -22,6 +22,7 @@
  *   orchestrator-ctl nudge <task> <message>
  *   orchestrator-ctl logs <task> [--launch <n>]
  *   orchestrator-ctl outbox [--after <id>] [--limit <n>]
+ *   orchestrator-ctl tracker-refreshed
  *   orchestrator-ctl ack <id> [--result <json>] [--error <text>]
  * The daemon URL comes from --url, ORCH_URL, or the store under --data-dir. For `config`, --data-dir shared|launch
  * is the opencode.dataDir leaf, not a store location; with --url or ORCH_URL any other value is refused.
@@ -156,6 +157,7 @@ export const USAGE = `orchestrator-ctl: operate a running orchestrator.
   orchestrator-ctl logs <task> [--launch <n>]
   orchestrator-ctl outbox [--after <id>] [--limit <n>]   pending tracker effects and the policy
   orchestrator-ctl ack <id> [--result <json>] [--error <text>]   acknowledge (or, with --error, reject) an effect
+  orchestrator-ctl tracker-refreshed            a due tracker refresh found nothing newer than the last read
 
 The daemon is found by --url, ORCH_URL, the run directory of --repo or the
 current repository (ORCH_HOME, default ~/.orchestrator), or --data-dir.
@@ -484,6 +486,8 @@ export async function runCli(argv: string[]): Promise<CliResult> {
       if (values.error !== undefined) return call(base, 'POST', `/v1/outbox/${a}/nack`, { error: values.error });
       return call(base, 'POST', `/v1/outbox/${a}/ack`, { result: values.result ? (JSON.parse(values.result) as unknown) : {} });
     }
+    case 'tracker-refreshed':
+      return call(base, 'POST', '/v1/tracker/refreshed', {});
     case 'tick':
       return call(base, 'POST', '/v1/tick');
     default:

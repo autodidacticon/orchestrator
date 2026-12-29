@@ -1,0 +1,15 @@
+## 1. Daemon
+
+- [x] 1.1 Add `tracker.refreshMs` and report it in the tracker policy.
+- [x] 1.2 Keep the tracker read time in `src/tracker/refresh.ts`; an import that names the tracker, accepted or refused, and `POST /v1/tracker/refreshed` move it.
+- [x] 1.3 Report `trackerRefreshDue` and `trackerReadAt` in the wait digest while due, keep both in the compact digest, and wake an actionable wait.
+- [x] 1.4 Add `reasonCodes` to the import answer.
+- [x] 1.5 Add the `tracker_refreshed` tool and `orchestrator-ctl tracker-refreshed`.
+
+## 2. Hosts
+
+- [x] 2.1 Add the refresh step to the Claude Code, Codex, OpenCode and Antigravity run skills and pin them in the host tests.
+
+## 3. Tests
+
+- [x] 3.1 Slice tests: default off, due after the interval, wake, done without import, closed blocker releases dependents, refused reload names `depsChangedStarted` and restarts the interval.

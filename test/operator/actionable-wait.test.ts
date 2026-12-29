@@ -135,3 +135,14 @@ it('the compact actionable wait keeps limitPools beside the other digest facts',
   const r = await client.wait(undefined, { compact: true, until: 'actionable', timeoutMs: 1 });
   expect(r.body['digest']).toEqual({ limitPools: pools });
 });
+
+// Source: GitHub issue #289: a due refresh wakes an actionable wait and stays in the compact digest; a quiet digest without it adds nothing.
+it('wakes on trackerRefreshDue, keeps it with its read time in a compact digest, and adds nothing when it is absent', async () => {
+  const client = new OperatorClient({ env: {} });
+  const call = vi.spyOn(client, 'call');
+  call.mockResolvedValueOnce({ status: 200, body: { seq: 7, events: [], digest: { trackerRefreshDue: true, trackerReadAt: 1_700_000_000_000 } } });
+  expect((await client.wait('repo', { afterSeq: 7, until: 'actionable', compact: true })).body).toMatchObject({ matched: true, digest: { trackerRefreshDue: true, trackerReadAt: 1_700_000_000_000 } });
+  call.mockResolvedValueOnce({ status: 200, body: { seq: 8, events: [], digest: { openQuestions: [], blocked: [] } } });
+  const quiet = await client.wait('repo', { afterSeq: 7, until: 'actionable', compact: true, timeoutMs: 0 });
+  expect(quiet.body['digest']).toEqual({});
+});

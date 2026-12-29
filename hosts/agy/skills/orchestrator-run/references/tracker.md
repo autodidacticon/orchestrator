@@ -98,3 +98,14 @@ comment that you have not relayed before; send it with `answer`, passing the com
 you never relay it twice. If the daemon answers 403, the author is not in `digest.trackerAnswerAuthors`: the comment is not relayed, and you tell the user once, with the author and the comment's link, that they may relay it by hand with `answer` (no `author`) or add the author to `tracker.answerAuthors`; remember its id like a relayed one, and do not mention that comment again in later progress updates or your final summary. If the daemon answers 409, the task is no longer waiting or blocked
 (someone answered first): tell the user and do not retry. Answers typed in this session still
 work; the first answer wins.
+
+### 2d. Refresh the tracker
+
+When the digest has `trackerRefreshDue: true` (`tracker.refreshMs` is set and has passed on the daemon's clock since the last tracker read; the digest's `trackerReadAt` is that read's time in milliseconds), re-read the tracker once, then act on the digest:
+
+1. Read only each issue's id and last-updated time for the run's root and its descendants (GitHub: `gh issue list --state all --json number,updatedAt`; Linear and Jira: the same fields through the session's tools). Convert to milliseconds and compare with `trackerReadAt`. An issue this session wrote to (an applied outbox effect or a relayed answer) counts only when its time is later than that write.
+2. When no issue is newer, call `tracker_refreshed` and stop: do not read the issues' bodies and do not call `import_issues`.
+3. Otherwise read the root as the `import` skill does and send it through `import_issues` with the `tracker` record the run was imported with (`policy.tracker`). The daemon applies a compatible reload as it does for any re-import: a closed external blocker releases its dependents, and an edited started task gets its `payloadChanged` notice.
+4. When the answer has `accepted: false`, the graph is unchanged. Compare its `reasonCodes` and `reasons` with the set you last reported: when they differ, tell the user once, naming each `reasonCodes` entry (for a new blocker on a started task, `depsChangedStarted`), and give the choices the stall rule offers (cancel the affected tasks first, then re-import; or edit the issues back). Report the same set only once, however many intervals pass. Never apply the change yourself.
+
+When `trackerRefreshDue` is absent, make no tracker read for this purpose.

@@ -232,7 +232,7 @@ Loop on `wait` with `afterSeq` set to the `seq` returned by the previous call (o
 first time). Use `until` to wait for what matters: `question` when there is nothing else to
 do, otherwise `any`. Each call returns within ninety seconds; call it again until the run
 ends. After each return: first drain the tracker outbox (section 2a), then relay comment
-answers (section 2b), then act on the digest:
+answers (section 2b), then refresh the tracker when the digest has `trackerRefreshDue` (section 2d), then act on the digest:
 
 - **openQuestions** non-empty: for each task, call `status` or `logs` only if you need
   context, then present the question to the user verbatim and wait for their reply. Send the
@@ -436,6 +436,17 @@ verification, reopened if done) and relaunched with a revision brief, and that t
 integration branch is never rewritten. Only after the user agrees call `reopen` with
 `cascade: true` and show the returned plan. If the refusal names a `publishing` task, wait a
 moment and retry.
+
+### 2d. Refresh the tracker
+
+When the digest has `trackerRefreshDue: true` (`tracker.refreshMs` is set and has passed on the daemon's clock since the last tracker read; the digest's `trackerReadAt` is that read's time in milliseconds), re-read the tracker once, then act on the digest:
+
+1. Read only each issue's id and last-updated time for the run's root and its descendants (GitHub: `gh issue list --state all --json number,updatedAt`; Linear and Jira: the same fields through the session's tools). Convert to milliseconds and compare with `trackerReadAt`. An issue this session wrote to (an applied outbox effect or a relayed answer) counts only when its time is later than that write.
+2. When no issue is newer, call `tracker_refreshed` and stop: do not read the issues' bodies and do not call `import_issues`.
+3. Otherwise read the root as the `import` skill does and send it through `import_issues` with the `tracker` record the run was imported with (`policy.tracker`). The daemon applies a compatible reload as it does for any re-import: a closed external blocker releases its dependents, and an edited started task gets its `payloadChanged` notice.
+4. When the answer has `accepted: false`, the graph is unchanged. Compare its `reasonCodes` and `reasons` with the set you last reported: when they differ, tell the user once, naming each `reasonCodes` entry (for a new blocker on a started task, `depsChangedStarted`), and give the choices the stall rule offers (cancel the affected tasks first, then re-import; or edit the issues back). Report the same set only once, however many intervals pass. Never apply the change yourself.
+
+When `trackerRefreshDue` is absent, make no tracker read for this purpose.
 
 ## 3. Pausing and stopping
 

@@ -381,6 +381,8 @@ export const configSchema = z.object({
       answersFromComments: z.boolean().default(true),
       /** Tracker identities whose comments may be relayed as answers; empty means the account recorded as `tracker.assignee`. */
       answerAuthors: z.array(z.string().trim().min(1)).default([]),
+      /** Daemon-clock time after the last tracker read when the wait digest reports a refresh as due; 0 never reports one. */
+      refreshMs: z.number().int().nonnegative().default(0),
     })
     .default({}),
   /** Admission order and the scope filter. See specs/scheduling-policy. */

@@ -543,7 +543,7 @@ export class Orchestrator implements OrchestratorCore {
   private readonly startedAt: number;
   private lastActivityAt: number;
   private inFlightRequests = 0;
-  private _graphRejected: { reasons: string[] } | undefined;
+  private _graphRejected: { reasons: string[]; codes?: string[] } | undefined;
   private readonly waiters = new Map<string, Waiter[]>();
   private verifierInFlight: Promise<void> | undefined;
   private wakeResolve: (() => void) | undefined;
@@ -813,7 +813,7 @@ export class Orchestrator implements OrchestratorCore {
     return this.graph().rev;
   }
 
-  graphRejected(): { reasons: string[] } | undefined {
+  graphRejected(): { reasons: string[]; codes?: string[] } | undefined {
     return this._graphRejected;
   }
 
@@ -1443,7 +1443,7 @@ export class Orchestrator implements OrchestratorCore {
     if (this._graph) {
       cls = classifyReload(this._graph, polled.graph, this.overlay());
       if (!cls.compatible) {
-        this._graphRejected = { reasons: cls.reasons.map((r: ReloadReason) => r.message) };
+        this._graphRejected = { reasons: cls.reasons.map((r: ReloadReason) => r.message), codes: [...new Set(cls.reasons.map((r: ReloadReason) => r.code))] };
         // A stored proposal stays rejected until sent again, across restarts. See specs/graph-import "Rejected proposal stays rejected".
         if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, this._graphRejected.reasons);
         this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: this._graphRejected.reasons } }, this.now());

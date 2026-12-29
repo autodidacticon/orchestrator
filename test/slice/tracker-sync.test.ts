@@ -9,8 +9,8 @@ afterEach(async () => {
   for (const h of open.splice(0)) await h.cleanup();
 });
 
-/** The list is left out unless a test names it, so the schema default is what the daemon runs with. */
-const trackerCfg = (over: Partial<Config['tracker']> = {}): Omit<Config['tracker'], 'answerAuthors'> & { answerAuthors?: string[] } => ({
+/** The list and the interval are left out unless a test names them, so the schema default is what the daemon runs with. */
+const trackerCfg = (over: Partial<Config['tracker']> = {}): Omit<Config['tracker'], 'answerAuthors' | 'refreshMs'> & { answerAuthors?: string[]; refreshMs?: number } => ({
   enabled: 'auto', maxAttempts: 3, parentInProgress: true, commentOnDone: false, commentOnFail: false, doneAt: 'integration', answersFromComments: true, ...over,
 });
 

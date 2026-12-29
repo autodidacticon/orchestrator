@@ -51,6 +51,7 @@ export function policyReport(config: Config, store: Store): Record<string, unkno
     commentOnFail: t.commentOnFail,
     answersFromComments: t.answersFromComments,
     answerAuthors: answerAuthorsOf(config, store),
+    refreshMs: t.refreshMs,
     maxAttempts: t.maxAttempts,
     runId: runIdOf(store),
     tracker: trackerOf(store),
