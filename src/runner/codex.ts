@@ -303,7 +303,8 @@ export function classifyCodexFailure(text: string): { reason: CodexFailureReason
   if (completed) return undefined;
   const fromStderr = named(stderr);
   if (fromStderr) return fromStderr;
-  const stderrLimit = started ? undefined : stderr.find((l) => LIMIT.test(l));
+  const lastStderr = stderr[stderr.length - 1];
+  const stderrLimit = started || lastStderr === undefined || !LIMIT.test(lastStderr) ? undefined : lastStderr;
   if (stderrLimit) return providerLimitOf(stderrLimit);
   const denied = stderr.find((l) => NOT_PERMITTED.test(l));
   if (denied) return { reason: 'sandboxDenied', detail: denied };

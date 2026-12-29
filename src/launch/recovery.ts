@@ -10,7 +10,7 @@ import { applyPendingCascade, recordTagPush, tagSafely } from '../loop/tick.js';
 import { scrubCarry } from '../brief/lost.js';
 import { readDestination } from '../runs/destination.js';
 import { holdClaims } from '../loop/schedule.js';
-import { remoteBrief, startLaunch } from './launch.js';
+import { remoteBrief, retireRecovered, startLaunch } from './launch.js';
 import type { AttemptContext } from '../state/status.js';
 import { accessOf, cachedContext, type Launch, type VerifierJob } from '../state/store.js';
 import { NO_CLAIM, verifyJobEnded } from '../verify/job.js';
@@ -113,8 +113,7 @@ export async function commitMissing(repo: string, sha: string): Promise<boolean>
  * See specs/crash-recovery "No brief names a lost ref".
  */
 function revokeRecovered(o: Orchestrator, launch: Launch): void {
-  o.store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: o.now(), endReason: `recovered from ${launch.status}` });
-  o.store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, o.now());
+  retireRecovered(o, launch);
 }
 
 export async function recover(o: Orchestrator): Promise<void> {
@@ -290,8 +289,8 @@ async function recoverNow(o: Orchestrator): Promise<void> {
       });
       continue;
     }
-    revokeRecovered(o, launch);
-    if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true });
+    if (owns) await startLaunch(o, launch.taskId, { sameAttempt: true, retire: launch });
+    else revokeRecovered(o, launch);
   }
 
   // Verifier jobs: in-flight states restart from queued; publishing is resolved by the backend's recovery hook.

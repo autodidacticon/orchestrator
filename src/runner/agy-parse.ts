@@ -289,6 +289,8 @@ export function classifyAgyFailure(text: string, exitCode?: number | null): Runn
         diagLines.push(res['error']);
         terminalDiag = res['error'];
         errorDetail ??= res['error'].slice(0, 240);
+      } else if (res['status'] !== 'ERROR') {
+        terminalDiag = undefined;
       }
     }
   }

@@ -6,7 +6,6 @@ import type { Config } from '../config.js';
 import type { Store } from '../state/store.js';
 import type { RunnerKind } from '../runner/selection.js';
 import type { ExecutionProfile } from '../runner/equivalence.js';
-import { coolingTasks } from '../loop/cooling.js';
 import { activeBinding, parseProfileField } from './negotiation.js';
 
 export interface Consumer {
@@ -44,7 +43,7 @@ export function destinationCapacity(store: Store, config: Config): number {
 export function dispatchSlots(o: Orchestrator): number {
   const capacity = destinationCapacity(o.store, o.effective().config);
   const now = o.now();
-  const cooling = coolingTasks(o);
+  const cooling = o.coolingTasks();
   const occupied = o.store.listLaunches({ status: ['claimable', 'live', 'launching'] })
     .filter(l => !cooling.has(l.taskId) && (l.status !== 'claimable' || activeBinding(l, now))).length;
   return Math.max(0, capacity - occupied);

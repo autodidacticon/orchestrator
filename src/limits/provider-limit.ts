@@ -54,16 +54,17 @@ export interface LimitFailure {
   resetAfterMs?: number;
 }
 
-/** The longest a single limit report may hold a pool; a reset further out is read as a malformed time. */
-export const MAX_LIMIT_HOLD_MS = 30 * 24 * 3_600_000;
+/** The latest time a `Date` can hold; a reset past it cannot be formatted. */
+const MAX_DATE_MS = 8.64e15;
 
 /**
  * When the pool a limit failure exhausted resets: the time the log or worker named when it lies ahead of `now` and
- * within `MAX_LIMIT_HOLD_MS`, else `now` plus `defaultMs`, so no report can store a time that breaks date formatting.
+ * is representable as a date, else `now` plus `defaultMs` clamped to the same bound.
  */
 export function limitResetAt(failure: Pick<LimitFailure, 'resetAt' | 'resetAfterMs'>, now: number, defaultMs: number): number {
   const named = failure.resetAt ?? (failure.resetAfterMs === undefined ? undefined : now + failure.resetAfterMs);
-  return named !== undefined && Number.isFinite(named) && named > now && named - now <= MAX_LIMIT_HOLD_MS ? Math.round(named) : now + defaultMs;
+  if (named !== undefined && Number.isFinite(named) && named > now && named <= MAX_DATE_MS) return Math.round(named);
+  return Math.min(now + defaultMs, MAX_DATE_MS);
 }
 
 /**

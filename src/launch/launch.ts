@@ -26,6 +26,13 @@ export function worktreePath(dataDir: string, launchId: string, root = path.join
 export interface StartLaunchOptions {
   /** Recovery relaunch of the same attempt: no transition, launches++ only. */
   sameAttempt?: boolean;
+  /** The interrupted row this relaunch replaces; it is retired in the transaction that creates its replacement. */
+  retire?: Launch;
+}
+
+export function retireRecovered(core: Pick<OrchestratorCore, 'store' | 'now'>, launch: Launch): void {
+  core.store.updateLaunch(launch.launchId, { status: 'revoked', endedAt: core.now(), endReason: `recovered from ${launch.status}` });
+  core.store.appendEvent({ kind: 'launch.revoked', taskId: launch.taskId, launchId: launch.launchId, payload: { from: launch.status } }, core.now());
 }
 
 /**
@@ -77,6 +84,7 @@ export async function prepareLaunch(core: OrchestratorCore, taskId: Id, opts: St
       commitPolicy,
       access,
     };
+    if (opts.retire) retireRecovered(core, opts.retire);
     store.createLaunch(row);
     if (opts.sameAttempt) {
       store.setEntry(taskId, { ...entry, launches: launchNo, lease, updatedAt: now });

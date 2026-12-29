@@ -55,7 +55,7 @@ import { pidAlive, SubprocessRunner } from '../runner/subprocess.js';
 import { MultiRunner } from '../runner/multi.js';
 import { DEFAULT_AVAILABILITY_TTL_MS, type ProbeInput, probeRunner, type RunnerAvailability, RunnerAvailabilityCache } from '../runner/availability.js';
 import { DEFAULT_CODEX_COMMAND, DEFAULT_OPENCODE_COMMAND } from '../runner/command.js';
-import { waitsForSlot } from './cooling.js';
+import { coolingTasks, waitsForSlot } from './cooling.js';
 import { runTick } from './tick.js';
 import { clearPrepareRetry, defaultPrepareRunner, pendingPrepareRetries, type PrepareJob, type PrepareRunner, startPrepareCommand, stopPrepareJobs } from '../launch/prepare.js';
 import { deriveEffects } from '../tracker/effects.js';
@@ -1855,6 +1855,14 @@ export class Orchestrator implements OrchestratorCore {
   launchHold(l: Launch, holds?: ReadonlyMap<string, ExhaustedPool>): ExhaustedPool | undefined {
     const target = negotiatedRecord(l)?.target;
     return this.limitHold(target ? (target.runner as RunnerKind) : runnerOf(l), target ? target.model : l.model, holds);
+  }
+
+  coolingTasks(): Set<Id> {
+    return coolingTasks(this);
+  }
+
+  waitsForSlot(launch: Launch): boolean {
+    return waitsForSlot(this, launch);
   }
 
   releaseHeldLaunch(launch: Launch): boolean {

@@ -186,6 +186,8 @@ describe('a pull worker that releases on a provider limit', () => {
     markExhausted(h.store, { name: 'claude-code', resetAt: h.now.value + 30_000, reason: 'usage limit reached' }, h.now.value);
     const preview = await h.orch.previewClaims({ workerId: 'w1' });
     expect(JSON.stringify(preview.body)).toContain('poolExhausted');
+    expect(preview.body['verdict']).toBe('standby');
+    expect(h.orch.status().workByKind['claude-code']?.verdict).toBe('standby');
   });
 });
 

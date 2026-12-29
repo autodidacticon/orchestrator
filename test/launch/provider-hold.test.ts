@@ -126,3 +126,29 @@ describe('recovery that crashes after the relaunch decision', () => {
     expect(second.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
   });
 });
+
+describe('recovery relaunch of an unheld pool that is interrupted before its replacement exists', () => {
+  it('keeps the interrupted row for the next recovery, which replaces it in one step', async () => {
+    const h = harness(graphOf(task('A')));
+    await h.orch.tick();
+    const l = h.launchOf('A');
+    h.store.updateLaunch(l.launchId, { status: 'launching', pid: undefined });
+    const reopen = async (): Promise<Orchestrator> => {
+      const o = new Orchestrator({ store: harnessStore(path.join(h.dir, 'store.sqlite')), config: h.orch.config, graphSource: h.source, runner: new MultiRunner(h.runners), workspace: h.workspace, verifier: h.verifier, clock: () => h.now.value });
+      await o.loadGraph();
+      return o;
+    };
+    const head = h.workspace.integrationHead.bind(h.workspace);
+    h.workspace.integrationHead = async () => {
+      throw new Error('crash while reading the integration head');
+    };
+    await expect(recover(await reopen())).rejects.toThrow('crash');
+    h.workspace.integrationHead = head;
+    expect(h.store.getLaunch(l.launchId)).toMatchObject({ status: 'launching' });
+    const second = await reopen();
+    await recover(second);
+    expect(h.store.getLaunch(l.launchId)).toMatchObject({ status: 'revoked' });
+    expect(second.entry('A')).toMatchObject({ attempts: 0, status: { kind: 'running' } });
+    expect(second.store.listLaunches({ status: ['preparing', 'launching', 'live'] })).toHaveLength(1);
+  });
+});

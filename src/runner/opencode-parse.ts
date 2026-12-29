@@ -86,6 +86,8 @@ export function classifyOpenCodeFailure(text: string): { reason: OpenCodeFailure
         const command = nonEmpty(record(state['input'])?.['command']);
         rejected.push(`${String(part['tool'] ?? 'tool')}${command ? ` (${command})` : ''}: ${error}`);
       }
+    } else if (o['type'] === 'step_start') {
+      terminal = undefined;
     } else if (o['type'] === 'step_finish' && part?.['reason'] === 'stop') {
       completed = true;
       terminal = undefined;

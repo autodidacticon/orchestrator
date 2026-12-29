@@ -107,6 +107,21 @@ describe('only the terminal diagnostic is a provider limit', () => {
   });
 });
 
+describe('a limit the run continued past is not terminal', () => {
+  it('OpenCode: a 429 followed by a new step and an exit with no error', () => {
+    const log = ['{"type":"error","error":{"name":"APIError","data":{"message":"Rate limit reached. Please try again in 20s"}}}', '{"type":"step_start","part":{}}'].join('\n');
+    expect(classifyOpenCodeFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('agy: a quota error followed by a successful result', () => {
+    const log = ['{"event":"error","message":"RESOURCE_EXHAUSTED: quota exceeded, retry after 30 seconds"}', '{"event":"result","result":{"status":"OK","num_turns":2}}'].join('\n');
+    expect(classifyAgyFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+  it('Codex: a pre-turn plain 429 followed by a different fatal line', () => {
+    const log = ['Rate limit exceeded, retrying in 2s', 'fatal: could not read the config'].join('\n');
+    expect(classifyCodexFailure(log)).not.toMatchObject({ reason: 'providerLimit' });
+  });
+});
+
 describe('a worker-reported limit is validated before it is stored', () => {
   it('rejects an empty or mistyped release object', () => {
     for (const raw of [{}, [], 'rate limit', 7, null, { detail: '   ' }, { resetAt: 'soon' }, { resetAfterMs: -5 }, { resetAt: Number.NaN }]) {
@@ -117,13 +132,14 @@ describe('a worker-reported limit is validated before it is stored', () => {
     expect(limitFailureOf({ detail: 'quota exceeded' })).toMatchObject({ reason: 'providerLimit', detail: 'quota exceeded' });
     expect(limitFailureOf({ resetAfterMs: 5000 })).toMatchObject({ reason: 'providerLimit', resetAfterMs: 5000 });
   });
-  it('falls back to the default hold for a reset in the past, beyond 30 days, or that overflows a date', () => {
+  it('keeps a far provider reset, and falls back to a representable default for a past, overflowing or non-finite one', () => {
     const now = 1_800_000_000_000;
     const day = 86_400_000;
     expect(limitResetAt({ resetAt: now + 60_000 }, now, 900_000)).toBe(now + 60_000);
+    expect(limitResetAt({ resetAfterMs: 90 * day }, now, 900_000)).toBe(now + 90 * day);
     expect(limitResetAt({ resetAt: now - 1 }, now, 900_000)).toBe(now + 900_000);
-    expect(limitResetAt({ resetAfterMs: 31 * day }, now, 900_000)).toBe(now + 900_000);
     expect(limitResetAt({ resetAt: 8.64e15 + 1 }, now, 900_000)).toBe(now + 900_000);
-    expect(new Date(limitResetAt({ resetAfterMs: Number.MAX_VALUE }, now, 900_000)).toISOString()).toBe(new Date(now + 900_000).toISOString());
+    expect(limitResetAt({ resetAfterMs: Number.MAX_VALUE }, now, 900_000)).toBe(now + 900_000);
+    expect(new Date(limitResetAt({}, now, 9e15)).toISOString()).toBe(new Date(8.64e15).toISOString());
   });
 });
