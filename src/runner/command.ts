@@ -95,12 +95,13 @@ export function shellWord(word: string): ShellWord {
 const SHELL_SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
 
 /**
- * A single and a double quote as `printf` writes them, for a `${...}` word in double quotes or a here document: bash 3.2
- * reads a quote character there as the start of a quoted string and dash reads it as itself, and no escape means the same
- * to both.
+ * `c` as `printf` writes it, for a `${...}` word in double quotes or a here document, where no escape means the same to
+ * bash 3.2 and dash: bash reads a quote character there as the start of a quoted string and dash reads it as itself, and
+ * bash keeps the backslash of `\}`, the escape a `}` needs there not to end the word.
  */
-const PRINTED_SINGLE_QUOTE = '$(printf \\\\047)';
-const PRINTED_DOUBLE_QUOTE = '$(printf \\\\042)';
+function printed(c: string): string {
+  return `$(printf \\\\${c.charCodeAt(0).toString(8).padStart(3, '0')})`;
+}
 
 /** `word` escaped for the quotes it stands in, then for each backquoted command around it, which removes one backslash before a backslash, a backquote and `$`. */
 function fillWord(word: string, { quote, backquotes }: SlotContext): string {
@@ -120,10 +121,10 @@ function fillWord(word: string, { quote, backquotes }: SlotContext): string {
       filled = word.replace(/[\\$`]/g, '\\$&');
       break;
     case 'double-parameter':
-      filled = word.replace(/[\\"$`']/g, (c) => (c === "'" ? PRINTED_SINGLE_QUOTE : `\\${c}`));
+      filled = word.replace(/[\\"$`'}]/g, (c) => ("'}".includes(c) ? printed(c) : `\\${c}`));
       break;
     case 'heredoc-parameter':
-      filled = word.replace(/[\\$`'"]/g, (c) => (c === "'" ? PRINTED_SINGLE_QUOTE : c === '"' ? PRINTED_DOUBLE_QUOTE : `\\${c}`));
+      filled = word.replace(/[\\$`'"}]/g, (c) => ("'\"}".includes(c) ? printed(c) : `\\${c}`));
       break;
     case 'heredoc-literal':
       filled = word;
@@ -147,7 +148,7 @@ function fillWord(word: string, { quote, backquotes }: SlotContext): string {
  * single-quoted unless every character is shell-safe (so an ordinary path composes exactly as before); inside double
  * quotes a backslash, `"`, `$` and a backquote are escaped; inside single quotes each `'` closes, escapes and reopens the
  * quote; in a here document body a backslash, `$` and a backquote are escaped, or nothing when its delimiter is quoted;
- * in a `${...}` word inside double quotes or a here document a quote character is also written by `printf`; inside a
+ * in a `${...}` word inside double quotes or a here document a quote character and `}` are also written by `printf`; inside a
  * backquoted command each of those escapes is escaped once more. In a comment or a
  * here document's delimiter, which the shell matches as text on both of its lines, the value is pasted as written, as
  * every value is in a template the parser reads as neither POSIX sh nor bash. A template may therefore write

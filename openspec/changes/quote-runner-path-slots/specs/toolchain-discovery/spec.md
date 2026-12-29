@@ -24,8 +24,8 @@ Every runner template's path slots (`{brief}`, `{briefJson}`, `{mcpConfig}`, `{w
 - **THEN** the composed command is the template with the paths pasted in as written
 
 #### Scenario: Slot in a parameter default
-- **WHEN** a template writes `${UNSET:-{worktree}}`, `"${UNSET:-{worktree}}"` or a here document line `${UNSET:-{worktree}}`, with `UNSET` unset, for a worktree whose path holds a space, a single and a double quote
-- **THEN** each argument, and the here document line, is the path exactly under macOS `/bin/sh` and dash
+- **WHEN** a template writes `${OVERRIDE:-{worktree}}`, `"${OVERRIDE:-{worktree}}"` or a here document line `${OVERRIDE:-{worktree}}`, for a worktree whose path holds a space, a single and a double quote and a `}`
+- **THEN** each argument, and the here document line, is the path exactly with `OVERRIDE` unset and `OVERRIDE`'s value with it set, under macOS `/bin/sh` and dash
 
 #### Scenario: Template neither shell parses
 - **WHEN** a template is not valid POSIX sh or bash, such as `prog "{worktree}" {worktree} (`

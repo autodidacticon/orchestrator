@@ -15,4 +15,4 @@
 - [x] 2.4 Tests of here document delimiter slots, `<<''`, a delimiter continued onto the next line, and command substitutions holding a case pattern, a comment or a here document
 - [x] 2.5 Tests of cases that use `case` and `esac` as words, an empty case, and arithmetic holding a shift across a line break
 - [x] 2.6 Tests of a quoted command substitution inside another, redirections to and from a file named `case`, a `#` in a parameter default, text that is not ASCII, bash-only syntax and a template neither shell reads
-- [x] 2.7 Tests of slots in a `${...}` default bare, in double quotes, in single quotes inside double quotes and in a here document, and of a slot in `$'...'`, under `/bin/sh` and dash
+- [x] 2.7 Tests of slots in a `${...}` default bare, in double quotes, in single quotes inside double quotes and in a here document, with its variable unset and set and a path holding `}`, and of a slot in `$'...'`, under `/bin/sh` and dash

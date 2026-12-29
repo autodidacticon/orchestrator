@@ -113,9 +113,9 @@ describe('runner command composition', () => {
  * What `/bin/sh -c` hands the command's program: each argument, and what it reads on stdin. A shell function of the
  * program's name stands in for it, so the words are the shell's own parse of the composed command.
  */
-function shellArgs(cmd: string, cwd: string, shell = '/bin/sh'): { args: string[]; stdin: string } {
+function shellArgs(cmd: string, cwd: string, shell = '/bin/sh', env: Readonly<Record<string, string>> = {}): { args: string[]; stdin: string } {
   const program = /^(?:#[^\n]*\n)*(\S+)/.exec(cmd)![1]!;
-  const out = execFileSync(shell, ['-c', `${program}() { printf '%s\\000' "$@"; printf 'STDIN='; cat; }\n${cmd}`], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const out = execFileSync(shell, ['-c', `${program}() { printf '%s\\000' "$@"; printf 'STDIN='; cat; }\n${cmd}`], { cwd, env: { ...process.env, ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   const parts = out.split('\0');
   return { args: parts.slice(0, -1), stdin: parts.at(-1)!.replace(/^STDIN=/, '') };
 }
@@ -255,23 +255,25 @@ describe('path slots reach the shell as one word', () => {
     }
   });
 
-  it('a slot after a `#` in a parameter default or a here document whose delimiter continues on the next line, in a parameter default bare, quoted or in a here document, in a here document body closed by a delimiter holding a slot, unquoted in a quoted command substitution, or after text that is not ASCII, gets the quotes the shell reads there', () => {
+  it('a slot after a `#` in a parameter default or a here document whose delimiter continues on the next line, in a parameter default bare, quoted or in a here document with its variable unset or set, in a here document body closed by a delimiter holding a slot, unquoted in a quoted command substitution, or after text that is not ASCII, gets the quotes the shell reads there', () => {
     const odd = path.join(dir, 'odd "dir" $HOME `id` back\\slash');
     const bothQuotes = path.join(odd, "owner's app");
-    for (const wt of [odd, bothQuotes]) {
+    const braces = path.join(bothQuotes, 'My } {x} Projects', 'L1');
+    for (const wt of [odd, bothQuotes, braces]) {
       mkdirSync(path.join(wt, '.orchestrator'), { recursive: true });
       writeFileSync(path.join(wt, '.orchestrator', 'brief.md'), 'the brief');
     }
-    const parameterSlots = 'prog ${UNSET:-{worktree}} "${UNSET:-{worktree}}" "${UNSET:-\'{worktree}\'}" "${UNSET:-"{worktree}"}" <<E\n${UNSET:-{worktree}} ${UNSET:-"{worktree}"} ${UNSET:-\'{worktree}\'}\nE';
+    const parameterSlots = 'prog ${OVERRIDE:-{worktree}} "${OVERRIDE:-{worktree}}" "${OVERRIDE:-\'{worktree}\'}" "${OVERRIDE:-"{worktree}"}" <<E\n${OVERRIDE:-{worktree}} ${OVERRIDE:-"{worktree}"} ${OVERRIDE:-\'{worktree}\'}\nE';
     const parameterDefault = 'prog >/dev/null ${LABEL:-release #1}; prog < "{brief}" "{worktree}" {worktree}';
     const continuedDelimiter = 'prog >/dev/null <<EO\\\nF\nbody "\nEOF\nprog < {brief} {worktree}';
     const notAscii = "# the agent's café ☕\nprog \"{worktree}\" {worktree} 'é {worktree}'";
     const delimiterSlot = 'prog {worktree} <<{tag}\n{worktree} costs \\$1\n{tag}';
     const strippedDelimiterSlot = 'prog {worktree} <<-{tag}\n\t{worktree} costs \\$1\n\t{tag}';
     for (const shell of ['/bin/sh', ...(existsSync('/bin/dash') ? ['/bin/dash'] : [])]) {
-      for (const wt of [worktree, odd, bothQuotes]) {
+      for (const wt of [worktree, odd, bothQuotes, braces]) {
         const slots = { ...fixedSlots({ ...launch, worktree: wt }), tag: shellWord('end$1') };
         expect(shellArgs(substitute(parameterSlots, slots), dir, shell)).toEqual({ args: [wt, wt, `'${wt}'`, wt], stdin: `${wt} ${wt} '${wt}'\n` });
+        expect(shellArgs(substitute(parameterSlots, slots), dir, shell, { OVERRIDE: 'set' })).toEqual({ args: ['set', 'set', 'set', 'set'], stdin: 'set set set\n' });
         expect(shellArgs(substitute(parameterDefault, slots), dir, shell)).toEqual({ args: [wt, wt], stdin: 'the brief' });
         expect(shellArgs(substitute(continuedDelimiter, slots), dir, shell)).toEqual({ args: [wt], stdin: 'the brief' });
         expect(shellArgs(substitute(delimiterSlot, slots), dir, shell)).toEqual({ args: [wt], stdin: `${wt} costs $1\n` });
