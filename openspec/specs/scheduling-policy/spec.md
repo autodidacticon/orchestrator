@@ -175,6 +175,10 @@ Every path that starts or hands out a launch SHALL decide the hold on the pool i
 - **WHEN** the consumer that was granted a first start repeats its begin or hands the grant back, naming the attempt id it sent with the first begin
 - **THEN** the repeat is told to spawn again and the handback returns the unused grant uncharged, while a begin or handback with another attempt id changes nothing
 
+#### Scenario: A verified limit when status cannot show ownership
+- **WHEN** a pull worker's agent exits on a verified provider limit and status shows its task running with no launch listed for it
+- **THEN** the worker sends the scoped limit release and the daemon records it only for the launch that worker holds, while any other exit leaves a successor launch alone
+
 #### Scenario: A preview names the hold
 - **WHEN** a worker previews claims while the pool of a parked launch's target is exhausted
 - **THEN** the launch is listed as incompatible with reason `poolExhausted`, as a claim would refuse it

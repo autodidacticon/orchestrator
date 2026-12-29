@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { markExhausted } from '../../src/limits/index.js';
-import { makeSlice, type SliceHarness } from './harness.js';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { gitIn, makeRepo, makeSlice, type SliceHarness } from './harness.js';
 
 // See specs/scheduling-policy "Provider limit pools": a remote worker's typed provider-limit release is an uncharged outcome only with the launch's ownership proof.
 
@@ -139,5 +142,42 @@ describe('a first start withheld by a held pool', () => {
     const returned = await post(`/v1/launches/${launchId}/release`, { workerId: 'w1', reason: 'unconfirmed', unstarted: true, attempt: 'attempt-one-0001' }, { 'x-orch-launch-token': String(claim.body['token']) });
     expect(returned.status).toBe(200);
     expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+  });
+});
+
+describe('a remote-pool claim that fails on a provider limit', () => {
+  it('is granted over HTTP, started on its receipt, and released uncharged only with its launch proof, holding the pool', async () => {
+    const dir = realpathSync(mkdtempSync(path.join(tmpdir(), 'orch-limit-remote-')));
+    const repo = makeRepo(dir);
+    const bare = path.join(dir, 'origin.git');
+    gitIn(dir, 'clone', '-q', '--bare', repo, bare);
+    h = await makeSlice({
+      graph: `nodes:\n  - { id: T1, deps: [], description: d, acceptanceCriteria: [a] }\n`,
+      dir,
+      repo,
+      config: {
+        leaseTtlMs: 60_000,
+        apiBaseUrl: 'http://orchestrator.example:8080',
+        runner: { mode: 'pull', access: 'remote', claimWindowMs: 60_000 },
+        git: { pushIntegration: true, originUrl: bare, fetchIntervalMs: 0 },
+        health: { stuckAfterMs: 0, stuckFailAfterMs: 0, reportGraceMs: 0 },
+      } as never,
+    });
+    h.store.setKv('run.destination', JSON.stringify({ value: 'remote-pool', source: 'file' }));
+    await h.orch.tick();
+    const claim = await post('/v1/claims', { workerId: 'w-remote', access: 'remote', runner: 'claude-code', receiptKey: 'remote-receipt-key-0123456789' });
+    expect(claim.status).toBe(200);
+    const launchId = String(claim.body['launchId']);
+    const proof = { 'x-orch-launch-token': String(claim.body['token']) };
+    const begin = await post(`/v1/launches/${launchId}/dispatch-receipt`, { operation: 'begin', attempt: 'attempt-remote-0001' }, { authorization: `Bearer ${claim.body['token']}` });
+    expect(begin.body['action']).toBe('spawn');
+    expect(claim.body['access']).toBe('remote');
+    const limit = { detail: 'usage limit reached', resetAfterMs: 120_000 };
+    expect((await post(`/v1/launches/${launchId}/release`, { workerId: 'w-remote', reason: 'limit', limit })).status).toBe(403);
+    expect(h.orch.limitPools()).toEqual([]);
+    const accepted = await post(`/v1/launches/${launchId}/release`, { workerId: 'w-remote', reason: 'limit', limit }, proof);
+    expect(accepted.status).toBe(200);
+    expect(h.orch.entry('T1')).toMatchObject({ attempts: 0, status: { kind: 'unstarted' } });
+    expect(h.orch.limitPools()).toMatchObject([{ name: 'claude-code', held: 1 }]);
   });
 });

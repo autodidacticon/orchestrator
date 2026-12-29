@@ -84,6 +84,7 @@ export {
   noteEveryMs,
   OWNERSHIP_BACKOFF_MS,
   OWNERSHIP_READS,
+  ownershipDetail,
   ownershipOf,
   PACKAGE_NAME,
   packageModules,
@@ -345,6 +346,7 @@ export async function runWork(opts, mods) {
       const r = await release(c, reason, keep, limit);
       if (r.status === 200) return limit && r.body?.limit ? 'limited' : heldResult;
       if (own === 'held') return heldResult;
+      if (ownInfo.open) return goneResult;
       if (r.status === 409 && RELEASE_GONE_REASON.test(String(r.body?.reason ?? ''))) return goneResult;
       log(`${workerId}: ${c.taskId} launch ${c.launchId.slice(0, 8)} is unconfirmed: neither status nor the release could confirm who holds it; counted as a failure`);
       return 'unconfirmed';
@@ -354,7 +356,7 @@ export async function runWork(opts, mods) {
       if (own === 'gone') return result;
       return settle(`${kind} was terminated by the work loop: ${terminated.why}`, false, result, result);
     }
-    if (own === 'gone') return 'started';
+    if (own === 'gone' && !(ownInfo.open && failure?.reason === 'providerLimit')) return 'started';
     if (stopping) return settle(`the ${kind} work loop was stopped`, true, 'started', 'started');
     if (startFailed) {
       return settle(`${kind} failed to start${failure ? `: ${failure.reason}${failure.detail ? ` (${failure.detail})` : ''}` : ''}`, true, failure?.reason === 'startupContended' ? 'contended' : 'startFailed', 'started');

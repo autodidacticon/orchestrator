@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { markExhausted } from '../../src/limits/index.js';
-import { buildAliasRegistry, identifySource, referenceTargetCell } from '../../src/runner/coding-v1.js';
+import { buildAliasRegistry, identifySource, openWeightTargetCell, referenceTargetCell } from '../../src/runner/coding-v1.js';
 import { makeSlice, type SliceHarness } from './harness.js';
 
 // See specs/scheduling-policy "A held pool is enforced at every start boundary" and specs/operator-control "Status report: limit pools".
@@ -187,5 +187,30 @@ describe('a task whose negotiated destination is a held pool', () => {
     markExhausted(h.store, { name: own.runner, resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
     markExhausted(h.store, { name: 'cell', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
     expect(h.orch.routeHold('T1')).toMatchObject({ name: own.runner });
+  });
+
+  it('keeps a held preserved model open to the selected cell another replica can claim, and ignores cells no claim selects', async () => {
+    const kimi = 'openrouter/moonshotai/kimi-k3.1-pro';
+    const deepseek = 'openrouter/deepseek/deepseek-v4-pro-0813';
+    const route = { runner: 'opencode', servingProvider: 'openrouter', endpointPolicy: 'team-openrouter' };
+    const policy = {
+      mode: 'pull-equivalent',
+      allowedTargets: [{ ...route, provider: 'moonshotai' }, { ...route, provider: 'deepseek' }],
+      endpointPolicies: [{ id: 'team-openrouter', route: 'gateway', servingProvider: 'openrouter', endpoints: ['deepinfra'] }],
+      targets: [{ ...openWeightTargetCell('deepseek-v4-pro-0813', 'team-openrouter') }],
+    };
+    h = await makeSlice({
+      graph: G,
+      config: {
+        leaseTtlMs: 60_000,
+        limits: { pools: [{ name: 'kimi', runners: ['opencode'], models: [kimi] }, { name: 'deepseek', runners: ['opencode'], models: [deepseek] }] },
+        runner: { mode: 'pull', kind: 'opencode', claimWindowMs: 60_000, confirmProfile: false, opencode: { model: kimi, effort: 'high' }, profileEquivalence: policy as never },
+      } as never,
+    });
+    expect(h.orch.selectionFor('T1')).toMatchObject({ runner: 'opencode', model: kimi });
+    markExhausted(h.store, { name: 'kimi', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    expect(h.orch.routeHold('T1')).toBeUndefined();
+    markExhausted(h.store, { name: 'deepseek', resetAt: h.orch.now() + 60_000, reason: 'usage limit reached' }, h.orch.now());
+    expect(h.orch.routeHold('T1')).toMatchObject({ name: 'kimi' });
   });
 });

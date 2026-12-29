@@ -2,7 +2,7 @@
   "version": 1,
   "generated_at": "2026-12-13T04:50:03Z",
   "total_suppressed_instances": 2953,
-  "unique_fingerprints": 2929,
+  "unique_fingerprints": 2935,
   "fingerprints": {
     "001245d931e12c54": 1,
     "0015d5302f54ffdb": 1,
@@ -2932,6 +2932,12 @@
     "45d8e5197d973844": 1,
     "805cbb1c85878641": 1,
     "9f60f1dff75cea13": 1,
-    "d744a0fbdc0511cb": 1
+    "d744a0fbdc0511cb": 1,
+    "1557b27a56e6877a": 1,
+    "7677bf8e16ab9aa6": 1,
+    "9672597a4edf7999": 1,
+    "a73bec92ffac9a9e": 1,
+    "b3716b3f87692f55": 1,
+    "c85febd31cf3422c": 1
   }
 }

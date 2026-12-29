@@ -282,3 +282,15 @@ export function launchState(status: Record<string, unknown>, workerId: string, c
   const holds = workers.some((w) => w['id'] === workerId && w['launchId'] === claim.launchId);
   return holds && (has('running') || has('waiting')) ? 'held' : 'ended';
 }
+
+/**
+ * INVARIANT: a task still running or waiting with no live launch listed for it cannot show whether our launch ended or a
+ * daemon-spawned successor took over (the status lists only worker-held launches). It is not an end: a verified limit
+ * is settled through the scoped release, which the daemon refuses for a launch that is not this worker's.
+ */
+export function launchOwnershipOpen(status: Record<string, unknown>, claim: Pick<RemoteClaim, 'launchId' | 'taskId'>): boolean {
+  const by = (status['byStatus'] ?? {}) as Record<string, unknown>;
+  const active = ['running', 'waiting'].some((k) => Array.isArray(by[k]) && (by[k] as unknown[]).includes(claim.taskId));
+  const workers = Array.isArray(status['workers']) ? (status['workers'] as Array<Record<string, unknown>>) : [];
+  return active && !workers.some((w) => w['taskId'] === claim.taskId);
+}

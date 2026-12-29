@@ -20,7 +20,7 @@ import {
 } from '../runner/opencode.js';
 import { isAnnouncingShim, resolveShimStartupFailure, shimCommand, shimEnv, type ShimSpec } from '../runner/shim-command.js';
 import { FALLBACK_FILE, gitOut, ORCH_DIR, prepareClone } from './clone.js';
-import { composeAgentCommand, heartbeatEveryMs, launchState, launchStatusUsable, type RemoteClaim, type Schedule, startLoopHeartbeat, startOf } from './claim-plan.js';
+import { composeAgentCommand, heartbeatEveryMs, launchOwnershipOpen, launchState, launchStatusUsable, type RemoteClaim, type Schedule, startLoopHeartbeat, startOf } from './claim-plan.js';
 import type { ApiCall, ApiResult } from './http.js';
 import { runScriptedAgent } from './scripted.js';
 import { TailKeeper, type UsagePostBody, usagePostBody } from './usage.js';
@@ -370,11 +370,13 @@ async function workClaimed(
   let state: 'reported' | 'held' | 'ended' = 'ended';
   let statusBody: Record<string, unknown> | undefined;
   let read = false;
+  let open = false;
   try {
     const st = await call('GET', '/v1/status');
     if (st.status === 200 && launchStatusUsable(st.body, claim, s.workerId)) {
       statusBody = st.body;
       state = launchState(st.body, s.workerId, claim);
+      open = state === 'ended' && launchOwnershipOpen(st.body, claim);
       read = true;
     } else t.err(`worker ${s.workerId} status: ${st.status} ${JSON.stringify(st.body).slice(0, 200)}\n`);
   } catch (e) {
@@ -390,10 +392,10 @@ async function workClaimed(
     if (handed.answered) await postUsage(call, claim, usage, t);
     return handed.code;
   }
-  const failure = state === 'held' || !read ? classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, combined.text(), commandCode) : undefined;
+  const failure = state === 'held' || !read || open ? classifyRemoteLog(claim.binding?.target?.runner ?? claim.runner, combined.text(), commandCode) : undefined;
   const limit = failure?.reason === 'providerLimit' ? { detail: failure.detail, resetAt: failure.resetAt, resetAfterMs: failure.resetAfterMs } : undefined;
   // INVARIANT: an unreadable status is unknown ownership, not a lost launch; a verified limit is still settled through the scoped release, which the daemon refuses when the launch is no longer this worker's.
-  if (state === 'held' || (!read && limit)) {
+  if (state === 'held' || ((!read || open) && limit)) {
     const reason = state === 'held' ? heldReleaseReason(s, claim, run, statusBody, combined.text(), commandCode) : 'the agent exited on a provider limit';
     await release(call, s, claim, reason, t, limit);
   } else {

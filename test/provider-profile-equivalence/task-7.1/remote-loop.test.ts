@@ -65,6 +65,7 @@ interface Scenario {
   /** A status answer other than the usual 200 (the loop then cannot read who holds the launch). */
   statusCode?: number;
   emptyStatus?: boolean;
+  successorStatus?: boolean;
   receipt?: { status: number; body: Record<string, unknown> } | 'lost';
 }
 
@@ -150,6 +151,7 @@ async function runScenario(s: Scenario): Promise<Outcome> {
     if (route === '/v1/claims') return claims++ < (s.launches ?? 1) ? json(200, claim) : json(404, { ok: false });
     if (route === '/v1/status' && s.statusCode) return json(s.statusCode, { error: 'unavailable' });
     if (route === '/v1/status' && s.emptyStatus) return json(200, { workers: [], byStatus: {} });
+    if (route === '/v1/status' && s.successorStatus) return json(200, { workers: [], byStatus: { running: ['T1'], waiting: [], submitted: [], done: [] } });
     if (route === '/v1/status') return json(200, { byStatus: { running: ['T1'] }, workers: [{ id: 'w-1', launchId: 'L1', taskId: 'T1' }] });
     if (route.endsWith('/dispatch-receipt')) {
       begins.push(body);
@@ -275,6 +277,13 @@ describe('orchestrator-worker (runWorkerLoop): a verified provider limit when th
     const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, emptyStatus: true, template: limited });
     expect(o.releases).toHaveLength(1);
     expect(o.releases[0]!['limit']).toMatchObject({ resetAfterMs: 20_000 });
+  }, 60_000);
+  it('hands a verified limit to the daemon when the task runs with no launch listed for it, but sends nothing for another exit', async () => {
+    const limit = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, successorStatus: true, template: limited });
+    expect(limit.releases).toHaveLength(1);
+    expect(limit.releases[0]!['limit']).toMatchObject({ resetAfterMs: 20_000 });
+    const plain = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, successorStatus: true });
+    expect(plain.releases).toEqual([]);
   }, 60_000);
   it('sends nothing for an exit that is no limit', async () => {
     const o = await runScenario({ name: 'gateway-controlled-high', exact: true, material: null, statusCode: 503 });

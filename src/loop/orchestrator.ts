@@ -3016,7 +3016,8 @@ export class Orchestrator implements OrchestratorCore {
    * INVARIANT: with no replica inventory, the routes a portable task could run on are the ones the resolver's own rules
    * leave open: allowed routes its access and commit policy admit, the one rule that matches its source most
    * specifically on each (an ambiguous match is no route), then the same target-model and effort steps a claim takes;
-   * only a choice that needs a replica's inventory stays open among its candidates. A source the resolver cannot translate has no route but its own.
+   * a replica's inventory decides between the preserved
+   * model and the selected cell, so both stay open; an unselected cell never binds. A source the resolver cannot translate has no route but its own.
    */
   private knownRoutes(taskId: Id, source: { runner: string; model: string | undefined }): Array<{ runner: string; models: Array<string | undefined> }> {
     const policy = this.effective().profileEquivalence.value;
@@ -3031,20 +3032,20 @@ export class Orchestrator implements OrchestratorCore {
       const ruled = matchRule(policy.rules, cap, identity, route, registry.value);
       if (!ruled.ok) continue;
       const matched = ruled.rule && { id: ruled.rule.id, target: ruled.rule.target };
-      const target = targetModel(identity, route, policy.targets, matched ? { rule: matched } : {});
-      let models: Array<string | undefined>;
-      if (target.ok) {
+      const allowedAuthors = new Set(policy.allowedTargets.filter((c) => routeKey(routeOf(c)) === routeKey(route)).map((c) => c.provider));
+      const chosen = [targetModel(identity, route, policy.targets, matched ? { rule: matched } : {}), targetModel(identity, route, policy.targets, { ...(matched ? { rule: matched } : {}), inventoryModels: [] })];
+      const models: Array<string | undefined> = [];
+      for (const target of chosen) {
+        if (!target.ok || !allowedAuthors.has(target.value.author) || models.includes(target.value.model)) continue;
         const control = declaredControl(policy, registry.value, route, target.value.model, target.value.cell);
         const effort = control && mapEffort(cap.effort, { runner: route.runner, author: target.value.author, model: target.value.model, effortControl: control }, {
           allowLossyEffort: policy.allowLossyEffort,
           ...(ruled.rule ? { rule: { id: ruled.rule.id, ...(ruled.rule.target.effort !== undefined ? { effort: ruled.rule.target.effort } : {}), effortAction: ruled.rule.target.effortAction } } : {}),
           omissionSupported: true,
         });
-        if (effort && !effort.ok) continue;
-        models = [target.value.model];
-      } else if (target.reason === 'ambiguous-cell' && target.candidates?.length) {
-        models = target.candidates.map((c) => c.model);
-      } else continue;
+        if (!effort || effort.ok) models.push(target.value.model);
+      }
+      if (models.length === 0) continue;
       out.push({ runner: t.runner, models });
     }
     return out;
