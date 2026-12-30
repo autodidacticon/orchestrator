@@ -1460,17 +1460,64 @@ export class Orchestrator implements OrchestratorCore {
     return this.config.validateAt === 'ingest' ? this.ingestReasons(next) : [];
   }
 
-  private readonly adoptionHooks: Array<(rev: string) => void> = [];
-  private readonly adoptionGuards: Array<(rev: string) => string[]> = [];
+  private graphOverlay: ((content: string) => { content: string } | { conflict: string }) | undefined;
 
-  /** Registers a check that can refuse to adopt a revision, reported like any other refused reload. */
-  guardGraphAdoption(guard: (rev: string) => string[]): void {
-    this.adoptionGuards.push(guard);
+  /** Sets how the effective graph derives from the graph input on every load, so an approval is carried by the daemon's own record and the editable input is never rewritten to hold it. */
+  setGraphOverlay(overlay: (content: string) => { content: string } | { conflict: string }): void {
+    this.graphOverlay = overlay;
   }
 
-  /** Registers a decision that commits in the same transaction as the adopted snapshot, so no reader sees the new graph without it. A hook that throws refuses the adoption. */
-  onGraphAdopted(hook: (rev: string) => void): void {
-    this.adoptionHooks.push(hook);
+  /**
+   * Adopts the effective graph of `input` and commits a decision with it in one transaction, so no reader or scheduler sees
+   * the decision's dependency without the decision or the decision without its dependency. `before` runs first and records
+   * what the overlay reads; `after` receives the adopted revision. Nothing is committed, and the reasons are returned, when
+   * the effective graph is not a valid replacement.
+   */
+  adoptWithDecision(input: string, steps: { before: () => void; after: (rev: string) => void }): { adopted: true; rev: string } | { adopted: false; reasons: string[] } {
+    const previous = this._graph;
+    let graph: Graph | undefined;
+    let content = input;
+    let cls: ReloadClassification | undefined;
+    let reasons: string[] | undefined;
+    try {
+      this.store.transaction(() => {
+        steps.before();
+        const overlaid = this.graphOverlay ? this.graphOverlay(input) : { content: input };
+        if ('conflict' in overlaid) {
+          reasons = [overlaid.conflict];
+          throw new Error('refused');
+        }
+        content = overlaid.content;
+        try {
+          graph = parseGraph(content);
+        } catch (err) {
+          reasons = [err instanceof GraphValidationError ? err.message : String(err)];
+          throw err;
+        }
+        if (previous) {
+          cls = classifyReload(previous, graph, this.overlay());
+          if (!cls.compatible) {
+            reasons = cls.reasons.map((r: ReloadReason) => r.message);
+            throw new Error('refused');
+          }
+        }
+        if (this.config.validateAt === 'ingest') {
+          const ingest = this.ingestReasons(graph);
+          if (ingest.length) {
+            reasons = ingest;
+            throw new Error('refused');
+          }
+        }
+        if (previous && previous.rev !== graph.rev) for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
+        this.store.setSnapshot(graph.rev, content);
+        steps.after(graph.rev);
+      });
+    } catch (err) {
+      if (reasons) return { adopted: false, reasons };
+      throw err;
+    }
+    this.finishAdoption(graph!, cls);
+    return { adopted: true, rev: graph!.rev };
   }
 
   async loadGraph(): Promise<void> {
@@ -1489,6 +1536,17 @@ export class Orchestrator implements OrchestratorCore {
       return;
     }
     if (!polled) return;
+    if (this.graphOverlay) {
+      const overlaid = this.graphOverlay(polled.content);
+      if ('conflict' in overlaid) {
+        this._graphRejected = { reasons: [overlaid.conflict] };
+        if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, this._graphRejected.reasons);
+        this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: this._graphRejected.reasons } }, this.now());
+        return;
+      }
+      if (overlaid.content !== polled.content) polled = { ...polled, content: overlaid.content, graph: parseGraph(overlaid.content) };
+      if (this._graph && polled.graph.rev === this._graph.rev) return;
+    }
     let cls: ReloadClassification | undefined;
     if (this._graph) {
       cls = classifyReload(this._graph, polled.graph, this.overlay());
@@ -1511,31 +1569,17 @@ export class Orchestrator implements OrchestratorCore {
         return;
       }
     }
-    const guarded = this.adoptionGuards.flatMap((guard) => guard(polled!.graph.rev));
-    if (guarded.length) {
-      this._graphRejected = { reasons: guarded };
-      if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, guarded);
-      this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: guarded } }, this.now());
-      return;
-    }
     // Invalidate even acknowledged ownership on a revision change, including A -> B -> A
     // reloads before a tick. A content hash alone would resurrect A's old approval.
     const previous = this._graph;
     const adopted = polled;
-    try {
-      this.store.transaction(() => {
-        if (previous && previous.rev !== adopted.graph.rev) {
-          for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
-        }
-        this.store.setSnapshot(adopted.graph.rev, adopted.content);
-        for (const hook of this.adoptionHooks) hook(adopted.graph.rev);
-      });
-    } catch (err) {
-      this.graphSource.unpolled?.();
-      throw err;
-    }
-    this._graph = polled.graph;
-    this._graphRejected = undefined;
+    this.store.transaction(() => {
+      if (previous && previous.rev !== adopted.graph.rev) {
+        for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
+      }
+      this.store.setSnapshot(adopted.graph.rev, adopted.content);
+    });
+    this.finishAdoption(polled.graph, cls);
     if (!this.store.getKv('baselineHead')) {
       try {
         this.store.setKv('baselineHead', await this.workspace.integrationHead());
@@ -1543,7 +1587,12 @@ export class Orchestrator implements OrchestratorCore {
         this.log.warn('could not record baseline head', { err: String(err) });
       }
     }
-    this.store.appendEvent({ kind: 'graph.loaded', payload: { rev: polled.graph.rev } }, this.now());
+  }
+
+  private finishAdoption(graph: Graph, cls: ReloadClassification | undefined): void {
+    this._graph = graph;
+    this._graphRejected = undefined;
+    this.store.appendEvent({ kind: 'graph.loaded', payload: { rev: graph.rev } }, this.now());
     if (cls?.compatible) {
       // Milestones hold no work: a dependency edit resets a done or submitted one. See specs/task-graph "Reload compatibility".
       for (const m of cls.milestoneDepsChanged) this.resetMilestone(m, 'depsChanged');
@@ -1553,8 +1602,8 @@ export class Orchestrator implements OrchestratorCore {
           const e = this.entry(id);
           if ((e.status.kind !== 'running' && e.status.kind !== 'waiting') || !e.lease) continue;
           this.store.transaction(() => {
-            this.queueNotice(e.lease!.launchId, { kind: 'payloadChanged', rev: polled!.graph.rev });
-            this.store.appendEvent({ kind: 'graph.payloadChanged', taskId: id, launchId: e.lease!.launchId, payload: { rev: polled!.graph.rev } }, this.now());
+            this.queueNotice(e.lease!.launchId, { kind: 'payloadChanged', rev: graph.rev });
+            this.store.appendEvent({ kind: 'graph.payloadChanged', taskId: id, launchId: e.lease!.launchId, payload: { rev: graph.rev } }, this.now());
           });
         }
       }

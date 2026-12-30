@@ -219,7 +219,7 @@ describe('startup on a fresh clone', () => {
       return { status: r.status, body: (await r.json()) as Record<string, unknown> };
     };
     expect((await call('POST', '/v1/proposals/T1-p1/accept', {})).body).toMatchObject({ ok: true, nodeId: 'GH-7', unblocked: true });
-    const closed = readFileSync(h.graphPath, 'utf8').replace('done: false', 'done: true');
+    const closed = `${readFileSync(h.graphPath, 'utf8')}  - { id: GH-7, kind: external, issue: GH-7, done: true, deps: [] }\n`;
     expect((await call('PUT', '/v1/graph', { content: closed })).body).toMatchObject({ accepted: true });
     await h.orch.tick();
     const next = h.store.listLaunches({ taskId: 'T1' }).sort((a, b) => a.launchNo - b.launchNo).at(-1)!;

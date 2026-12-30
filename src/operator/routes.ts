@@ -18,7 +18,7 @@ import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
 import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
 import { REJECTED_STAMP_KEY } from '../graph/source.js';
-import { acceptDependency, allowGraphRev, approveAtAdoption, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, resolveApprovals, type GraphIo } from './dependency-edges.js';
+import { acceptDependency, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, type GraphIo } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -115,16 +115,15 @@ export function graphInStore(orch: Orchestrator): boolean {
 /**
  * Write the proposed graph, then reload at once. The caller validated the content. Under a Postgres store the document
  * goes to the store's proposed slot; otherwise the run's graph file is replaced atomically. A rejected document stays
- * where it was written and the accepted snapshot is unchanged. A dependency accept passes `recordImport` false: its import event commits with the approval.
+ * where it was written and the accepted snapshot is unchanged.
  */
-export async function writeGraphAndReload(orch: Orchestrator, content: string, recordImport = true): Promise<ApiResponse> {
+export async function writeGraphAndReload(orch: Orchestrator, content: string): Promise<ApiResponse> {
   const rev = parseGraph(content).rev;
   const record = (payload: Record<string, unknown>): void => {
-    if (recordImport) orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now());
+    orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now());
   };
   if (graphInStore(orch)) {
     const proposed = orch.store.setProposedGraph(rev, content);
-    allowGraphRev(orch, rev);
     record({ rev, slot: 'proposed', stamp: proposed.stamp });
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
@@ -136,7 +135,6 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string, r
   const tmp = `${target}.${process.pid}.tmp`;
   await writeFile(tmp, content, 'utf8');
   await rename(tmp, target);
-  allowGraphRev(orch, rev);
   record({ rev, path: target });
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
@@ -145,34 +143,6 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string, r
 }
 
 type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
-
-/** The graph document as stored: the file's text, or under Postgres the proposed slot and the rejected-stamp record exactly as kept. */
-async function graphText(orch: Orchestrator): Promise<string | undefined> {
-  if (graphInStore(orch)) return JSON.stringify({ proposed: orch.store.getKv(PROPOSED_GRAPH_KEY) ?? '', rejected: orch.store.getKv(REJECTED_STAMP_KEY) ?? '' });
-  return readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
-}
-
-/** Puts the graph document back exactly as `graphText` read it, an empty slot and a previously rejected stamp included, then reloads. */
-async function restoreGraphText(orch: Orchestrator, text: string | undefined, ifRev: string): Promise<void> {
-  if (graphInStore(orch)) {
-    if (orch.store.getProposedGraph()?.rev !== ifRev) return;
-    const kept = JSON.parse(text ?? '{}') as { proposed?: string; rejected?: string };
-    orch.store.setKv(PROPOSED_GRAPH_KEY, kept.proposed ?? '');
-    orch.store.setKv(REJECTED_STAMP_KEY, kept.rejected ?? '');
-  } else if (text === undefined) {
-    if ((await graphInputRev(orch)) !== ifRev) return;
-    await rm(orch.config.graphPath, { force: true });
-  } else {
-    const tmp = `${orch.config.graphPath}.${process.pid}.tmp`;
-    await writeFile(tmp, text, 'utf8');
-    if ((await graphInputRev(orch)) !== ifRev) {
-      await rm(tmp, { force: true });
-      return;
-    }
-    await rename(tmp, orch.config.graphPath);
-  }
-  await orch.loadGraph();
-}
 
 /** The run's proposed graph (the file, or the store's proposed slot under Postgres) as a node list; rebuilt from the active graph when there is none. */
 async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }> {
@@ -192,20 +162,13 @@ async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }>
   return { nodes };
 }
 
-async function graphInputRev(orch: Orchestrator): Promise<string | undefined> {
-  if (graphInStore(orch)) return orch.store.getProposedGraph()?.rev;
-  const text = await readFile(orch.config.graphPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
-    if (err.code === 'ENOENT') return undefined;
-    throw err;
-  });
-  try {
-    return text === undefined ? undefined : parseGraph(text).rev;
-  } catch {
-    return undefined;
-  }
+/** The graph input a load would read: the file, or under Postgres the proposed slot, or the active graph's document when there is none. */
+async function graphInput(orch: Orchestrator): Promise<string> {
+  const text = graphInStore(orch) ? orch.store.getProposedGraph()?.content : await readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
+  return text ?? orch.store.getSnapshot()?.content ?? '';
 }
 
-const graphIo: GraphIo = { read: readGraphFile, validate: validateGraphContent, write: (orch, content) => writeGraphAndReload(orch, content, false), snapshot: graphText, inputRev: graphInputRev, restore: restoreGraphText };
+const graphIo: GraphIo = { read: readGraphFile, validate: validateGraphContent, input: graphInput };
 
 /**
  * Accept a proposal: append its node to the graph file, join the proposer's gated
@@ -219,7 +182,6 @@ export async function acceptProposal(orch: Orchestrator, id: string, opts: { nod
   if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
   if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts, graphIo);
   return exclusiveGraphWrite(orch, async () => {
-    await resolveApprovals(orch, graphIo);
     const p = orch.store.getProposal(id);
     if (!p || p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p?.status ?? 'gone'}` } };
     const nodeId = opts.nodeId?.trim() || p.id;
@@ -305,7 +267,7 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
  * See specs/operator-control "API authentication".
  */
 export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, startScheduler?: () => Promise<void>): void {
-  approveAtAdoption(orch);
+  orch.setGraphOverlay((content) => carryAcceptedEdges(orch, content));
   registerGraphView(server, orch);
   server.addRoute('POST', /^\/v1\/run$/, async (req, body) => {
     const parsed = selectionSchema.safeParse(body);
@@ -636,7 +598,6 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     else if (Array.isArray(body['nodes'])) content = toYaml({ nodes: body['nodes'] });
     else return { status: 400, body: { error: 'content (string) or nodes (array) required' } };
     return exclusiveGraphWrite(orch, async () => {
-      await resolveApprovals(orch, graphIo);
       const carried = carryAcceptedEdges(orch, content);
       if ('conflict' in carried) return { status: 409, body: { error: carried.conflict } };
       const carriedContent = carried.content;
@@ -668,9 +629,6 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     const p = orch.store.getProposal(id as string);
     if (!p) return { status: 404, body: { error: `no proposal ${id}` } };
     if (p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p.status}` } };
-    await resolveApprovals(orch, graphIo);
-    const settled = orch.store.getProposal(p.id);
-    if (settled?.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${settled?.status ?? 'gone'}` } };
     const note = String(body['note'] ?? '').trim();
     if (!note) return { status: 409, body: { ok: false, reason: 'a note is required' } };
     orch.store.transaction(() => {

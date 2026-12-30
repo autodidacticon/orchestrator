@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -198,7 +198,8 @@ describe('a worker reports a found prerequisite', () => {
     await h.orch.tick();
     await prerequisite(h, h.launchOf('C'), { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-9' }, message: 'waits on GH-9' });
     await http(h, 'POST', '/v1/proposals/C-p1/accept', {});
-    const closed = readFileSync(h.graphPath, 'utf8').replace('done: false', 'done: true');
+    expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ kind: 'external', done: false });
+    const closed = `nodes:\n${node('C')}  - { id: GH-9, kind: external, issue: GH-9, done: true, deps: [] }\n`;
     await http(h, 'PUT', '/v1/graph', { content: closed });
     expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ done: true });
 
@@ -287,29 +288,119 @@ describe('a worker reports a found prerequisite', () => {
     expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
   }, 60_000);
 
-  describe('graph writes in flight', () => {
-    async function gatedAccept(h: SliceHarness) {
+  describe('the approval commits to the active graph and never rewrites the graph input', () => {
+    const graphSeen = async (h: SliceHarness) => ((await http(h, 'GET', '/v1/graph')).body['nodes'] as Array<{ id: string; deps: string[] }>).find((n) => n.id === 'A')!.deps;
+
+    async function blockedOnB(h: SliceHarness) {
       await h.orch.tick();
       await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
-      const real = h.orch.loadGraph.bind(h.orch);
+    }
+
+    it('leaves the input file byte for byte as it was while the graph, the decision and the release land together', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const before = readFileSync(h.graphPath, 'utf8');
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true, written: false });
+      expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
+      expect(await graphSeen(h)).toEqual(['B']);
+      expect(h.store.getSnapshot()?.content).toMatch(/deps:\n\s+- B/);
+      expect(h.store.getProposal('A-p1')).toMatchObject({ status: 'accepted', nodeId: 'B' });
+      expect(h.orch.entry('A').status.kind).toBe('unstarted');
+      expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
+    }, 60_000);
+
+    it('keeps an edit made to the input after the approval, and the approved edge with it, across loads and a restart', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
+      const edited = `${readFileSync(h.graphPath, 'utf8')}${node('F')}`;
+      writeFileSync(h.graphPath, edited);
+      await h.orch.loadGraph();
+      expect(h.orch.graph().nodes.has('F')).toBe(true);
+      expect(await graphSeen(h)).toEqual(['B']);
+      expect(readFileSync(h.graphPath, 'utf8')).toBe(edited);
+      await h.restart({ freshStore: true });
+      expect(h.orch.graph().nodes.has('F')).toBe(true);
+      expect(await graphSeen(h)).toEqual(['B']);
+      expect(h.orch.entry('A').status.kind).toBe('unstarted');
+      expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
+    }, 60_000);
+
+    it('a file read that finished before the decision cannot undo an approval or install a rejected draft, and a fresh write of the same bytes loads normally', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const staleRead = await h.orch.graphSource.poll(undefined);
+      expect(staleRead).toBeDefined();
+      const poll = vi.spyOn(h.orch.graphSource, 'poll');
+      await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
+      poll.mockResolvedValueOnce(staleRead);
+      await h.orch.loadGraph();
+      expect(await graphSeen(h)).toEqual(['B']);
+      expect(h.orch.entry('A').status.kind).toBe('unstarted');
+      poll.mockRestore();
+      writeFileSync(h.graphPath, readFileSync(h.graphPath, 'utf8'));
+      await h.orch.loadGraph();
+      expect(await graphSeen(h)).toEqual(['B']);
+    }, 60_000);
+
+    it('a file read that finished before a rejection installs no edge', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const staleRead = await h.orch.graphSource.poll(undefined);
+      const poll = vi.spyOn(h.orch.graphSource, 'poll');
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'no' })).status).toBe(200);
+      poll.mockResolvedValueOnce(staleRead);
+      await h.orch.loadGraph();
+      expect(await graphSeen(h)).toEqual([]);
+      expect(h.store.getProposal('A-p1')?.status).toBe('rejected');
+    }, 60_000);
+
+    it('shows no dependency before the accept: a load, a tick and a restart see the input without it', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      await h.orch.loadGraph();
+      await h.orch.tick();
+      await h.restart({ freshStore: true });
+      expect(await graphSeen(h)).toEqual([]);
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
+    }, 60_000);
+
+    it('commits nothing when the decision fails inside the transaction, and a retry then succeeds', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const snapshot = h.store.getSnapshot()!.content;
+      const spy = vi.spyOn(h.orch, 'unblock').mockImplementation(() => {
+        throw new Error('release failed');
+      });
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {}).catch(() => ({ status: 500 }))).status).toBe(500);
+      spy.mockRestore();
+      expect(h.store.getSnapshot()?.content).toBe(snapshot);
+      expect(await graphSeen(h)).toEqual([]);
+      expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
+      expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
+      expect(await graphSeen(h)).toEqual(['B']);
+    }, 60_000);
+
+    it('refuses a reject, a graph import, a manual unblock and a cancel while the decision is being made, then applies the one decision', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const before = readFileSync(h.graphPath, 'utf8');
+      const real = h.orch.stageDecision.bind(h.orch);
       let release!: () => void;
       const gate = new Promise<void>((r) => (release = r));
       let reached!: () => void;
-      const inWrite = new Promise<void>((r) => (reached = r));
-      vi.spyOn(h.orch, 'loadGraph').mockImplementation(async () => {
-        reached();
-        await gate;
-        return real();
-      });
+      const inDecision = new Promise<void>((r) => (reached = r));
+      vi.spyOn(h.orch, 'stageDecision').mockImplementation((task, run) =>
+        real(task, async () => {
+          reached();
+          await gate;
+          return run();
+        }),
+      );
       const accept = http(h, 'POST', '/v1/proposals/A-p1/accept', {});
-      await inWrite;
-      return { accept, release };
-    }
-
-    it('refuse a reject, a graph import, a manual unblock and a cancel while a dependency is being written, then apply the one decision', async () => {
-      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-      const before = readFileSync(h.graphPath, 'utf8');
-      const { accept, release } = await gatedAccept(h);
+      await inDecision;
       expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'no' })).status).toBe(409);
       expect((await http(h, 'PUT', '/v1/graph', { content: before })).status).toBe(409);
       expect(h.orch.unblock('A')).toMatchObject({ ok: false });
@@ -317,197 +408,24 @@ describe('a worker reports a found prerequisite', () => {
       expect(h.orch.answer('A', 'go on')).toMatchObject({ ok: false });
       release();
       expect((await accept).body).toMatchObject({ ok: true, unblocked: true });
-      expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual(['B']);
+      expect(await graphSeen(h)).toEqual(['B']);
       expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
       expect(h.orch.entry('A').status.kind).toBe('unstarted');
     }, 60_000);
 
-    it('restore the exact file and leave the proposal pending when the reload is refused after the write', async () => {
+    it('does not treat an edge that arrived by an ordinary import as the operator approving it', async () => {
       h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-      await h.orch.tick();
-      await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
-      const before = readFileSync(h.graphPath, 'utf8');
-      let calls = 0;
-      vi.spyOn(h.orch, 'loadGraph').mockImplementation(async () => {
-        if (calls++ === 0) h!.orch.restoreGraphRejection({ reasons: ['the candidate was refused'] });
-      });
-      const res = await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
-      expect(res.status).toBe(409);
-      expect(h.orch.graphRejected()).toBeUndefined();
-      expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
-      expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual([]);
+      await blockedOnB(h);
+      const imported = readFileSync(h.graphPath, 'utf8').replace('{ id: A, deps: []', '{ id: A, deps: [B]');
+      expect(imported).not.toBe(readFileSync(h.graphPath, 'utf8'));
+      expect((await http(h, 'PUT', '/v1/graph', { content: imported })).status).toBe(200);
+      expect(await graphSeen(h)).toEqual(['B']);
+      await h.restart({ freshStore: true });
       expect(h.store.getProposal('A-p1')?.status).toBe('pending');
       expect(h.orch.entry('A').status.kind).toBe('blocked');
-      expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'not wanted' })).body).toMatchObject({ ok: true, rejected: true });
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
     }, 60_000);
-
-    describe('when the approval is interrupted after the graph was written', () => {
-      const graphSeen = async (h: SliceHarness) => ((await http(h, 'GET', '/v1/graph')).body['nodes'] as Array<{ id: string; deps: string[] }>).find((n) => n.id === 'A')!.deps;
-
-      /** The decision fails inside the transaction that adopts the candidate, as a stop in the middle of it would: the candidate input is in place and nothing else changed. */
-      async function interrupted(h: SliceHarness, accept: Record<string, unknown> = {}, ref?: string) {
-        await h.orch.tick();
-        await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: ref ? { kind: 'issue', ref } : need('B'), message: 'needs it' });
-        const spy = vi.spyOn(h.store, 'updateProposal').mockImplementation(() => {
-          throw new Error('daemon stopped');
-        });
-        const res = await http(h, 'POST', '/v1/proposals/A-p1/accept', accept).catch(() => ({ status: 500, body: {} }));
-        spy.mockRestore();
-        expect(res.status).toBe(500);
-        expect(await graphSeen(h)).toEqual([]);
-        expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual([]);
-        expect(h.store.getSnapshot()?.content).not.toContain(ref ?? 'deps: [B]');
-        expect(h.store.getProposal('A-p1')?.status).toBe('pending');
-        expect(h.orch.entry('A').status.kind).toBe('blocked');
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
-      }
-
-      it('shows no dependency until the approval commits, and a reject then finds the proposal already approved', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        const res = await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'no' });
-        expect(res).toMatchObject({ status: 409, body: { reason: expect.stringContaining('accepted') } });
-        expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
-        expect(await graphSeen(h)).toEqual(['B']);
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
-      }, 60_000);
-
-      it('is finished before a second dependency accept writes, so the two never publish together', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        await prerequisite(h, h.launchOf('E'), { seq: 1, prerequisite: need('B'), message: 'E needs B too' });
-        expect((await http(h, 'POST', '/v1/proposals/E-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
-        expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
-        expect(h.store.getProposal('E-p1')?.status).toBe('accepted');
-        const graph = (await http(h, 'GET', '/v1/graph')).body['nodes'] as Array<{ id: string; deps: string[] }>;
-        expect(graph.find((n) => n.id === 'A')!.deps).toEqual(['B']);
-        expect(graph.find((n) => n.id === 'E')!.deps).toEqual(['B']);
-        const imports = h.store.listEvents({ kind: 'graph.imported' }).map((e) => e.payload?.['proposal']);
-        expect(imports).toEqual(['A-p1', 'E-p1']);
-      }, 60_000);
-
-      it('is finished before a follow-up accept writes', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        h.store.createProposal({ id: 'E-p1', taskId: 'E', launchId: 'L-E', status: 'pending', payload: { title: 'more', description: 'more work', acceptanceCriteria: ['done'] }, createdAt: 1 });
-        expect((await http(h, 'POST', '/v1/proposals/E-p1/accept', { nodeId: 'F' })).body).toMatchObject({ ok: true, nodeId: 'F' });
-        expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
-        expect(await graphSeen(h)).toEqual(['B']);
-        expect(h.orch.graph().nodes.has('F')).toBe(true);
-      }, 60_000);
-
-      it('is finished before a graph import writes, and the import carries the approved edge', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        expect((await http(h, 'PUT', '/v1/graph', { content: G })).status).toBe(200);
-        expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
-        expect(await graphSeen(h)).toEqual(['B']);
-      }, 60_000);
-
-      it('is not installed by a tick or a restart once the task moved on, before any proposal call', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        expect(h.orch.unblock('A')).toMatchObject({ ok: true });
-        await h.orch.tick();
-        expect(await graphSeen(h)).toEqual([]);
-        expect(h.orch.graphRejected()?.reasons.join(' ')).toContain('abandoned');
-        await h.restart({ freshStore: true });
-        expect(await graphSeen(h)).toEqual([]);
-        expect(h.store.getProposal('A-p1')?.status).toBe('pending');
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
-      }, 60_000);
-
-      it('keeps the restart guard when the graph file cannot be read during the cleanup', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        expect(h.orch.unblock('A')).toMatchObject({ ok: true });
-        chmodSync(h.graphPath, 0o000);
-        try {
-          const res = await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'moved on' }).catch(() => ({ status: 500, body: {} }));
-          expect(res.status).toBe(500);
-        } finally {
-          chmodSync(h.graphPath, 0o644);
-        }
-        expect(h.store.getKv('dependency.approving.A-p1')).toBeTruthy();
-        await h.restart({ freshStore: true });
-        expect(await graphSeen(h)).toEqual([]);
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
-      }, 60_000);
-
-      it('lets a reject through once a replacement graph took the candidate away while the task stayed blocked', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        const replacement = `nodes:\n${node('A', ', scope: ["src/**"]')}${node('E')}`;
-        writeFileSync(h.graphPath, replacement);
-        await h.orch.loadGraph();
-        expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'target gone' })).body).toMatchObject({ ok: true, rejected: true });
-      }, 60_000);
-
-      it('is adopted with its approval by the next daemon, once, and a later accept answers as a duplicate', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h);
-        await h.restart({ freshStore: true });
-        expect(h.store.getProposal('A-p1')).toMatchObject({ status: 'accepted', nodeId: 'B' });
-        expect(await graphSeen(h)).toEqual(['B']);
-        expect(h.orch.entry('A').status.kind).toBe('unstarted');
-        expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, duplicate: true });
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
-      }, 60_000);
-
-      it('is finished by a repeated accept, which keeps the node the first one chose for an outside issue', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await interrupted(h, { nodeId: 'OPS-9' }, 'GH-9');
-        const again = await http(h, 'POST', '/v1/proposals/A-p1/accept', { nodeId: 'OTHER-9' });
-        expect(again.body).toMatchObject({ ok: true, nodeId: 'OPS-9', unblocked: true });
-        expect([...h.orch.graph().nodes.keys()]).not.toContain('OTHER-9');
-        expect(await graphSeen(h)).toEqual(['OPS-9']);
-        expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
-      }, 60_000);
-
-      it('is taken back out of the input, and the proposal can be rejected, once the task was unblocked before the candidate was adopted', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        const before = readFileSync(h.graphPath, 'utf8');
-        await interrupted(h);
-        expect(readFileSync(h.graphPath, 'utf8')).not.toBe(before);
-        expect(h.orch.unblock('A')).toMatchObject({ ok: true });
-        expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).status).toBe(409);
-        expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
-        expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'moved on' })).body).toMatchObject({ ok: true, rejected: true });
-        await h.orch.loadGraph();
-        expect(await graphSeen(h)).toEqual([]);
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
-      }, 60_000);
-
-      it('does not treat an edge that arrived by an ordinary import as the operator approving it', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await h.orch.tick();
-        await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
-        const imported = readFileSync(h.graphPath, 'utf8').replace('{ id: A, deps: []', '{ id: A, deps: [B]');
-        expect(imported).not.toBe(readFileSync(h.graphPath, 'utf8'));
-        expect((await http(h, 'PUT', '/v1/graph', { content: imported })).status).toBe(200);
-        expect(await graphSeen(h)).toEqual(['B']);
-        await h.restart({ freshStore: true });
-        expect(h.store.getProposal('A-p1')?.status).toBe('pending');
-        expect(h.orch.entry('A').status.kind).toBe('blocked');
-        expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'not wanted' })).body).toMatchObject({ ok: true, rejected: true });
-        expect(h.orch.entry('A').status.kind).toBe('blocked');
-      }, 60_000);
-
-      it('commits the snapshot, the proposal and the release together: a release that fails refuses the adoption', async () => {
-        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
-        await h.orch.tick();
-        await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
-        const spy = vi.spyOn(h.orch, 'unblock').mockImplementation(() => {
-          throw new Error('release failed');
-        });
-        await http(h, 'POST', '/v1/proposals/A-p1/accept', {}).catch(() => undefined);
-        spy.mockRestore();
-        expect(await graphSeen(h)).toEqual([]);
-        expect(h.store.getProposal('A-p1')?.status).toBe('pending');
-        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
-      }, 60_000);
-    });
   });
 
   it('rejecting the edge leaves the task blocked and the graph unchanged', async () => {

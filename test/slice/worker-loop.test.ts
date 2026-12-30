@@ -111,7 +111,8 @@ describe('slice: the remote worker loop', () => {
     gitIn(clone, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
     expect(await h.orch.agentCall(first.launchId, first.token, 'prerequisite', { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'waits on GH-7', sealedSha })).toMatchObject({ status: 200, body: { accepted: true } });
     expect((await fetch(`${h.orch.apiBaseUrl}/v1/proposals/T1-p1/accept`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
-    writeFileSync(h.graphPath, readFileSync(h.graphPath, 'utf8').replace('done: false', 'done: true'));
+    const closed = `${readFileSync(h.graphPath, 'utf8').trimEnd()}\n  - { id: GH-7, kind: external, issue: GH-7, done: true, deps: [] }\n`;
+    expect((await fetch(`${h.orch.apiBaseUrl}/v1/graph`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: closed }) })).status).toBe(200);
     await h.orch.loadGraph();
     await h.orch.tick();
 
