@@ -380,6 +380,21 @@ describe('a worker reports a found prerequisite', () => {
         expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
       }, 60_000);
 
+      it('can be rejected once the task was cancelled or unblocked before the edge became active', async () => {
+        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+        await h.orch.tick();
+        await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
+        const spy = vi.spyOn(h.orch, 'loadGraph').mockImplementation(async () => {
+          throw new Error('daemon stopped');
+        });
+        await http(h, 'POST', '/v1/proposals/A-p1/accept', {}).catch(() => undefined);
+        spy.mockRestore();
+        expect(h.orch.unblock('A')).toMatchObject({ ok: true });
+        expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).status).toBe(409);
+        expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'moved on' })).body).toMatchObject({ ok: true, rejected: true });
+        expect(h.store.getProposal('A-p1')?.status).toBe('rejected');
+      }, 60_000);
+
       it('is finished by the next daemon at startup, once, and a later accept answers as a duplicate', async () => {
         h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
         await interrupted(h);

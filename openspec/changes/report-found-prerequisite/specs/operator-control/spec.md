@@ -58,3 +58,7 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 #### Scenario: An imported edge is not an approval
 - **WHEN** an ordinary graph import or tracker import adds the proposed edge while the task is blocked on the proposal
 - **THEN** the proposal stays pending and the task stays blocked until the operator accepts or rejects it
+
+#### Scenario: A cancelled or unblocked task retires an interrupted accept
+- **WHEN** an accept was interrupted before the edge became active and the task is then cancelled, answered or unblocked
+- **THEN** the recorded accept is retired, an accept answers 409 as stale, and the proposal can be rejected

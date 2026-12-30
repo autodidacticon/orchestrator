@@ -79,6 +79,7 @@ function staleReason(orch: Orchestrator, p: Proposal, edge: DependencyEdge): str
 export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: DependencyEdge, opts: { nodeId?: string }, io: GraphIo): Promise<ApiResponse> {
   return exclusiveGraphWrite(orch, async () => {
     const refuse = (reason: string, extra: Record<string, unknown> = {}): ApiResponse => ({ status: 409, body: { ok: false, reason, ...extra } });
+    approvalInterrupted(orch, p);
     const stale = staleReason(orch, p, edge);
     if (stale) return refuse(stale);
     const issue = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
@@ -173,9 +174,12 @@ function activeTarget(orch: Orchestrator, edge: DependencyEdge, target: string):
   return node?.kind === 'external' && (named !== undefined ? named === edge.prerequisite.ref : node.id === edge.prerequisite.ref) ? target : undefined;
 }
 
-/** Whether an accept of this proposal started and has neither finished nor been refused. */
-export function approvalInterrupted(orch: Orchestrator, proposalId: string): boolean {
-  return approvalIntent(orch, proposalId) !== undefined;
+/** Whether an accept of this proposal started and can still finish. A record whose task is no longer blocked on the proposal (cancelled, answered or unblocked since) has nothing left to commit and is retired. */
+export function approvalInterrupted(orch: Orchestrator, p: Proposal): boolean {
+  if (approvalIntent(orch, p.id) === undefined) return false;
+  if (p.edge && blockedOnProposal(orch, p, p.edge)) return true;
+  orch.store.setKv(intentKey(p.id), '');
+  return false;
 }
 
 /**

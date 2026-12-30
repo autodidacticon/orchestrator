@@ -20,6 +20,7 @@ import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand, tsxLoader } 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
 const fallbackAgent = path.resolve(here, '../agents/fallback-agent.ts');
+const checkpointAgent = path.resolve(here, '../agents/checkpoint-agent.ts');
 const resumeAgent = path.resolve(here, '../agents/resume-agent.ts');
 
 const harnesses: SliceHarness[] = [];
@@ -332,6 +333,42 @@ describe('slice: the remote worker loop', () => {
     expect(h.orch.entry('T1').status.kind).toBe('done');
     expect(lines(w.stdout(), 'report accepted')).toHaveLength(1);
   }, 120_000);
+
+  describe('a fallback submit after the shim kept a prerequisite checkpoint', () => {
+    async function run(mode: string) {
+      const f = fixture();
+      const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, config: remoteRun(f.bare) });
+      harnesses.push(h);
+      await h.orch.tick();
+      const w = startLoop(h, {
+        POD_NAME: 'w-1',
+        ORCH_WORKER_AGENT: 'command',
+        ORCH_WORKER_COMMAND: `${tsxCommand(checkpointAgent)} {briefJson} {taskId} {launchId}`,
+        ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
+        ORCH_WORKER_MAX_LAUNCHES: '1',
+        AGENT_MARKER: mode,
+        ORCH_RUNNER_ENV: 'AGENT_MARKER',
+      });
+      expect(await w.exited, w.stderr()).toBe(0);
+      const [launch] = h.store.listLaunches({ taskId: 'T1' });
+      const report = h.store.listEvents({ kind: 'agent.report', launchId: launch!.launchId });
+      const clone = cloneDirFor(path.join(f.dir, 'cache'), f.bare);
+      return { tip: gitIn(f.bare, 'rev-parse', `refs/heads/${launch!.branch}`).trim(), report, head: gitIn(clone, 'rev-parse', 'HEAD').trim(), kept: gitIn(clone, 'rev-parse', 'HEAD~1').trim() };
+    }
+
+    it('submits the kept commit and leaves the pushed tip alone when this launch has a record', async () => {
+      const r = await run('this');
+      expect(r.tip).toBe(r.kept);
+      expect(r.report[0]!.payload).toMatchObject({ kind: 'submit', sealedSha: r.kept });
+      expect(r.kept).not.toBe(r.head);
+    }, 120_000);
+
+    it.each(['other', 'none'])('pushes and submits the newest commit when the record is %s', async (mode) => {
+      const r = await run(mode);
+      expect(r.report[0]!.payload).toMatchObject({ kind: 'submit', sealedSha: r.head });
+      expect(r.tip).toBe(r.head);
+    }, 120_000);
+  });
 
   it('relays a fallback report.json the agent left, deletes it, and the task becomes submitted', async () => {
     const f = fixture();

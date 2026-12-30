@@ -649,7 +649,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     finishInterruptedApprovals(orch, { holdingLock: true });
     const current = orch.store.getProposal(p.id);
     if (current?.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${current?.status ?? 'gone'}` } };
-    if (approvalInterrupted(orch, p.id)) return { status: 409, body: { ok: false, reason: `an accept of proposal ${id} was interrupted; accept it again to finish it` } };
+    if (approvalInterrupted(orch, p)) return { status: 409, body: { ok: false, reason: `an accept of proposal ${id} was interrupted; accept it again to finish it` } };
     const note = String(body['note'] ?? '').trim();
     if (!note) return { status: 409, body: { ok: false, reason: 'a note is required' } };
     orch.store.transaction(() => {
