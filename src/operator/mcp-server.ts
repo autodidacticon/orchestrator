@@ -3,6 +3,7 @@
  * runs; every tool forwards to the daemon's HTTP routes. Never opens the store.
  */
 import { secretHash } from '../agent/auth.js';
+import { prerequisiteShape } from '../agent/contract.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
@@ -26,12 +27,12 @@ export const TOOL_NAMES = [
   'run', 'start', 'stop', 'status', 'runs', 'import_issues', 'import_graph', 'wait', 'review',
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
   'outbox', 'ack', 'tracker_refreshed', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal', 'accept_held', 'reject_held',
-  'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
+  'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_prerequisite', 'launch_inbox', 'launch_log',
   'configure', 'dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'attach_session', 'codex_ready_batch', 'codex_bootstrap', 'launch_bind_child', 'launch_usage',
 ] as const;
 
 /** The worker tools: a `repo` they are passed binds that call only and never moves the session repository. See specs/operator-mcp "Operator MCP server". */
-export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'codex_bootstrap', 'launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
+export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'codex_bootstrap', 'launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_prerequisite', 'launch_inbox', 'launch_log']);
 
 /** The limit keys: durable overrides that every reader follows on the next tick. See specs/operator-mcp "Configure and start tools: limit keys". */
 const limitMs = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -237,8 +238,16 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     async (a, c) =>
       guarded(async () => {
         let mapped;
+        const accepted = await c.call('GET', '/v1/proposals?status=accepted');
+        const carried = ((accepted.body['proposals'] as Array<{ kind?: string; nodeId?: string; edge?: { task: string; prerequisite: { kind: string; id?: string; ref?: string } } }> | undefined) ?? [])
+          .filter((p) => p.kind === 'dependency' && p.edge)
+          .flatMap((p) => {
+            const need = p.edge!.prerequisite;
+            const blocker = need.kind === 'task' ? need.id : need.ref;
+            return blocker ? [{ task: p.edge!.task, blocker, ...(need.kind === 'issue' && p.nodeId && p.nodeId !== need.ref ? { as: p.nodeId } : {}) }] : [];
+          });
         try {
-          mapped = mapIssues(a);
+          mapped = mapIssues(a, carried);
         } catch (err) {
           if (err instanceof ImportError) return { status: 400, body: { error: err.message, details: err.details } };
           throw err;
@@ -254,7 +263,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool(
     'wait',
     {
-      description: `Block until something happens. Returns events after afterSeq (default: now), the latest seq, and a digest (openQuestions, awaitingReview, finished, stalled, stuck, pausedReason, deferred: the count of ready tasks held back by scope overlap, limitPools: pools held by a provider limit, each { name, resetAt, held }, needsConfig: configuration keys still unresolved, with checkCommand meaning submitted work is held until configure sets it, outboxPending, outboxReady: an enabled tracker has a listable effect, trackerRefreshDue: tracker.refreshMs has passed since the last tracker read (with trackerReadAt), trackerEnabled, trackerAnswersFromComments, trackerErrors, profileHeld: per runner kind the tasks held by the profile hold, with the keys missing and the count of tasks, outOfScope: per task whose published diff left its declared scope, the files outside it (a report, never a hold), heldForAccept: present only while a green job is held because its diff modifies or deletes a verifier.protectedPaths file, per task its jobId, holdId and files (answer with accept_held or reject_held, passing the holdId), runnerUnavailable: requested spawn profiles whose runner is confirmed missing, with held and parked counts and proposed alternative selectors (none applied), workByKind: per runner kind { verdict, claimable, preparing, working } as in status). until: question | review | finished | stalled | actionable | any; actionable monitors spawn runs for operator decisions, pending tracker work or termination, omits routine events and advances seq over them. Read outbox only when outboxReady. Use any for detailed progress; any also returns on launch.stuck, launch.unstuck, and budget.exceeded. timeoutMs default ${WAIT_DEFAULT_MS}, cap ${WAIT_CAP_MS}. A milestone's submitted transition event comes cut like the review index (diffStat cut to review.statLines file lines, each closure summary cut to review.summaryChars with summaryLength, and an omitted list); the review tool holds the rest. Loop on this instead of polling status.`,
+      description: `Block until something happens. Returns events after afterSeq (default: now), the latest seq, and a digest (openQuestions, awaitingReview, finished, stalled, stuck, pausedReason, deferred: the count of ready tasks held back by scope overlap, limitPools: pools held by a provider limit, each { name, resetAt, held }, needsConfig: configuration keys still unresolved, with checkCommand meaning submitted work is held until configure sets it, outboxPending, outboxReady: an enabled tracker has a listable effect, trackerRefreshDue: tracker.refreshMs has passed since the last tracker read (with trackerReadAt, trackerImport and trackerAcceptedBlockers: the outside issues an operator accepted as a task's prerequisite, each { task, ref, node }, to read with the rest of the refresh), trackerEnabled, trackerAnswersFromComments, trackerErrors, profileHeld: per runner kind the tasks held by the profile hold, with the keys missing and the count of tasks, outOfScope: per task whose published diff left its declared scope, the files outside it (a report, never a hold), heldForAccept: present only while a green job is held because its diff modifies or deletes a verifier.protectedPaths file, per task its jobId, holdId and files (answer with accept_held or reject_held, passing the holdId), runnerUnavailable: requested spawn profiles whose runner is confirmed missing, with held and parked counts and proposed alternative selectors (none applied), workByKind: per runner kind { verdict, claimable, preparing, working } as in status). until: question | review | finished | stalled | actionable | any; actionable monitors spawn runs for operator decisions, pending tracker work or termination, omits routine events and advances seq over them. Read outbox only when outboxReady. Use any for detailed progress; any also returns on launch.stuck, launch.unstuck, and budget.exceeded. timeoutMs default ${WAIT_DEFAULT_MS}, cap ${WAIT_CAP_MS}. A milestone's submitted transition event comes cut like the review index (diffStat cut to review.statLines file lines, each closure summary cut to review.summaryChars with summaryLength, and an omitted list); the review tool holds the rest. Loop on this instead of polling status.`,
       inputSchema: { compact: z.boolean().optional().describe('For actionable waits, return only active decisions and the IDs completed at finish.'), afterSeq: z.number().int().nonnegative().optional(), timeoutMs: z.number().int().nonnegative().optional(), until: z.enum(['question', 'review', 'finished', 'stalled', 'actionable', 'any']).optional() },
     },
     async (a, c) => guarded(() => c.wait(a)),
@@ -303,13 +312,13 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     },
     async (a, c) => guarded(() => c.call('POST', `/v1/tasks/${encodeURIComponent(a.task)}/reopen`, { cascade: a.cascade ?? false })),
   );
-  tool('proposals', { description: 'Agent proposals for follow-up tasks: pending by default, or accepted, rejected, all.', inputSchema: { status: z.enum(['pending', 'accepted', 'rejected', 'all']).optional() } }, async (a, c) =>
+  tool('proposals', { description: 'Agent proposals: follow-up tasks, and kind dependency (a blocked task waiting on an existing task or outside issue, with its edge): pending by default, or accepted, rejected, all.', inputSchema: { status: z.enum(['pending', 'accepted', 'rejected', 'all']).optional() } }, async (a, c) =>
     guarded(() => c.call('GET', `/v1/proposals${a.status ? `?status=${a.status}` : ''}`)),
   );
   tool(
     'accept_proposal',
     {
-      description: 'Accept a proposal into the graph: appends a task depending on the proposer (and joins its gated milestone). nodeId: the tracker issue key when the session created one; payload: extra fields for the node.',
+      description: 'Accept a proposal into the graph: a follow-up appends a task depending on the proposer (and joins its gated milestone); nodeId is the tracker issue key when the session created one, payload extra fields for the node. A kind dependency proposal adds its edge to the blocked task, which then waits for the prerequisite and resumes: create no tracker issue for it.',
       inputSchema: { id: z.string(), nodeId: z.string().optional(), payload: z.record(z.unknown()).optional() },
     },
     async (a, c) => guarded(() => c.call('POST', `/v1/proposals/${encodeURIComponent(a.id)}/accept`, { nodeId: a.nodeId, payload: a.payload })),
@@ -520,7 +529,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
       ),
   );
   const scoped = { launchId: z.string(), token: z.string().optional().describe('Omit after native Codex bootstrap.') };
-  const forwardLaunch = async (c: RepoClient, hostThread: unknown, op: 'heartbeat' | 'report' | 'block' | 'log' | 'inbox', launchId: string, token: string | undefined, body: Record<string, unknown>, timeoutMs = 30_000) => {
+  const forwardLaunch = async (c: RepoClient, hostThread: unknown, op: 'heartbeat' | 'report' | 'block' | 'prerequisite' | 'log' | 'inbox', launchId: string, token: string | undefined, body: Record<string, unknown>, timeoutMs = 30_000) => {
     const child = threadIdSchema.safeParse(hostThread);
     if (token === undefined && !child.success) return { status: 403, body: { error: 'A bound Codex child or launch token is required.' } };
     const headers: Record<string, string> = token !== undefined ? { authorization: `Bearer ${token}` } :
@@ -579,6 +588,19 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
           throw err;
         }
       }),
+  );
+  tool(
+    'launch_prerequisite',
+    {
+      description:
+        'Worker: report that the claimed launch\'s task first needs another task or an outside issue, and stop. The work is kept (a remote launch needs sealedSha, the pushed branch tip, as launch_report does) and the dependency is proposed for the operator to accept. Not for a question (launch_block) or a follow-up (launch_report proposals).',
+      inputSchema: {
+        ...scoped,
+        ...prerequisiteShape,
+        sealedSha: z.string().optional().describe('Remote launch: the full sha of the launch branch tip pushed to origin. Ignored on a local launch.'),
+      },
+    },
+    async ({ launchId, token, ...body }, c, hostThread) => guarded(() => forwardLaunch(c, hostThread, 'prerequisite', launchId, token, body)),
   );
   tool('launch_inbox', { description: 'Worker: pending notices for a claimed launch (stuck, nudge, baseMoved, payloadChanged).', inputSchema: scoped }, async ({ launchId, token }, c, hostThread) =>
     guarded(() => forwardLaunch(c, hostThread, 'inbox', launchId, token, {})),

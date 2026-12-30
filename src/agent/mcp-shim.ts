@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * MCP façade: a stdio MCP server exposing the five agent operations as tools
+ * MCP façade: a stdio MCP server exposing the six agent operations as tools
  * and forwarding them to the daemon's HTTP API with the launch token from the
  * environment. Retries through daemon restarts for the retry window.
  *
@@ -12,9 +12,12 @@
  * loads or rejects the file itself.)
  */
 import { readFileSync } from 'node:fs';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { isEntrypoint } from '../entry.js';
 import { parseEnvFile } from '../runner/shim-command.js';
+import { PREREQUISITE_ACCEPTED_FILE, prerequisiteShape } from './contract.js';
 import { prepareRemoteSubmit } from './remote-submit.js';
 
 export interface ShimEnv {
@@ -125,7 +128,7 @@ export async function announceReady(env: ShimEnv, isClosed: () => boolean = () =
   return false;
 }
 
-export const TOOL_NAMES = ['heartbeat', 'report', 'block', 'inbox', 'log'] as const;
+export const TOOL_NAMES = ['heartbeat', 'report', 'block', 'prerequisite', 'inbox', 'log'] as const;
 
 /**
  * The report tool: forwarded as it is, except a remote submit, which is checked, pushed and sealed here first. A
@@ -133,12 +136,85 @@ export const TOOL_NAMES = ['heartbeat', 'report', 'block', 'inbox', 'log'] as co
  */
 export async function report(env: ShimEnv, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   if (!env.remote || args['kind'] !== 'submit') return forward(env, 'report', args);
+  const remote = env.remote;
+  return serialized(() => remoteSubmit({ ...env, remote }, args));
+}
+
+/**
+ * INVARIANT: one call at a time may probe, push and forward. A second terminal call that probed while the first was
+ * still unacknowledged could otherwise move the kept branch after the first report accepted it.
+ */
+let terminal: Promise<unknown> = Promise.resolve();
+function serialized<T>(run: () => Promise<T>): Promise<T> {
+  const next = terminal.then(run, run);
+  terminal = next.catch(() => undefined);
+  return next;
+}
+
+/** EXTERNAL: a daemon older than the probe authenticates, then reads it as a submit without `sealedSha` and answers 400 naming that field (src/agent/seal.ts); only that answer lets the push go ahead, never another 400 or an authentication, ownership or not-running refusal. */
+function isMissingSeal(res: { status: number; body: unknown }): boolean {
+  return res.status === 400 && (res.body as { field?: unknown } | undefined)?.field === 'sealedSha';
+}
+
+async function remoteSubmit(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  const replay = await forward(env, 'report', { ...args, replayOnly: true });
+  if (!isMissingSeal(replay) && (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement')) return replay;
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
   if (!prepared.ok) {
     const { ok: _ok, status, ...body } = prepared;
     return { status, body };
   }
   return forward(env, 'report', { ...args, sealedSha: prepared.sealedSha });
+}
+
+/** The prerequisite tool: a remote launch's work is checked, pushed and sealed here first, as for a submit; the daemon's answer is returned unchanged. A repeated call asks the daemon for its stored acknowledgement first, and only a live, authenticated launch with none stored is pushed for, so a retry or a stale report never moves the saved branch. */
+export async function prerequisite(env: ShimEnv, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  if (!env.remote) return forward(env, 'prerequisite', args);
+  const remote = env.remote;
+  return serialized(() => remotePrerequisite({ ...env, remote }, args));
+}
+
+async function remotePrerequisite(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  const replay = await forward(env, 'prerequisite', { ...args, replayOnly: true });
+  if (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement') return keepCheckpoint(env, replay);
+  const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
+  if (!prepared.ok) {
+    const { ok: _ok, status, ...body } = prepared;
+    return { status, body };
+  }
+  await recordCheckpoint(env.remote.worktree, env.launchId, prepared.sealedSha);
+  const res = await forward(env, 'prerequisite', { ...args, sealedSha: prepared.sealedSha });
+  if (refusedSeal(res)) await rm(path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE), { force: true });
+  return keepCheckpoint(env, res);
+}
+
+/** INVARIANT: the record is replaced by rename, so an exit path reading it never sees it empty, and rewriting the same commit changes nothing. */
+async function recordCheckpoint(worktree: string, launchId: string, sha: string): Promise<void> {
+  const file = path.join(worktree, '.git', PREREQUISITE_ACCEPTED_FILE);
+  const record = `${launchId} ${sha}\n`;
+  if ((await readFile(file, 'utf8').catch(() => undefined)) === record) return;
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, record);
+  await rename(tmp, file);
+}
+
+/** A definite refusal records nothing at the daemon: any 4xx, or the 503 of a seal whose origin could not be read. Other 5xx answers and lost replies stay unknown. */
+function refusedSeal(res: { status: number; body: unknown }): boolean {
+  if (res.status >= 400 && res.status < 500) return true;
+  const error = (res.body as { error?: unknown } | undefined)?.error;
+  return res.status === 503 && (error === 'originUnreachable' || error === 'originRefused');
+}
+
+/**
+ * INVARIANT: the marker is written before the prerequisite is sent and kept unless the daemon definitely refuses it, so a
+ * lost acknowledgement still protects a checkpoint the daemon may have accepted. It names the launch, so a later launch
+ * in the same clone is not bound by it. A replayed acknowledgement writes it too.
+ */
+async function keepCheckpoint(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, res: { status: number; body: unknown }): Promise<{ status: number; body: unknown }> {
+  const ack = res.body as { accepted?: unknown; sealedSha?: unknown } | undefined;
+  if (ack?.accepted !== true || typeof ack.sealedSha !== 'string') return res;
+  await recordCheckpoint(env.remote.worktree, env.launchId, ack.sealedSha);
+  return res;
 }
 
 export async function startShim(env: ShimEnv): Promise<void> {
@@ -190,6 +266,15 @@ export async function startShim(env: ShimEnv): Promise<void> {
     },
     async (args) => text(await forward({ ...env, retryWindowMs: Math.max(env.retryWindowMs, 24 * 3600_000) }, 'block', args)),
   );
+  server.registerTool(
+    'prerequisite',
+    {
+      description:
+        'Report that your task first needs another task or an outside issue, and stop. Your work so far is committed and kept; the task is blocked and frees its slot, and the dependency is proposed for the operator to accept, after which the task waits for it and then resumes from your branch. Use it only when the work cannot proceed without that; do not use it for a question (block) or a follow-up (report proposals). Needs a committed, clean worktree when you commit yourself. seq must increase per call.',
+      inputSchema: prerequisiteShape,
+    },
+    async (args) => text(await prerequisite(env, args)),
+  );
   server.registerTool('inbox', { description: 'Fetch pending notices from the orchestrator: stuck (no progress observed), nudge (a message from the operator), baseMoved (the integration branch advanced; head and files). Check after long steps.', inputSchema: {} }, async () => text(await forward(env, 'inbox', {}, 'GET')));
   server.registerTool('log', { description: 'Append a log line to the launch log.', inputSchema: { text: z.string(), seq: z.number().int().optional() } }, async (args) => text(await forward(env, 'log', args)));
 
@@ -232,7 +317,7 @@ export const USAGE = `orchestrator-mcp-shim: MCP façade for an agent launch.
 
   orchestrator-mcp-shim [--orch-env-file <path>]
 
-A stdio MCP server exposing heartbeat, report, block, inbox, and log, forwarded
+A stdio MCP server exposing heartbeat, report, block, prerequisite, inbox, and log, forwarded
 to the daemon with the launch token. Env: ORCH_API, ORCH_LAUNCH_ID, ORCH_TOKEN,
 ORCH_RETRY_WINDOW_MS, read from --orch-env-file (KEY=VALUE lines) when given. The
 orchestrator writes this into each launch's mcp.json (Claude Code) or shim.env (Codex).

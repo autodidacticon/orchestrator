@@ -326,15 +326,15 @@ export function killGroup(child, graceMs = KILL_GRACE_MS) {
 const WORK_PREAMBLE_FALLBACK = {
   codex: {
     who: "a Codex worker started by the orchestrator's Codex work loop",
-    tools: "the orchestrator MCP server's tools (heartbeat, report, block, inbox, log)",
+    tools: "the orchestrator MCP server's tools (heartbeat, report, block, prerequisite, inbox, log)",
   },
   opencode: {
     who: "an OpenCode worker started by the orchestrator's work loop",
-    tools: "the orchestrator MCP server's tools (orchestrator_heartbeat, orchestrator_report, orchestrator_block, orchestrator_inbox, orchestrator_log)",
+    tools: "the orchestrator MCP server's tools (orchestrator_heartbeat, orchestrator_report, orchestrator_block, orchestrator_prerequisite, orchestrator_inbox, orchestrator_log)",
   },
   agy: {
     who: "an Antigravity (agy) worker started by the orchestrator's work loop",
-    tools: 'the orchestrator MCP server\'s tools via call_mcp_tool (ServerName "orchestrator", ToolName heartbeat, report, block, inbox, log)',
+    tools: 'the orchestrator MCP server\'s tools via call_mcp_tool (ServerName "orchestrator", ToolName heartbeat, report, block, prerequisite, inbox, log)',
   },
 };
 

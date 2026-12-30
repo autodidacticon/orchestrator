@@ -7,7 +7,7 @@ import { readyDispatch } from '../launch/dispatch.js';
 import { bearerOf, secretEquals } from '../agent/auth.js';
 import { type ApiResponse, type Orchestrator, workerUsageError } from '../loop/orchestrator.js';
 import { constants as fsc } from 'node:fs';
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml, stringify as toYaml } from 'yaml';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
@@ -16,7 +16,9 @@ import { RUNNER_KINDS, zeroByKind } from '../runner/selection.js';
 import { emptyWorkByKind } from '../loop/verdict.js';
 import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
-import { type OutboxEffect, trackerOf } from '../state/store.js';
+import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
+import { REJECTED_STAMP_KEY } from '../graph/source.js';
+import { acceptDependency, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, type GraphIo } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -117,12 +119,24 @@ export function graphInStore(orch: Orchestrator): boolean {
  */
 export async function writeGraphAndReload(orch: Orchestrator, content: string): Promise<ApiResponse> {
   const rev = parseGraph(content).rev;
+  const effectiveRev = (): string => {
+    const overlaid = carryAcceptedEdges(orch, content);
+    try {
+      return 'content' in overlaid ? parseGraph(overlaid.content).rev : rev;
+    } catch {
+      return rev;
+    }
+  };
+  const record = (payload: Record<string, unknown>): void => {
+    orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now());
+  };
   if (graphInStore(orch)) {
     const proposed = orch.store.setProposedGraph(rev, content);
-    orch.store.appendEvent({ kind: 'graph.imported', payload: { rev, slot: 'proposed', stamp: proposed.stamp } }, orch.now());
+    record({ rev, slot: 'proposed', stamp: proposed.stamp });
+    orch.clearGraphRejection();
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
-    const accepted = active === rev;
+    const accepted = active === effectiveRev() && !orch.graphRejected();
     return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), slot: 'proposed' } };
   }
   const target = orch.config.graphPath;
@@ -130,32 +144,37 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   const tmp = `${target}.${process.pid}.tmp`;
   await writeFile(tmp, content, 'utf8');
   await rename(tmp, target);
-  orch.store.appendEvent({ kind: 'graph.imported', payload: { rev, path: target } }, orch.now());
+  record({ rev, path: target });
+  orch.clearGraphRejection();
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
-  const accepted = active === rev;
+  const accepted = active === effectiveRev() && !orch.graphRejected();
   return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), path: target } };
 }
 
 type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
 
-/** The run's proposed graph (the file, or the store's proposed slot under Postgres) as a node list; rebuilt from the active graph when there is none. */
-async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }> {
-  const text = graphInStore(orch) ? orch.store.getProposedGraph()?.content : await readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
-  if (text) {
-    const parsed = parseYaml(text) as { nodes?: unknown } | undefined;
-    if (parsed && Array.isArray(parsed.nodes)) return { nodes: parsed.nodes as FileNode[] };
+/** The graph input a load would read: the file, or under Postgres the proposed slot unless the source rejected it, or the active graph's document when there is none. A file that exists but cannot be read is an error, not a missing file. */
+async function graphInput(orch: Orchestrator, opts: { keepRejected?: boolean } = {}): Promise<string> {
+  let text: string | undefined;
+  if (graphInStore(orch)) {
+    if (opts.keepRejected || !orch.graphSource.standingRejection?.()) text = orch.store.getProposedGraph()?.content;
+  } else {
+    text = await readFile(orch.config.graphPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return undefined;
+      throw err;
+    });
   }
-  const nodes: FileNode[] = [...orch.graph().nodes.values()].map((n) => ({
-    id: n.id,
-    ...(n.kind !== 'task' ? { kind: n.kind } : {}),
-    ...(n.gated ? { gated: true } : {}),
-    ...(n.kind === 'external' ? { done: n.done } : {}),
-    deps: [...n.deps],
-    ...n.payload,
-  }));
-  return { nodes };
+  return text ?? orch.store.getSnapshot()?.content ?? '';
 }
+
+/** The proposed graph document as a node list, a rejected stored draft included, so a follow-up is appended to the document the operator last sent, and a draft that fails validation stays in place. */
+async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }> {
+  const parsed = parseYaml(await graphInput(orch, { keepRejected: true })) as { nodes?: unknown } | undefined;
+  return { nodes: parsed && Array.isArray(parsed.nodes) ? (parsed.nodes as FileNode[]) : [] };
+}
+
+const graphIo: GraphIo = { validate: validateGraphContent, input: graphInput };
 
 /**
  * Accept a proposal: append its node to the graph file, join the proposer's gated
@@ -167,46 +186,51 @@ export async function acceptProposal(orch: Orchestrator, id: string, opts: { nod
   if (p.status === 'rejected') return { status: 409, body: { ok: false, reason: `proposal ${id} is rejected` } };
   if (p.status === 'accepted') return { status: 200, body: { ok: true, id: p.id, nodeId: p.nodeId, duplicate: true, written: false } };
   if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
-  const nodeId = opts.nodeId?.trim() || p.id;
-  const now = orch.now();
-  orch.store.appendEvent({ kind: 'operator.acceptProposal', taskId: p.taskId, payload: { id: p.id, nodeId, payload: opts.payload ?? null } }, now);
-  const doc = await readGraphFile(orch);
-  if (doc.nodes.some((n) => n.id === nodeId)) {
-    orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: now });
-    return { status: 200, body: { ok: true, id: p.id, nodeId, duplicate: true, written: false } };
-  }
-  const deps = [...new Set([...(p.payload.deps ?? []), p.taskId])];
-  doc.nodes.push({
-    id: nodeId,
-    deps,
-    title: p.payload.title,
-    description: p.payload.description,
-    acceptanceCriteria: p.payload.acceptanceCriteria,
-    ...(p.payload.labels ? { labels: p.payload.labels } : {}),
-    ...(p.payload.scope ? { scope: p.payload.scope } : {}),
-    ...(opts.payload ?? {}),
-    proposal: p.id,
-    proposedBy: p.taskId,
-  });
-  const joined: string[] = [];
-  if (orch.config.proposals.joinMilestone) {
-    const g = orch.graph();
-    for (const m of q.milestones(g)) {
-      const mn = g.nodes.get(m);
-      if (!mn?.gated || !q.closure(g, m).has(p.taskId)) continue;
-      const fileNode = doc.nodes.find((n) => n.id === m);
-      if (!fileNode) continue;
-      const mdeps = Array.isArray(fileNode.deps) ? (fileNode.deps as string[]) : [];
-      if (!mdeps.includes(nodeId)) fileNode.deps = [...mdeps, nodeId];
-      joined.push(m);
+  if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts, graphIo);
+  return exclusiveGraphWrite(orch, async () => {
+    const p = orch.store.getProposal(id);
+    if (!p || p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p?.status ?? 'gone'}` } };
+    const nodeId = opts.nodeId?.trim() || p.id;
+    const now = orch.now();
+    orch.store.appendEvent({ kind: 'operator.acceptProposal', taskId: p.taskId, payload: { id: p.id, nodeId, payload: opts.payload ?? null } }, now);
+    const doc = await readGraphFile(orch);
+    if (doc.nodes.some((n) => n.id === nodeId)) {
+      orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: now });
+      return { status: 200, body: { ok: true, id: p.id, nodeId, duplicate: true, written: false } };
     }
-  }
-  const content = toYaml({ nodes: doc.nodes });
-  const invalid = validateGraphContent(content);
-  if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId } };
-  const written = await writeGraphAndReload(orch, content);
-  orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: orch.now() });
-  return { status: 200, body: { ok: true, id: p.id, nodeId, joined, written: true, ...written.body } };
+    const deps = [...new Set([...(p.payload.deps ?? []), p.taskId])];
+    doc.nodes.push({
+      id: nodeId,
+      deps,
+      title: p.payload.title,
+      description: p.payload.description,
+      acceptanceCriteria: p.payload.acceptanceCriteria,
+      ...(p.payload.labels ? { labels: p.payload.labels } : {}),
+      ...(p.payload.scope ? { scope: p.payload.scope } : {}),
+      ...(opts.payload ?? {}),
+      proposal: p.id,
+      proposedBy: p.taskId,
+    });
+    const joined: string[] = [];
+    if (orch.config.proposals.joinMilestone) {
+      const g = orch.graph();
+      for (const m of q.milestones(g)) {
+        const mn = g.nodes.get(m);
+        if (!mn?.gated || !q.closure(g, m).has(p.taskId)) continue;
+        const fileNode = doc.nodes.find((n) => n.id === m);
+        if (!fileNode) continue;
+        const mdeps = Array.isArray(fileNode.deps) ? (fileNode.deps as string[]) : [];
+        if (!mdeps.includes(nodeId)) fileNode.deps = [...mdeps, nodeId];
+        joined.push(m);
+      }
+    }
+    const content = toYaml({ nodes: doc.nodes });
+    const invalid = validateGraphContent(content);
+    if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId } };
+    const written = await writeGraphAndReload(orch, content);
+    orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: orch.now() });
+    return { status: 200, body: { ok: true, id: p.id, nodeId, joined, written: true, ...written.body } };
+  });
 }
 
 /** The configuration facts every status response carries, graph or not. */
@@ -249,6 +273,7 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
  * See specs/operator-control "API authentication".
  */
 export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, startScheduler?: () => Promise<void>): void {
+  orch.setGraphOverlay((content) => carryAcceptedEdges(orch, content));
   registerGraphView(server, orch);
   server.addRoute('POST', /^\/v1\/run$/, async (req, body) => {
     const parsed = selectionSchema.safeParse(body);
@@ -569,33 +594,30 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     if (!parsed.ok) return { status: 400, body: parsed };
     return reviewAnswer(orch, id as string, parsed.params);
   });
-  let graphWritePending = false;
   server.addRoute('PUT', /^\/v1\/graph$/, async (_req, body) => {
     if (body['onlyIfEmpty'] === true && orch.hasGraph()) {
       return { status: 200, body: { accepted: true, resumed: true, rev: orch.graph().rev } };
     }
-    if (graphWritePending) return { status: 409, body: { error: 'another graph import is in progress' } };
+    if (graphWriting(orch)) return { status: 409, body: { error: 'another graph import is in progress' } };
     let content: string;
     if (typeof body['content'] === 'string') content = body['content'];
     else if (Array.isArray(body['nodes'])) content = toYaml({ nodes: body['nodes'] });
     else return { status: 400, body: { error: 'content (string) or nodes (array) required' } };
-    const invalid = validateGraphContent(content);
-    if (invalid) return invalid;
+    return exclusiveGraphWrite(orch, async () => {
+      const carried = carryAcceptedEdges(orch, content);
+      if ('conflict' in carried) return { status: 409, body: { error: carried.conflict } };
+      const carriedContent = carried.content;
+      const invalid = validateGraphContent(carriedContent);
+      if (invalid) return invalid;
 
-    let written: TrackerWrite | undefined;
-    if (body['tracker'] !== undefined) {
-      const parsed = trackerSchema.safeParse(body['tracker']);
-      if (!parsed.success) return { status: 400, body: { error: 'invalid tracker', issues: parsed.error.issues } };
-      written = recordTracker(orch, parsed.data);
-    }
-
-    graphWritePending = true;
-    try {
-      const write = () => writeGraphAndReload(orch, content);
-      return await settleTracker(orch, written, write);
-    } finally {
-      graphWritePending = false;
-    }
+      let written: TrackerWrite | undefined;
+      if (body['tracker'] !== undefined) {
+        const parsed = trackerSchema.safeParse(body['tracker']);
+        if (!parsed.success) return { status: 400, body: { error: 'invalid tracker', issues: parsed.error.issues } };
+        written = recordTracker(orch, parsed.data);
+      }
+      return settleTracker(orch, written, () => writeGraphAndReload(orch, carriedContent));
+    });
   });
   // Proposals: held until a human accepts or rejects them. See specs/operator-control "Proposals".
   server.addRoute('GET', /^\/v1\/proposals$/, async (_req, query) => {
@@ -609,7 +631,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
       payload: body['payload'] && typeof body['payload'] === 'object' ? (body['payload'] as Record<string, unknown>) : undefined,
     }),
   );
-  server.addRoute('POST', /^\/v1\/proposals\/([^/]+)\/reject$/, async (_req, body, [id]) => {
+  server.addRoute('POST', /^\/v1\/proposals\/([^/]+)\/reject$/, (_req, body, [id]) => exclusiveGraphWrite(orch, async () => {
     const p = orch.store.getProposal(id as string);
     if (!p) return { status: 404, body: { error: `no proposal ${id}` } };
     if (p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p.status}` } };
@@ -620,7 +642,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
       orch.store.updateProposal(p.id, { status: 'rejected', note, decidedAt: orch.now() });
     });
     return { status: 200, body: { ok: true, id: p.id, rejected: true } };
-  });
+  }));
   // Tracker outbox: what a drainer reads and acknowledges. See specs/tracker-sync "Drainer contract".
   // An ack or nack answers the effect's id and state, never its payload: the drainer has it from the listing. See specs/operator-control "Tracker outbox".
   const effectState = (e: OutboxEffect | undefined) => {

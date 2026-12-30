@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { prerequisiteBodySchema } from '../agent/contract.js';
 import { secretEquals, secretHash, secretMatchesHash } from '../agent/auth.js';
 import { alwaysValid, type BriefValidator, noRemediation, type Remediator } from '../brief/validate.js';
 import { composeBrief, renewEveryMsOf } from '../brief/compose.js';
@@ -28,6 +29,7 @@ import {
   type Entry,
   type FailedReason,
   type Overlay,
+  type PrerequisiteRef,
   type Question,
   type RevisionContext,
   type Status,
@@ -238,7 +240,7 @@ export const failBodySchema = z.object({
   whatWouldUnblock: z.string().default(''),
 });
 
-export type AgentOp = 'heartbeat' | 'report' | 'block' | 'inbox' | 'log';
+export type AgentOp = 'heartbeat' | 'report' | 'block' | 'prerequisite' | 'inbox' | 'log';
 
 interface ClaimRequest {
   /** Internal grant from the selected Codex batch adapter. Never accepted from a claim HTTP body. */
@@ -813,8 +815,18 @@ export class Orchestrator implements OrchestratorCore {
     return this.graph().rev;
   }
 
+  /** Called before a reload of a write the operator just made: an earlier rejection no longer describes the input, and the reload records its own. */
+  clearGraphRejection(): void {
+    this._graphRejected = undefined;
+  }
+
   graphRejected(): { reasons: string[]; codes?: string[] } | undefined {
     return this._graphRejected;
+  }
+
+  /** Puts back the rejection a graph write found, once that write is undone, so a refused candidate is not reported as the standing rejection. */
+  restoreGraphRejection(prior: { reasons: string[]; codes?: string[] } | undefined): void {
+    this._graphRejected = prior;
   }
 
   requireNode(id: Id): GraphNode {
@@ -1423,6 +1435,101 @@ export class Orchestrator implements OrchestratorCore {
 
   // ---- graph ----
 
+  private readonly staging = new Set<Id>();
+
+  /** Runs a decision that writes the graph on behalf of a blocked task. The operator calls that would move the task meanwhile (`unblock`, `cancel`) are refused until it ends, so a candidate graph validated beforehand is never made stale by the task changing under it. */
+  async stageDecision<T>(taskId: Id, run: () => Promise<T>): Promise<T> {
+    this.staging.add(taskId);
+    try {
+      return await run();
+    } finally {
+      this.staging.delete(taskId);
+    }
+  }
+
+  private ingestReasons(graph: Graph): string[] {
+    const reasons: string[] = [];
+    for (const node of graph.nodes.values()) {
+      if (node.kind !== 'task') continue;
+      const overlay = this.store.getPayloadOverlay(node.id, graph.rev);
+      const v = this.briefValidator.validate(node, overlay ? { ...node.payload, ...overlay } : { ...node.payload });
+      if (!v.ok) reasons.push(`${node.id}: missing ${v.missing.join(', ')}`);
+    }
+    return reasons;
+  }
+
+  /** The reasons `loadGraph` would refuse `next` as the active graph's replacement, so a writer can decline before publishing it. Empty when it would be adopted. */
+  reloadRefusals(next: Graph): string[] {
+    const cls = classifyReload(this.graph(), next, this.overlay());
+    if (!cls.compatible) return cls.reasons.map((r: ReloadReason) => r.message);
+    return this.config.validateAt === 'ingest' ? this.ingestReasons(next) : [];
+  }
+
+  private graphOverlay: ((content: string) => { content: string } | { conflict: string }) | undefined;
+
+  /** Sets how the effective graph derives from the graph input on every load, so an approval is carried by the daemon's own record and the editable input is never rewritten to hold it. */
+  setGraphOverlay(overlay: (content: string) => { content: string } | { conflict: string }): void {
+    this.graphOverlay = overlay;
+  }
+
+  /**
+   * Adopts the effective graph of `input` and commits a decision with it in one transaction, so no reader or scheduler sees
+   * the decision's dependency without the decision or the decision without its dependency. `before` runs first and records
+   * what the overlay reads; `verify` may refuse the effective graph; `after` receives the adopted revision. Nothing is committed, and the reasons are returned, when
+   * the effective graph is not a valid replacement.
+   */
+  adoptWithDecision(input: string, steps: { before: () => void; after: (rev: string) => void; verify?: (graph: Graph) => string | undefined }): { adopted: true; rev: string } | { adopted: false; reasons: string[] } {
+    const previous = this._graph;
+    let graph: Graph | undefined;
+    let content = input;
+    let cls: ReloadClassification | undefined;
+    let reasons: string[] | undefined;
+    try {
+      this.store.transaction(() => {
+        steps.before();
+        const overlaid = this.graphOverlay ? this.graphOverlay(input) : { content: input };
+        if ('conflict' in overlaid) {
+          reasons = [overlaid.conflict];
+          throw new Error('refused');
+        }
+        content = overlaid.content;
+        try {
+          graph = parseGraph(content);
+        } catch (err) {
+          reasons = [err instanceof GraphValidationError ? err.message : String(err)];
+          throw err;
+        }
+        const unverified = steps.verify?.(graph);
+        if (unverified) {
+          reasons = [unverified];
+          throw new Error('refused');
+        }
+        if (previous) {
+          cls = classifyReload(previous, graph, this.overlay());
+          if (!cls.compatible) {
+            reasons = cls.reasons.map((r: ReloadReason) => r.message);
+            throw new Error('refused');
+          }
+        }
+        if (this.config.validateAt === 'ingest') {
+          const ingest = this.ingestReasons(graph);
+          if (ingest.length) {
+            reasons = ingest;
+            throw new Error('refused');
+          }
+        }
+        if (previous && previous.rev !== graph.rev) for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
+        this.store.setSnapshot(graph.rev, content);
+        steps.after(graph.rev);
+      });
+    } catch (err) {
+      if (reasons) return { adopted: false, reasons };
+      throw err;
+    }
+    this.finishAdoption(graph!, cls);
+    return { adopted: true, rev: graph!.rev };
+  }
+
   async loadGraph(): Promise<void> {
     if (!this._graph) {
       const snap = this.store.getSnapshot();
@@ -1431,14 +1538,40 @@ export class Orchestrator implements OrchestratorCore {
     // A stored proposal rejected earlier, by this daemon or one before it, is reported as rejected though it is not evaluated again.
     if (!this._graphRejected) this._graphRejected = this.graphSource.standingRejection?.();
     let polled: { content: string; graph: Graph; stamp?: number } | undefined;
+    const startedAt = this._graph?.rev;
     try {
-      polled = await this.graphSource.poll(this._graph?.rev);
+      polled = await this.graphSource.poll(startedAt);
     } catch (err) {
       this._graphRejected = { reasons: [err instanceof GraphValidationError ? err.message : String(err)], ...(err instanceof GraphValidationError ? {} : { codes: ['graphReadFailed'] }) };
       this.store.appendEvent({ kind: 'graph.rejected', payload: { reasons: this._graphRejected.reasons } }, this.now());
       return;
     }
     if (!polled) return;
+    // INVARIANT: bytes read before another adoption (an approval's included) are older than the active graph; the next load reads the input again.
+    if (this._graph?.rev !== startedAt) return;
+    if (this.graphOverlay) {
+      const overlaid = this.graphOverlay(polled.content);
+      if ('conflict' in overlaid) {
+        this._graphRejected = { reasons: [overlaid.conflict] };
+        if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, this._graphRejected.reasons);
+        this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: this._graphRejected.reasons } }, this.now());
+        return;
+      }
+      if (overlaid.content !== polled.content) {
+        try {
+          polled = { ...polled, content: overlaid.content, graph: parseGraph(overlaid.content) };
+        } catch (err) {
+          this._graphRejected = { reasons: [err instanceof GraphValidationError ? err.message : String(err)] };
+          if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, this._graphRejected.reasons);
+          this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: this._graphRejected.reasons } }, this.now());
+          return;
+        }
+      }
+      if (this._graph && polled.graph.rev === this._graph.rev) {
+        this._graphRejected = undefined;
+        return;
+      }
+    }
     let cls: ReloadClassification | undefined;
     if (this._graph) {
       cls = classifyReload(this._graph, polled.graph, this.overlay());
@@ -1452,13 +1585,7 @@ export class Orchestrator implements OrchestratorCore {
       }
     }
     if (this.config.validateAt === 'ingest') {
-      const reasons: string[] = [];
-      for (const node of polled.graph.nodes.values()) {
-        if (node.kind !== 'task') continue;
-        const overlay = this.store.getPayloadOverlay(node.id, polled.graph.rev);
-        const v = this.briefValidator.validate(node, overlay ? { ...node.payload, ...overlay } : { ...node.payload });
-        if (!v.ok) reasons.push(`${node.id}: missing ${v.missing.join(', ')}`);
-      }
+      const reasons = this.ingestReasons(polled.graph);
       if (reasons.length) {
         this._graphRejected = { reasons };
         if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, reasons);
@@ -1477,8 +1604,7 @@ export class Orchestrator implements OrchestratorCore {
       }
       this.store.setSnapshot(adopted.graph.rev, adopted.content);
     });
-    this._graph = polled.graph;
-    this._graphRejected = undefined;
+    this.finishAdoption(polled.graph, cls);
     if (!this.store.getKv('baselineHead')) {
       try {
         this.store.setKv('baselineHead', await this.workspace.integrationHead());
@@ -1486,7 +1612,12 @@ export class Orchestrator implements OrchestratorCore {
         this.log.warn('could not record baseline head', { err: String(err) });
       }
     }
-    this.store.appendEvent({ kind: 'graph.loaded', payload: { rev: polled.graph.rev } }, this.now());
+  }
+
+  private finishAdoption(graph: Graph, cls: ReloadClassification | undefined): void {
+    this._graph = graph;
+    this._graphRejected = undefined;
+    this.store.appendEvent({ kind: 'graph.loaded', payload: { rev: graph.rev } }, this.now());
     if (cls?.compatible) {
       // Milestones hold no work: a dependency edit resets a done or submitted one. See specs/task-graph "Reload compatibility".
       for (const m of cls.milestoneDepsChanged) this.resetMilestone(m, 'depsChanged');
@@ -1496,8 +1627,8 @@ export class Orchestrator implements OrchestratorCore {
           const e = this.entry(id);
           if ((e.status.kind !== 'running' && e.status.kind !== 'waiting') || !e.lease) continue;
           this.store.transaction(() => {
-            this.queueNotice(e.lease!.launchId, { kind: 'payloadChanged', rev: polled!.graph.rev });
-            this.store.appendEvent({ kind: 'graph.payloadChanged', taskId: id, launchId: e.lease!.launchId, payload: { rev: polled!.graph.rev } }, this.now());
+            this.queueNotice(e.lease!.launchId, { kind: 'payloadChanged', rev: graph.rev });
+            this.store.appendEvent({ kind: 'graph.payloadChanged', taskId: id, launchId: e.lease!.launchId, payload: { rev: graph.rev } }, this.now());
           });
         }
       }
@@ -2067,6 +2198,18 @@ export class Orchestrator implements OrchestratorCore {
    * passes its socket's state); without it the caller is taken to be there.
    */
   async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; fromShim?: boolean; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
+    const replayed = op === 'prerequisite' ? this.prerequisiteReplay(launchId, token, body, opts.boundChild) : undefined;
+    if (replayed) return replayed;
+    if ((op === 'prerequisite' || op === 'report') && body['replayOnly'] === true) {
+      const live = this.authenticate(launchId, token);
+      if (!live) return { status: 401, body: { error: 'unauthorized' } };
+      const seq = this.seqOf(body);
+      const stored = op === 'report' && seq !== undefined ? (this.store.getDedup(launchId, seq) as ApiResponse | undefined) : undefined;
+      if (stored) return stored;
+      const cur = this.entry(live.taskId);
+      if (cur.status.kind !== 'running' || cur.lease?.launchId !== launchId) return { status: 409, body: { error: 'notRunning', status: cur.status.kind } };
+      return { status: 404, body: { error: 'noStoredAcknowledgement' } };
+    }
     if (opts.boundChild !== undefined) {
       const bound = this.store.getLaunch(launchId);
       if (!bound || bound.worker?.native?.child !== opts.boundChild || !this.isActiveNativeClaim(bound) ||
@@ -2109,6 +2252,8 @@ export class Orchestrator implements OrchestratorCore {
         return this.handleReport(launch, body);
       case 'block':
         return this.handleBlock(launch, body, opts.onWait);
+      case 'prerequisite':
+        return this.handlePrerequisite(launch, body);
     }
   }
 
@@ -2286,6 +2431,99 @@ export class Orchestrator implements OrchestratorCore {
     return [];
   }
 
+  /** The prerequisite a task could name, or why it cannot: it must be in the graph, not the task itself, and not already a dependency or a dependent. */
+  private prerequisiteRefusal(taskId: Id, ref: PrerequisiteRef): string | undefined {
+    if (ref.kind === 'issue') return undefined;
+    const g = this.graph();
+    if (ref.id === taskId) return `task ${taskId} cannot be its own prerequisite`;
+    if (!g.nodes.has(ref.id)) return `prerequisite ${ref.id} is not in the graph`;
+    if (q.closure(g, taskId).has(ref.id)) return `${ref.id} is already a dependency of ${taskId}`;
+    if (q.closure(g, ref.id).has(taskId)) return `${ref.id} depends on ${taskId}, so ${taskId} cannot wait on it`;
+    return undefined;
+  }
+
+  /**
+   * The stored acknowledgement of a prerequisite report, for its authenticated original caller once the launch has
+   * ended: the report cleared the lease, so the launch no longer authenticates, yet the protocol promises the same
+   * answer for the same `seq`. Reads only; the launch is not reopened and nothing is written.
+   */
+  private prerequisiteReplay(launchId: string, token: string, body: Record<string, unknown>, boundChild?: string): ApiResponse | undefined {
+    const launch = this.store.getLaunch(launchId);
+    const seq = this.seqOf(body);
+    if (!launch || seq === undefined) return undefined;
+    const authenticated = boundChild !== undefined
+      ? launch.worker?.native?.child === boundChild && secretMatchesHash(token, this.store.getKv('codex.lifecycle.' + launchId))
+      : secretEquals(token, launch.token);
+    if (!authenticated) return undefined;
+    const stored = this.store.getDedup(launchId, seq) as ApiResponse | undefined;
+    const answer = stored?.body as Record<string, unknown> | undefined;
+    return answer?.['accepted'] === true && answer['kind'] === 'needsPrerequisite' ? stored : undefined;
+  }
+
+  /**
+   * The agent found that its task first needs another task or an outside issue. Its work is sealed as for a submit,
+   * the task is blocked (so its lease, capacity and scope go) with that work in the carry, and the dependency is
+   * proposed for the operator to accept. No attempt is spent. See specs/agent-protocol "Prerequisite found".
+   */
+  private async handlePrerequisite(launch: Launch, body: Record<string, unknown>): Promise<ApiResponse> {
+    const seq = this.seqOf(body);
+    if (seq === undefined) return { status: 400, body: { error: 'seq required' } };
+    const dup = this.store.getDedup(launch.launchId, seq);
+    if (dup) return dup as ApiResponse;
+    const entry = this.entry(launch.taskId);
+    if (entry.status.kind !== 'running' || entry.lease?.launchId !== launch.launchId) {
+      return { status: 409, body: { error: 'notRunning', status: entry.status.kind } };
+    }
+    const parsed = prerequisiteBodySchema.safeParse(body);
+    if (!parsed.success) return { status: 400, body: { error: 'malformed', issues: parsed.error.issues } };
+    const { prerequisite, message } = parsed.data;
+    const refused = this.prerequisiteRefusal(launch.taskId, prerequisite);
+    if (refused) return { status: 400, body: { error: 'malformed', issues: [{ path: ['prerequisite'], message: refused }] } };
+
+    let reportedSha: string | undefined;
+    if (accessOf(launch) === 'remote') {
+      const s = remoteSealedSha(body['sealedSha']);
+      if (!s.ok) return { status: 400, body: { error: s.error, field: s.field } };
+      reportedSha = s.sealedSha;
+    }
+    // INVARIANT: a refused seal records nothing, so the same seq may be sent again once the cause is fixed.
+    const seal = await this.sealSubmission(launch, parsed.data.summary ?? message, reportedSha);
+    if (!seal.ok) return sealRefusal(seal);
+
+    const res = this.store.transaction((): ApiResponse => {
+      // INVARIANT: the seal awaited git, so recovery or the tick may have revoked this launch meanwhile.
+      if (!this.authenticate(launch.launchId, launch.token)) return { status: 401, body: { error: 'unauthorized' } };
+      const cur = this.entry(launch.taskId);
+      if (cur.status.kind !== 'running' || cur.lease?.launchId !== launch.launchId) return { status: 409, body: { error: 'notRunning', status: cur.status.kind } };
+      const id = `${launch.taskId}-p${this.store.listProposals({ taskId: launch.taskId }).length + 1}`;
+      const label = prerequisite.kind === 'task' ? prerequisite.id : prerequisite.ref;
+      this.store.createProposal({
+        id,
+        kind: 'dependency',
+        edge: { task: launch.taskId, prerequisite, reason: message },
+        taskId: launch.taskId,
+        launchId: launch.launchId,
+        status: 'pending',
+        payload: { title: `${launch.taskId} waits on ${label}`, description: message, acceptanceCriteria: [] },
+        createdAt: this.now(),
+      });
+      this.store.appendEvent({ kind: 'agent.prerequisite', taskId: launch.taskId, launchId: launch.launchId, payload: { seq, prerequisite, message, proposal: id, sealedSha: seal.sealedSha } }, this.now());
+      this.store.appendEvent({ kind: 'proposal.created', taskId: launch.taskId, launchId: launch.launchId, payload: { id, title: `${launch.taskId} waits on ${label}` } }, this.now());
+      const kept = seal.sealedSha.toLowerCase() !== launch.baseSha.toLowerCase();
+      const interrupted: InterruptedContext | undefined = kept
+        ? { priorLaunchId: launch.launchId, priorBranch: launch.branch, headSha: seal.sealedSha, reason: `waiting on prerequisite ${label}`, interruptions: (cur.interruptions ?? 0) + 1 }
+        : cachedContext(launch)?.interrupted;
+      this.transition(launch.taskId, { kind: 'blocked', reason: { kind: 'needsPrerequisite', message, prerequisite, proposal: id } }, 'agent', 'prerequisiteFound', { carry: interrupted ? { interrupted } : undefined }, { proposal: id });
+      this.store.updateLaunch(launch.launchId, { reportedAt: this.now() });
+      const out: ApiResponse = { status: 200, body: { accepted: true, outcome: 'blocked', kind: 'needsPrerequisite', proposal: id, sealedSha: seal.sealedSha, kept } };
+      this.store.putDedup(launch.launchId, seq, out);
+      return out;
+    });
+    crashPoint('api.afterEventCommit');
+    this.wake();
+    return res;
+  }
+
   /** `onWait` is called once the question is recorded and the call starts waiting for its answer (the HTTP route parks the request). */
   private async handleBlock(launch: Launch, body: Record<string, unknown>, onWait?: () => void): Promise<ApiResponse> {
     const seq = this.seqOf(body);
@@ -2413,6 +2651,7 @@ export class Orchestrator implements OrchestratorCore {
       return { ok: true };
     }
     if (entry.status.kind === 'blocked') {
+      if (this.staging.has(taskId)) return { ok: false, reason: `a dependency decision for ${taskId} is being applied` };
       this.store.transaction(() => {
         this.operatorEvent('answer', taskId, { text });
         const reason = (entry.status as { reason: BlockedReason }).reason;
@@ -2426,6 +2665,7 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   cancel(taskId: Id, reason: string, releasesDependents = this.config.cancelReleasesDependentsDefault): { ok: true } | { ok: false; reason: string } {
+    if (this.staging.has(taskId)) return { ok: false, reason: `a dependency decision for ${taskId} is being applied` };
     const entry = this.entry(taskId);
     if (entry.status.kind === 'done' || entry.status.kind === 'cancelled') {
       return { ok: false, reason: `task ${taskId} is ${entry.status.kind}` };
@@ -2531,7 +2771,8 @@ export class Orchestrator implements OrchestratorCore {
     this.store.setKv('cascade.pending', '');
   }
 
-  unblock(taskId: Id, opts: { answer?: string; acceptCandidate?: boolean } = {}): { ok: true } | { ok: false; reason: string } {
+  unblock(taskId: Id, opts: { answer?: string; acceptCandidate?: boolean; fenced?: boolean } = {}): { ok: true } | { ok: false; reason: string } {
+    if (this.staging.has(taskId) && !opts.fenced) return { ok: false, reason: `a dependency decision for ${taskId} is being applied` };
     const entry = this.entry(taskId);
     if (entry.status.kind !== 'blocked') return { ok: false, reason: `task ${taskId} is ${entry.status.kind}` };
     const reason = entry.status.reason;

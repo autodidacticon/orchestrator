@@ -31,8 +31,8 @@ Do the golden task.
 
 ## Reporting
 
-- Call these operations through the `orchestrator` MCP server's tools, which you see as `orchestrator_heartbeat`, `orchestrator_report`, `orchestrator_block`, `orchestrator_inbox` and `orchestrator_log`. Prefer them to calling the API below from a command; use the fallback file only when both fail.
+- Call these operations through the `orchestrator` MCP server's tools, which you see as `orchestrator_heartbeat`, `orchestrator_report`, `orchestrator_block`, `orchestrator_prerequisite`, `orchestrator_inbox` and `orchestrator_log`. Prefer them to calling the API below from a command; use the fallback file only when both fail.
 - API: `http://127.0.0.1:1/v1/launches/L1/...` with header `Authorization: Bearer <token from brief.json>`.
-- Operations: heartbeat, report (kind submit|fail, with seq), block (a question; waits for the answer), inbox, log.
-- If the API fails for more than 120s, write your report to `/w/.orchestrator/report.json` and exit.
+- Operations: heartbeat, report (kind submit|fail, with seq), block (a question; waits for the answer), prerequisite (your task first needs another task or an outside issue: your work is kept, the task is blocked, and you stop), inbox, log.
+- If the API fails for more than 120s, write your submit, fail or block report to `/w/.orchestrator/report.json` and exit. A prerequisite has no file fallback: call it again until the API answers.
 - If any call returns 401, stop immediately: your launch has been revoked.

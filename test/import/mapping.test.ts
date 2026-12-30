@@ -256,4 +256,20 @@ describe('mapping rules', () => {
     const cyc = { root: 'E', issues: [{ id: 'A', parent: 'E', state: 'open', blockedBy: ['B'] }, { id: 'B', parent: 'E', state: 'open', blockedBy: ['A'] }] };
     expect(() => mapIssues(cyc)).toThrow(/dependency cycle: A -> B -> A|dependency cycle: B -> A -> B/);
   });
+
+  it('maps a blocker an operator accepted like a tracker blocker, taking an outside issue\'s state from its record', () => {
+    const issues = [...epic.issues, { id: 'OPS-8', title: 'Vendor fix', state: 'done', blockedBy: [] }];
+    const mapped = mapIssues({ ...epic, issues }, [{ task: 'ENG-2', blocker: 'OPS-8' }, { task: 'ENG-2', blocker: 'NOT-IN-TRACKER' }]);
+    expect(mapped.nodes.find((n) => n.id === 'ENG-2')?.deps).toEqual(['OPS-8']);
+    expect(mapped.nodes.find((n) => n.id === 'OPS-8')).toMatchObject({ kind: 'external', done: true });
+    expect(mapped.nodes.some((n) => n.id === 'NOT-IN-TRACKER')).toBe(false);
+  });
+
+  it('keeps the node id an operator accepted when the issue record is named by its tracker id', () => {
+    const issues = [...epic.issues, { id: 'uuid-8', title: 'Vendor fix', state: 'done', blockedBy: [] }];
+    const mapped = mapIssues({ ...epic, issues }, [{ task: 'ENG-2', blocker: 'uuid-8', as: 'OPS-8' }]);
+    expect(mapped.nodes.find((n) => n.id === 'ENG-2')?.deps).toEqual(['OPS-8']);
+    expect(mapped.nodes.find((n) => n.id === 'OPS-8')).toMatchObject({ kind: 'external', done: true });
+    expect(mapped.nodes.some((n) => n.id === 'uuid-8')).toBe(false);
+  });
 });

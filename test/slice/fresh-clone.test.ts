@@ -7,12 +7,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commitMissing } from '../../src/launch/recovery.js';
 import type { VerifierJob } from '../../src/state/store.js';
 import type { VerifierBackend, VerifierOutcome } from '../../src/verify/job.js';
 import { gitIn, makeRepo, makeSlice, type SliceHarness } from './harness.js';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 let h: SliceHarness | undefined;
 afterEach(async () => {
   await h?.cleanup();
@@ -178,6 +180,62 @@ describe('startup on a fresh clone', () => {
       expect(failedWork).toBeUndefined();
       expect(h.store.listEvents({ kind: 'recovery.workLost', taskId: 'T1' })).toMatchObject([{ payload: { field: 'failedWork', priorBranch: first.branch, sealedSha } }]);
     }
+  }, 60_000);
+
+  it('a remote prerequisite block keeps its pushed diff when the daemon clone holds only the integration branch, and the carry still names it', async () => {
+    const o = withOrigin();
+    h = await makeSlice({
+      graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n',
+      fileGraph: true,
+      dir: o.dir,
+      repo: o.repo,
+      config: { ...pull, runner: { ...pull.runner, access: 'remote' as const }, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } },
+    });
+    await h.orch.tick();
+    const claim = await fetch(`${h.orch.apiBaseUrl}/v1/claims`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workerId: 'w1', access: 'remote' }) });
+    const first = h.store.getLaunch(String(((await claim.json()) as Record<string, unknown>)['launchId']))!;
+    const clone = path.join(o.dir, 'worker');
+    gitIn(o.dir, 'clone', '-q', o.origin, clone);
+    gitIn(clone, 'checkout', '-q', '-b', first.branch, first.baseSha);
+    writeFileSync(path.join(clone, 'work.txt'), 'kept diff\n');
+    gitIn(clone, 'add', 'work.txt');
+    gitIn(clone, 'commit', '-q', '-m', 'work');
+    const sealedSha = gitIn(clone, 'rev-parse', 'HEAD');
+    gitIn(clone, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
+    const res = await h.orch.agentCall(first.launchId, first.token, 'prerequisite', { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'waits on GH-7', sealedSha });
+    expect(res).toMatchObject({ status: 200, body: { accepted: true, sealedSha } });
+    await h.waitFor(() => h!.store.getLaunch(first.launchId)?.status === 'ended');
+
+    rmSync(h.repo, { recursive: true, force: true });
+    gitIn(path.dirname(h.repo), 'clone', '-q', '--single-branch', '--branch', 'main', o.origin, h.repo);
+    rmSync(path.join(h.config.dataDir, 'worktrees'), { recursive: true, force: true });
+    await h.restart();
+
+    expect(h.orch.entry('T1')).toMatchObject({ status: { kind: 'blocked' }, carry: { interrupted: { priorBranch: first.branch, headSha: sealedSha } } });
+    expect(h.store.listEvents({ kind: 'recovery.workLost', taskId: 'T1' })).toEqual([]);
+
+    const call = async (method: string, route: string, body: Record<string, unknown>) => {
+      const r = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+    };
+    expect((await call('POST', '/v1/proposals/T1-p1/accept', {})).body).toMatchObject({ ok: true, nodeId: 'GH-7', unblocked: true });
+    const closed = `${readFileSync(h.graphPath, 'utf8')}  - { id: GH-7, kind: external, issue: GH-7, done: true, deps: [] }\n`;
+    expect((await call('PUT', '/v1/graph', { content: closed })).body).toMatchObject({ accepted: true });
+    await h.orch.tick();
+    const next = h.store.listLaunches({ taskId: 'T1' }).sort((a, b) => a.launchNo - b.launchNo).at(-1)!;
+    expect(next).toMatchObject({ status: 'claimable', launchNo: 2 });
+    const claim2 = await call('POST', '/v1/claims', { workerId: 'w2', access: 'remote' });
+    expect(claim2.status).toBe(200);
+    expect(claim2.body['launchId']).toBe(next.launchId);
+    const { claimOf, startOf } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/claim-plan.ts')).href)) as { claimOf(body: Record<string, unknown>): unknown; startOf(claim: unknown): string };
+    const startsAt = startOf(claimOf(claim2.body));
+    expect(startsAt).toBe(sealedSha.trim());
+    const fresh = path.join(o.dir, 'worker-2');
+    gitIn(o.dir, 'clone', '-q', o.origin, fresh);
+    gitIn(fresh, 'checkout', '-q', '-b', next.branch, startsAt);
+    expect(readFileSync(path.join(fresh, 'work.txt'), 'utf8')).toBe('kept diff\n');
+    const brief = next.briefMarkdown ?? '';
+    expect(brief).toContain(sealedSha.trim());
   }, 60_000);
 
   it('a parked launch whose brief names no lost ref keeps its brief as written, and a surviving worktree without one is prepared again', async () => {

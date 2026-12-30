@@ -5,10 +5,11 @@
  * by the test. See specs/agent-protocol "MCP façade".
  */
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import http2 from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -131,6 +132,209 @@ describe('slice: the MCP shim in remote mode', () => {
     expect(events).toHaveLength(1);
     expect(events[0]!.payload).toMatchObject({ kind: 'submit', seq: 1, sealedSha: head });
     expect(h.orch.entry('T1').status.kind).toBe('submitted');
+  }, 60_000);
+
+  it('a prerequisite report: pushes the committed work and names it as sealedSha, and a blank message is refused before any push', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const client = await remoteShim(h, launch, clone);
+    const blocker = { kind: 'issue', ref: 'GH-7' };
+
+    const blank = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: '  ' } });
+    expect((blank as { isError?: boolean }).isError).toBe(true);
+    expect(originTip(f, launch.branch)).toBeUndefined();
+    expect(h.orch.entry('T1').status.kind).toBe('running');
+
+    const r = parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: 'waits on GH-7' } }));
+    expect(r).toMatchObject({ status: 200, accepted: true, outcome: 'blocked', kind: 'needsPrerequisite', sealedSha: head.trim() });
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+    expect(h.orch.entry('T1')).toMatchObject({ status: { kind: 'blocked', reason: { kind: 'needsPrerequisite' } }, carry: { interrupted: { headSha: head.trim() } } });
+
+    commit(clone, 'later.txt');
+    writeFileSync(path.join(clone, 'dirty.txt'), 'uncommitted\n');
+    const again = parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: 'waits on GH-7' } }));
+    expect(again).toEqual(r);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+
+    rmSync(path.join(clone, 'dirty.txt'));
+    const stale = await client.callTool({ name: 'prerequisite', arguments: { seq: 2, prerequisite: blocker, message: 'a stale second report' } });
+    expect((stale as { isError?: boolean }).isError).toBe(true);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+  }, 60_000);
+
+  it('two terminal calls at once: the second waits for the first and then does not push again', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const hook = path.join(clone, '.git', 'hooks', 'pre-push');
+    mkdirSync(path.dirname(hook), { recursive: true });
+    const pushes = path.join(clone, '..', 'pushes.log');
+    writeFileSync(hook, `#!/bin/sh\necho push >> '${pushes}'\nsleep 1\n`, { mode: 0o755 });
+    const client = await remoteShim(h, launch, clone);
+    const blocker = { kind: 'issue', ref: 'GH-7' };
+
+    const firstCall = client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: 'first' } });
+    await new Promise((r) => setTimeout(r, 300));
+    const secondCall = client.callTool({ name: 'prerequisite', arguments: { seq: 2, prerequisite: blocker, message: 'second' } });
+    const [first, second] = await Promise.all([firstCall, secondCall]);
+    expect(parse(first)).toMatchObject({ accepted: true, sealedSha: head.trim() });
+    expect((second as { isError?: boolean }).isError).toBe(true);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+    expect(readFileSync(pushes, 'utf8').trim().split('\n')).toEqual(['push']);
+  }, 60_000);
+
+  it('a submit after the prerequisite was accepted is refused before any push and leaves the kept tip', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const client = await remoteShim(h, launch, clone);
+    const kept = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } });
+    expect(parse(kept)).toMatchObject({ accepted: true, sealedSha: head.trim() });
+
+    const later = commit(clone, 'later.txt');
+    const late = await report(client, { seq: 2, ...SUBMIT });
+    expect(late.isError).toBe(true);
+    expect(later.trim()).not.toBe(head.trim());
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+  }, 60_000);
+
+  it('after an accepted prerequisite the worker hand-back pushes nothing and sends no release, even with later commits', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const client = await remoteShim(h, launch, clone);
+    expect(parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } }))).toMatchObject({ accepted: true });
+    expect(readFileSync(path.join(clone, '.git', 'orchestrator-prerequisite-accepted'), 'utf8').trim()).toBe(`${launch.launchId} ${head.trim()}`);
+
+    commit(clone, 'later.txt');
+    const { handBack } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/terminate.ts')).href)) as {
+      handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: (...a: unknown[]) => Promise<unknown> }): Promise<{ pushed: boolean; release?: unknown }>;
+    };
+    const calls: unknown[][] = [];
+    const out = await handBack({ clone, branch: launch.branch, launchId: launch.launchId, workerId: 'w1', call: async (...a) => (calls.push(a), { status: 200, body: {} }) });
+    expect(out).toMatchObject({ pushed: false });
+    expect(calls).toEqual([]);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+  }, 60_000);
+
+  it('a lost acknowledgement still protects the kept checkpoint from the exit paths, and a later launch in the reused clone is not bound by it', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const lossy = http2.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+      const up = await fetch(`${h.orch.apiBaseUrl}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', authorization: String(req.headers['authorization']) }, body });
+      if (body.toString().includes('"sealedSha"')) req.socket.destroy();
+      else res.writeHead(up.status, { 'content-type': 'application/json' }).end(await up.text());
+    });
+    await new Promise<void>((r) => lossy.listen(0, '127.0.0.1', r));
+    const handBackOf = async () => {
+      const { handBack } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/terminate.ts')).href)) as {
+        handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: (...a: unknown[]) => Promise<unknown> }): Promise<{ pushed: boolean }>;
+      };
+      return (launchId: string) => handBack({ clone, branch: launch.branch, launchId, workerId: 'w1', call: async () => ({ status: 200, body: {} }) });
+    };
+    try {
+      const client = await connect(shimEnvFor(`http://127.0.0.1:${(lossy.address() as { port: number }).port}`, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch, ORCH_RETRY_WINDOW_MS: '600' }));
+      const lost = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } });
+      expect((lost as { isError?: boolean }).isError).toBe(true);
+      expect(h.orch.entry('T1').status.kind).toBe('blocked');
+      commit(clone, 'later.txt');
+      const handBack = await handBackOf();
+      expect(await handBack(launch.launchId)).toMatchObject({ pushed: false });
+      expect(originTip(f, launch.branch)).toBe(head.trim());
+
+      expect(await handBack('another-launch')).toMatchObject({ pushed: true });
+      expect(originTip(f, launch.branch)).not.toBe(head.trim());
+    } finally {
+      lossy.close();
+    }
+  }, 60_000);
+
+  it('a seal the daemon refuses for an unreadable origin leaves no checkpoint, so newer work still goes out on hand-back', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    commit(clone, 'work.txt');
+    const refusing = http2.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+      if (body.toString().includes('"sealedSha"')) {
+        res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'originUnreachable', branch: launch.branch, message: 'origin is down' }));
+        return;
+      }
+      const up = await fetch(`${h.orch.apiBaseUrl}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', authorization: String(req.headers['authorization']) }, body });
+      res.writeHead(up.status, { 'content-type': 'application/json' }).end(await up.text());
+    });
+    await new Promise<void>((r) => refusing.listen(0, '127.0.0.1', r));
+    try {
+      const client = await connect(shimEnvFor(`http://127.0.0.1:${(refusing.address() as { port: number }).port}`, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch, ORCH_RETRY_WINDOW_MS: '600' }));
+      const first = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } });
+      expect((first as { isError?: boolean }).isError).toBe(true);
+      const { acceptedCheckpoint, handBack } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/terminate.ts')).href)) as {
+        acceptedCheckpoint(clone: string, launchId: string): Promise<string | undefined>;
+        handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: (...a: unknown[]) => Promise<unknown> }): Promise<{ pushed: boolean }>;
+      };
+      expect(await acceptedCheckpoint(clone, launch.launchId)).toBeUndefined();
+      const newer = commit(clone, 'later.txt');
+      expect(await handBack({ clone, branch: launch.branch, launchId: launch.launchId, workerId: 'w1', call: async () => ({ status: 200, body: {} }) })).toMatchObject({ pushed: true });
+      expect(originTip(f, launch.branch)).toBe(newer.trim());
+    } finally {
+      refusing.close();
+    }
+  }, 60_000);
+
+  it('a 400 that does not name the missing sealed commit is returned and pushes nothing', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    commit(clone, 'work.txt');
+    const other = http2.createServer((_req, res) => res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'malformed' })));
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+    try {
+      const client = await connect(shimEnvFor(`http://127.0.0.1:${(other.address() as { port: number }).port}`, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch }));
+      expect(await report(client, { seq: 1, ...SUBMIT })).toMatchObject({ isError: true, body: { status: 400, error: 'malformed' } });
+      expect(originTip(f, launch.branch)).toBeUndefined();
+      expect(h.orch.entry('T1').status.kind).toBe('running');
+    } finally {
+      other.close();
+    }
+  }, 60_000);
+
+  it('a daemon older than the probe, which answers it 400 as a submit without sealedSha, still receives an ordinary submit', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const older = http2.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+      if (body.toString().includes('"replayOnly"')) {
+        res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'sealedSha is required', field: 'sealedSha' }));
+        return;
+      }
+      const up = await fetch(`${h.orch.apiBaseUrl}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', authorization: String(req.headers['authorization']) }, body });
+      res.writeHead(up.status, { 'content-type': 'application/json' }).end(await up.text());
+    });
+    await new Promise<void>((r) => older.listen(0, '127.0.0.1', r));
+    try {
+      const api = `http://127.0.0.1:${(older.address() as { port: number }).port}`;
+      const client = await connect(shimEnvFor(api, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch }));
+      expect(await report(client, { seq: 1, ...SUBMIT })).toMatchObject({ isError: false, body: { accepted: true } });
+      expect(originTip(f, launch.branch)).toBe(head.trim());
+    } finally {
+      older.close();
+    }
   }, 60_000);
 
   it('a dirty clone answers 409 dirtyWorktree without a round trip; .orchestrator/ alone does not count', async () => {

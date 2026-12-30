@@ -73,7 +73,7 @@ describe('Codex runner command', () => {
     ])
       expect(cmd).toContain(part);
     for (const tool of TOOL_NAMES) expect(cmd).toContain(`-c mcp_servers.orchestrator.tools.${tool}.approval_mode='"approve"'`);
-    expect(TOOL_NAMES).toEqual(['heartbeat', 'report', 'block', 'inbox', 'log']);
+    expect(TOOL_NAMES).toEqual(['heartbeat', 'report', 'block', 'prerequisite', 'inbox', 'log']);
     expect(cmd.endsWith(' - < /wt/L1/.orchestrator/brief.md')).toBe(true);
     expect(cmd).not.toContain(TOKEN);
     expect(cmd).not.toContain('ORCH_TOKEN');

@@ -7,6 +7,8 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +22,9 @@ import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand, tsxLoader } 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
 const fallbackAgent = path.resolve(here, '../agents/fallback-agent.ts');
+const checkpointAgent = path.resolve(here, '../agents/checkpoint-agent.ts');
+const shimSource = path.resolve(here, '../../src/agent/mcp-shim.ts');
+const resumeAgent = path.resolve(here, '../agents/resume-agent.ts');
 
 const harnesses: SliceHarness[] = [];
 const children: ChildProcess[] = [];
@@ -89,6 +94,43 @@ const lines = (text: string, event: string) => text.split('\n').filter((l) => l.
 const trailers = (bare: string) => gitIn(bare, 'log', '--first-parent', '--format=%(trailers:key=Orchestrator-Task,valueonly)', 'main').split('\n').map((s) => s.trim()).filter(Boolean);
 
 describe('slice: the remote worker loop', () => {
+  it('a relaunch after an accepted prerequisite starts the worker clone at the kept commit, so the saved diff is on disk', async () => {
+    const f = fixture();
+    const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, fileGraph: true, config: remoteRun(f.bare) });
+    harnesses.push(h);
+    await h.orch.tick();
+    const claim = await h.orch.claim({ workerId: 'w0', access: 'remote' });
+    const first = h.store.getLaunch(String(claim.body['launchId']))!;
+    const clone = path.join(f.dir, 'first-worker');
+    gitIn(f.dir, 'clone', '-q', f.bare, clone);
+    gitIn(clone, 'checkout', '-q', '-b', first.branch, first.baseSha);
+    writeFileSync(path.join(clone, 'work.txt'), 'kept diff\n');
+    gitIn(clone, 'add', 'work.txt');
+    gitIn(clone, 'commit', '-q', '-m', 'work');
+    const sealedSha = gitIn(clone, 'rev-parse', 'HEAD').trim();
+    gitIn(clone, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
+    expect(await h.orch.agentCall(first.launchId, first.token, 'prerequisite', { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'waits on GH-7', sealedSha })).toMatchObject({ status: 200, body: { accepted: true } });
+    expect((await fetch(`${h.orch.apiBaseUrl}/v1/proposals/T1-p1/accept`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
+    const closed = `${readFileSync(h.graphPath, 'utf8').trimEnd()}\n  - { id: GH-7, kind: external, issue: GH-7, done: true, deps: [] }\n`;
+    expect((await fetch(`${h.orch.apiBaseUrl}/v1/graph`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: closed }) })).status).toBe(200);
+    await h.orch.loadGraph();
+    await h.orch.tick();
+
+    const agentLog = path.join(f.dir, 'agent.log');
+    const w = startLoop(h, {
+      POD_NAME: 'w-1',
+      ORCH_WORKER_AGENT: 'command',
+      ORCH_WORKER_COMMAND: `${tsxCommand(resumeAgent)} {briefJson} {taskId} {launchId}`,
+      ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
+      ORCH_WORKER_MAX_LAUNCHES: '1',
+      AGENT_LOG: agentLog,
+      ORCH_RUNNER_ENV: 'AGENT_LOG',
+    });
+    await w.exited;
+    const runs = readFileSync(agentLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(runs, w.stderr()).toEqual([expect.objectContaining({ taskId: 'T1', head: sealedSha, work: 'kept diff\n' })]);
+  }, 90_000);
+
   it('two scripted loops work a three-task chain to done, publish each task once to origin, and exit 0 when the run is finished', async () => {
     const f = fixture();
     const tokens = { operator: randomUUID(), worker: randomUUID() };
@@ -295,6 +337,79 @@ describe('slice: the remote worker loop', () => {
     expect(h.orch.entry('T1').status.kind).toBe('done');
     expect(lines(w.stdout(), 'report accepted')).toHaveLength(1);
   }, 120_000);
+
+  describe('a fallback submit after the real shim asked for a prerequisite', () => {
+    /** Forwards to the daemon; with `dropAccepted`, a prerequisite call that carries a sealed commit is answered by closing the connection after the daemon has handled it. */
+    async function proxy(target: string, dropAccepted: boolean): Promise<{ url: string; close: () => Promise<void> }> {
+      const server = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks);
+          void fetch(`${target}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) }, body: req.method === 'GET' ? undefined : body })
+            .then(async (r) => {
+              const text = await r.text();
+              if (dropAccepted && req.url?.endsWith('/prerequisite') && body.toString().includes('"sealedSha"')) return req.socket.destroy();
+              res.writeHead(r.status, { 'content-type': 'application/json' }).end(text);
+            })
+            .catch(() => req.socket.destroy());
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise((resolve) => server.close(() => resolve())) };
+    }
+
+    async function run(mode: string) {
+      const f = fixture();
+      const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, config: remoteRun(f.bare) });
+      harnesses.push(h);
+      await h.orch.tick();
+      const via = await proxy(h.orch.apiBaseUrl, mode === 'lost');
+      try {
+        const w = startLoop(h, {
+          POD_NAME: 'w-1',
+          ORCH_WORKER_AGENT: 'command',
+          ORCH_WORKER_COMMAND: `${tsxCommand(checkpointAgent)} {briefJson} {taskId} {launchId}`,
+          ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
+          ORCH_WORKER_MAX_LAUNCHES: '1',
+          AGENT_MODE: mode,
+          AGENT_SHIM_API: via.url,
+          AGENT_SHIM_SOURCE: shimSource,
+          ORCH_RUNNER_ENV: 'AGENT_MODE,AGENT_SHIM_API,AGENT_SHIM_SOURCE',
+        });
+        expect(await w.exited, w.stderr()).toBe(0);
+        const [launch] = h.store.listLaunches({ taskId: 'T1' });
+        const submitted = h.store.listEvents({ kind: 'agent.report', launchId: launch!.launchId }).filter((e) => e.payload?.['kind'] === 'submit');
+        const clone = cloneDirFor(path.join(f.dir, 'cache'), f.bare);
+        return { h, submitted, tip: gitIn(f.bare, 'rev-parse', `refs/heads/${launch!.branch}`).trim(), head: gitIn(clone, 'rev-parse', 'HEAD').trim(), kept: gitIn(clone, 'rev-parse', 'HEAD~1').trim() };
+      } finally {
+        await via.close();
+      }
+    }
+
+    it('submits and publishes the newest commit after the daemon definitely refused the prerequisite', async () => {
+      const r = await run('refused');
+      expect(r.submitted).toHaveLength(1);
+      expect(r.submitted[0]!.payload).toMatchObject({ sealedSha: r.head });
+      expect(r.tip).toBe(r.head);
+      expect(r.tip).not.toBe(r.kept);
+      expect(r.h.store.listProposals({})).toHaveLength(0);
+    }, 120_000);
+
+    it('keeps the origin tip at the checkpoint, the typed block and no submit after the daemon accepted a prerequisite whose reply was lost', async () => {
+      const r = await run('lost');
+      expect(r.tip).toBe(r.kept);
+      expect(r.tip).not.toBe(r.head);
+      expect(r.h.orch.entry('T1').status).toMatchObject({ kind: 'blocked', reason: { kind: 'needsPrerequisite', prerequisite: { kind: 'issue', ref: 'GH-7' } } });
+      expect(r.submitted).toHaveLength(0);
+    }, 120_000);
+
+    it.each(['other', 'none'])('pushes and submits the newest commit when the clone holds no checkpoint record for this launch (%s)', async (mode) => {
+      const r = await run(mode);
+      expect(r.submitted[0]!.payload).toMatchObject({ sealedSha: r.head });
+      expect(r.tip).toBe(r.head);
+    }, 120_000);
+  });
 
   it('relays a fallback report.json the agent left, deletes it, and the task becomes submitted', async () => {
     const f = fixture();

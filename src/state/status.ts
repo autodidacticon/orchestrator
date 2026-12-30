@@ -32,6 +32,8 @@ export type BlockedKind =
   | 'outOfScope'
   | 'insufficientSpec'
   | 'milestoneRejected'
+  /** Set by the prerequisite operation only: the task first needs another task or an outside issue. Agents cannot block with it through `block`. */
+  | 'needsPrerequisite'
   /** Set by the verifier only: origin refused the publication push git.pushRefusalLimit times. Agents cannot block with it. */
   | 'pushRefused'
   /** Set by the orchestrator only: the prepare command failed prepareFailureLimit times in a row. Agents cannot block with it. */
@@ -47,10 +49,14 @@ export const BLOCKED_KINDS: readonly BlockedKind[] = [
   'outOfScope',
   'insufficientSpec',
   'milestoneRejected',
+  'needsPrerequisite',
   'pushRefused',
   'prepareFailed',
   'remoteNeedsAgentCommit',
 ];
+
+/** What a task found it first needs: another task of the graph, or an issue outside it. */
+export type PrerequisiteRef = { kind: 'task'; id: Id } | { kind: 'issue'; ref: string };
 
 /** A question an agent asks while blocking (live or via fallback). */
 export interface Question {
@@ -68,6 +74,10 @@ export interface BlockedReason extends Question {
   candidate?: Record<string, unknown>;
   /** For milestoneRejected: the reviewer's note. */
   note?: string;
+  /** For needsPrerequisite: what the task first needs. */
+  prerequisite?: PrerequisiteRef;
+  /** For needsPrerequisite: the dependency proposal this block waits on; accepting any other proposal never clears it. */
+  proposal?: string;
 }
 
 export type FailedKind =

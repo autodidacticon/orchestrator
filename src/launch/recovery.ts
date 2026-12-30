@@ -466,14 +466,17 @@ function endUnprepared(o: Orchestrator, launch: Launch, cause: UnpreparedCause):
 }
 
 /**
- * A failed launch's work sits where its launch ran: in the clone for a local launch, on origin for a remote one, which
+ * A failed or kept launch's work sits where its launch ran: in the clone for a local launch, on origin for a remote one, which
  * the daemon's clone never holds. A remote launch's branch is lost only when one origin read confirms it has none; an
  * unreadable origin keeps it. Covers carried contexts and failed verdicts the tick has not applied yet. See
  * specs/crash-recovery "Failed work survives a fresh clone while origin holds it".
  */
 async function judgeRemoteFailedWork(o: Orchestrator, contexts: AttemptContext[]): Promise<Map<string, boolean>> {
   const ids = new Set<string>();
-  for (const c of contexts) if (c.failedWork) ids.add(c.failedWork.priorLaunchId);
+  for (const c of contexts) {
+    if (c.failedWork) ids.add(c.failedWork.priorLaunchId);
+    if (c.interrupted) ids.add(c.interrupted.priorLaunchId);
+  }
   for (const j of unappliedFailedJobs(o)) ids.add(j.launchId);
   const branches = [...ids].map((id) => o.store.getLaunch(id)).filter((l): l is Launch => l !== undefined && accessOf(l) === 'remote').map((l) => l.branch);
   const lost = new Map<string, boolean>();
@@ -513,8 +516,13 @@ async function scrubLostRefs(o: Orchestrator, judged?: Map<string, boolean>): Pr
   }
   const contexts = [...carried.map(([, e]) => e.carry!), ...parked];
   const shas = new Set<string>();
+  const remoteLaunch = (id: string | undefined): boolean => {
+    const l = id ? o.store.getLaunch(id) : undefined;
+    return l !== undefined && accessOf(l) === 'remote';
+  };
   for (const c of contexts) {
-    for (const sha of [c.interrupted?.headSha, c.interrupted?.wipCommit, c.revision?.priorPublishedSha]) if (sha) shas.add(sha);
+    const kept = remoteLaunch(c.interrupted?.priorLaunchId) ? [] : [c.interrupted?.headSha, c.interrupted?.wipCommit];
+    for (const sha of [...kept, c.revision?.priorPublishedSha]) if (sha) shas.add(sha);
   }
   for (const sha of shas) if (await commitMissing(repo, sha)) o.lostRefs.add(sha);
   for (const c of contexts) {

@@ -10,7 +10,7 @@ import type { Id } from '../graph/model.js';
 import type { RouteAccounting } from '../health/budgets.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
-import type { AttemptContext, Entry } from './status.js';
+import type { AttemptContext, Entry, PrerequisiteRef } from './status.js';
 
 export type LaunchStatus = 'preparing' | 'claimable' | 'launching' | 'live' | 'ended' | 'revoked';
 
@@ -295,9 +295,20 @@ export interface ProposalPayload {
   labels?: string[];
 }
 
+/** A dependency a worker found its task needs: accepting it adds `prerequisite` to the task's deps and unblocks the task. */
+export interface DependencyEdge {
+  task: Id;
+  prerequisite: PrerequisiteRef;
+  /** Why the worker needs it, as the worker said it. */
+  reason: string;
+}
+
 export interface Proposal {
   /** `<taskId>-p<n>`. */
   id: string;
+  /** Absent for a follow-up task. */
+  kind?: 'dependency';
+  edge?: DependencyEdge;
   taskId: Id;
   launchId: string;
   status: ProposalStatus;
@@ -425,6 +436,8 @@ export interface ProposedGraph {
 }
 
 export const PROPOSED_GRAPH_KEY = 'graph.proposed';
+/** INVARIANT: the newest stamp ever written. Putting an earlier slot back never lowers it, so a later write is never mistaken for one the reload already judged. */
+export const PROPOSED_STAMP_HIGH_KEY = 'graph.proposedStampHigh';
 
 /** The proposed slot on top of any kv: read and write it through `getKv`/`setKv`. */
 export function readProposedGraph(store: Pick<Store, 'getKv'>): ProposedGraph | undefined {
@@ -440,7 +453,9 @@ export function readProposedGraph(store: Pick<Store, 'getKv'>): ProposedGraph | 
 
 export function writeProposedGraph(store: Pick<Store, 'getKv' | 'setKv'>, rev: string, content: string, now = Date.now()): ProposedGraph {
   const prev = readProposedGraph(store);
-  const p: ProposedGraph = { rev, content, stamp: (prev?.stamp ?? 0) + 1, at: now };
+  const stamp = Math.max(prev?.stamp ?? 0, Number(store.getKv(PROPOSED_STAMP_HIGH_KEY) ?? 0)) + 1;
+  const p: ProposedGraph = { rev, content, stamp, at: now };
+  store.setKv(PROPOSED_STAMP_HIGH_KEY, String(stamp));
   store.setKv(PROPOSED_GRAPH_KEY, JSON.stringify(p));
   return p;
 }

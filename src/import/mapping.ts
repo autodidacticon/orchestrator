@@ -187,8 +187,8 @@ export function splitDescription(text: string | undefined, heading = 'Acceptance
   return { description, acceptanceCriteria: sections.criteria ?? [], ...(sections.scope?.length ? { scope: sections.scope } : {}) };
 }
 
-/** Map normalized issues to graph file nodes. Throws ImportError on malformed input or an invalid graph. */
-export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: string; summary: ImportSummary; rev: string } {
+/** Map normalized issues to graph file nodes. Throws ImportError on malformed input or an invalid graph. `carried` names blockers an operator accepted for a task that the tracker's own links lack; one the issue records know maps like any other blocker, so an outside issue takes its state from them. */
+export function mapIssues(raw: unknown, carried: ReadonlyArray<{ task: string; blocker: string; as?: string }> = []): { nodes: GraphFileNode[]; content: string; summary: ImportSummary; rev: string } {
   const parsed = importInputSchema.safeParse(raw);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
@@ -223,16 +223,16 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
     };
   };
 
-  const addExternal = (id: string, cause: 'outside' | 'state' | 'ownership') => {
+  const addExternal = (id: string, cause: 'outside' | 'state' | 'ownership', recordId = id) => {
     if (externalIds.has(id)) return;
     externalIds.add(id);
-    const rec = byId.get(id);
+    const rec = byId.get(recordId);
     if (!rec) {
       summary.unknownExternal.push(id);
       nodes.push({ id, kind: 'external', done: false, deps: [], title: id, trackerState: 'unknown', unknown: true });
     } else {
       // Done and cancelled both mean nothing more will happen: neither holds a milestone or a dependant. See specs/graph-import "Mapping rules".
-      nodes.push({ id, kind: 'external', done: rec.state === 'done' || rec.state === 'cancelled', deps: [], ...payloadOf(rec), externalCause: cause });
+      nodes.push({ id, kind: 'external', done: rec.state === 'done' || rec.state === 'cancelled', deps: [], ...payloadOf(rec), ...(recordId !== id ? { issue: recordId } : {}), externalCause: cause });
     }
     summary.external++;
   };
@@ -252,8 +252,9 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
     }
     const payload = payloadOf(c);
     if (payload.acceptanceCriteria.length === 0) summary.missingCriteria.push(c.id);
-    const deps = [...new Set(c.blockedBy.filter((b) => b !== c.id))];
-    for (const d of deps) if (!childIds.has(d)) addExternal(d, 'outside');
+    const accepted = carried.filter((e) => e.task === c.id && byId.has(e.blocker));
+    const deps = [...new Set([...c.blockedBy, ...accepted.map((e) => e.as ?? e.blocker)].filter((b) => b !== c.id))];
+    for (const d of deps) if (!childIds.has(d)) addExternal(d, 'outside', accepted.find((e) => (e.as ?? e.blocker) === d)?.blocker ?? d);
     nodes.push({ id: c.id, kind: 'task', deps, ...payload });
     summary.tasks++;
   }

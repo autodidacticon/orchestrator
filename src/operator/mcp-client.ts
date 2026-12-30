@@ -348,6 +348,7 @@ export class OperatorClient {
             'trackerReadAt',
             'trackerRefreshMs',
             'trackerImport',
+            'trackerAcceptedBlockers',
             'trackerAnswersFromComments',
             'stallRoots',
             'completed',

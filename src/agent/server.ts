@@ -1,6 +1,6 @@
 /**
  * Loopback HTTP server for agents and operators.
- *   POST /v1/launches/:id/{heartbeat,report,block,log}
+ *   POST /v1/launches/:id/{heartbeat,report,block,prerequisite,log}
  *   GET  /v1/launches/:id/inbox
  * Health probes (/healthz, /readyz) and operator routes are registered by operator/routes.ts.
  * Operator routes are registered by operator/routes.ts.
@@ -41,7 +41,7 @@ export class ApiServer {
     this.server.keepAliveTimeout = 5_000;
     this.addRoute(
       'POST',
-      /^\/v1\/launches\/([^/]+)\/(heartbeat|report|block|log)$/,
+      /^\/v1\/launches\/([^/]+)\/(heartbeat|report|block|prerequisite|log)$/,
       async (req, body, [launchId, op]) => {
         const token = bearer(req);
         // A block waiting for its answer is parked: a drain does not wait for it, and the agent asks again with the same

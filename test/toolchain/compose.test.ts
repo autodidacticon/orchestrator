@@ -43,7 +43,7 @@ describe('runner command composition', () => {
     const rules = [...BASE_RULES, ...rulesFor(await detectToolchain(path.join(fixtures, 'node-npm')))];
     const cmd = substitute(DEFAULT_CLAUDE_COMMAND, { mcpConfig: '/m.json', brief: '/b.md', allowedTools: quoteRules(rules), model: 'claude-opus-5-5', effort: 'medium' });
     expect(cmd).toBe(
-      'claude -p --output-format json --mcp-config /m.json --strict-mcp-config --permission-mode acceptEdits --allowedTools "Bash(git:*)" "mcp__orchestrator__heartbeat" "mcp__orchestrator__report" "mcp__orchestrator__block" "mcp__orchestrator__inbox" "mcp__orchestrator__log" "Bash(npm test:*)" "Bash(npm run:*)" "Bash(npm install:*)" "Bash(npm exec:*)" "Bash(node:*)" "Bash(npm ci:*)" "Bash(npx:*)" --model claude-opus-5-5 --effort medium --no-session-persistence < /b.md',
+      'claude -p --output-format json --mcp-config /m.json --strict-mcp-config --permission-mode acceptEdits --allowedTools "Bash(git:*)" "mcp__orchestrator__heartbeat" "mcp__orchestrator__report" "mcp__orchestrator__block" "mcp__orchestrator__prerequisite" "mcp__orchestrator__inbox" "mcp__orchestrator__log" "Bash(npm test:*)" "Bash(npm run:*)" "Bash(npm install:*)" "Bash(npm exec:*)" "Bash(node:*)" "Bash(npm ci:*)" "Bash(npx:*)" --model claude-opus-5-5 --effort medium --no-session-persistence < /b.md',
     );
     expect(cmd).not.toContain(ALLOWED_TOOLS_SLOT);
     expect(cmd).not.toMatch(/\{model\}|\{effort\}/);

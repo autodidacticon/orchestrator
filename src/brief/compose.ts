@@ -193,7 +193,7 @@ export function nativeBrief(input: BriefInput): string {
     existsSync(path.join(launch.worktree, 'openspec')) && 'Record spec changes in openspec/changes and validate them.',
     input.carry && Object.keys(input.carry).length > 0 && 'Read the previous-attempt context in .orchestrator/brief.md before editing.',
     launch.binding && 'See the Execution profile section of .orchestrator/brief.md for the negotiated profile.',
-    'Submit with launch_report, kind submit, seq 1 (or next sequence). Give one acceptance entry per criterion using its number as a string and specific evidence. Omit token on bound launch tools. Ask human questions with launch_block. For exceptional sandbox or recovery details, look up the relevant section of .orchestrator/brief.md. Keep brief.json private.',
+    'Submit with launch_report, kind submit, seq 1 (or next sequence). Give one acceptance entry per criterion using its number as a string and specific evidence. Omit token on bound launch tools. Ask human questions with launch_block. If the task cannot proceed until another task or an outside issue is done, commit your work and call launch_prerequisite with seq, the prerequisite ({kind: "task", id} or {kind: "issue", ref}) and the reason, then stop. For exceptional sandbox or recovery details, look up the relevant section of .orchestrator/brief.md. Keep brief.json private.',
   ];
   return lines.filter(Boolean).join('\n\n');
 }
@@ -420,12 +420,12 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
   lines.push(...descriptor.brief.reportingRules());
   lines.push(
     `- API: \`${input.apiBaseUrl}/v1/launches/${launch.launchId}/...\` with header \`Authorization: Bearer <token from brief.json>\`.`,
-    '- Operations: heartbeat, report (kind submit|fail, with seq), block (a question; waits for the answer), inbox, log.',
+    '- Operations: heartbeat, report (kind submit|fail, with seq), block (a question; waits for the answer), prerequisite (your task first needs another task or an outside issue: your work is kept, the task is blocked, and you stop), inbox, log.',
     // The interval rule. See specs/agent-protocol "Heartbeat interval".
     ...(input.leaseTtlMs ? [leaseRule(input.leaseTtlMs)] : []),
     // The stuck limits and the time budget. See specs/agent-protocol "Brief states the limits in force".
     ...limitsLines(input.limits),
-    `- If the API fails for more than ${Math.round(input.retryWindowMs / 1000)}s, write your report to \`${opts.fallbackPath}\`${remote ? ', relative to the root of your clone,' : ''} and exit.`,
+    `- If the API fails for more than ${Math.round(input.retryWindowMs / 1000)}s, write your submit, fail or block report to \`${opts.fallbackPath}\`${remote ? ', relative to the root of your clone,' : ''} and exit. A prerequisite has no file fallback: call it again until the API answers.`,
     '- If any call returns 401, stop immediately: your launch has been revoked.',
     '',
   );

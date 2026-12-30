@@ -29,6 +29,7 @@ function workerPrompt(claim) {
   return 'Implement the assigned task in your current directory. Commit policy: ' + claim.commitPolicy +
     '. Return one JSON object as your final text with kind ("submit" or "fail"), summary, tests, ' +
     'and acceptance (criterion and evidence for each acceptance criterion). Include why on failure. ' +
+    'If the task cannot proceed until another task or an outside issue is done, commit your work and return kind "prerequisite" with prerequisite ({"kind":"task","id":...} or {"kind":"issue","ref":...}) and message. ' +
     'For a justified no-change submission include noChanges.justification. The host submits the report.\n' +
     JSON.stringify({ task, acceptanceCriteria, checkCommand, dependencies, branch, baseSha });
 }
@@ -37,8 +38,9 @@ function finalReport(message) {
   const text = message.parts.filter(p => p.type === 'text').map(p => p.text).join('').trim();
   const result = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ''));
   if (result?.kind === 'submit' && !result.summary) throw new Error('Child returned no submission summary');
-  if (!['submit', 'fail'].includes(result?.kind) || (result.kind === 'fail' && !result.why)) throw new Error('Child returned no terminal report');
-  const fields = ['kind', 'summary', 'tests', 'acceptance', 'decisions', 'deviations', 'followUps', 'interfaces', 'proposals', 'noChanges', 'why', 'tried', 'whatWouldUnblock'];
+  if (!['submit', 'fail', 'prerequisite'].includes(result?.kind) || (result.kind === 'fail' && !result.why)) throw new Error('Child returned no terminal report');
+  if (result.kind === 'prerequisite' && (!result.prerequisite || !result.message)) throw new Error('Child returned a prerequisite report without prerequisite and message');
+  const fields = ['prerequisite', 'message', 'kind', 'summary', 'tests', 'acceptance', 'decisions', 'deviations', 'followUps', 'interfaces', 'proposals', 'noChanges', 'why', 'tried', 'whatWouldUnblock'];
   return Object.fromEntries(fields.filter(k => k in result).map(k => [k, result[k]]));
 }
 
@@ -173,9 +175,12 @@ export function createDispatcher({ client, operator, parentID, directory, capaci
       }
     }
     report ??= { kind: 'fail', why: row.failure };
-    try { await operator.call('launch_report', { ...report, launchId: row.launchId, token: row.token, seq: 1 }); }
+    try {
+      if (report.kind === 'prerequisite') await operator.call('launch_prerequisite', { prerequisite: report.prerequisite, message: report.message, summary: report.summary, launchId: row.launchId, token: row.token, seq: 1 });
+      else await operator.call('launch_report', { ...report, launchId: row.launchId, token: row.token, seq: 1 });
+    }
     catch (e) {
-      if (report.kind !== 'submit' || ![400, 409].includes(e.status)) throw e;
+      if (report.kind === 'fail' || ![400, 409].includes(e.status)) throw e;
       row.failure = 'OpenCode submission refused: ' + e.message;
       return;
     }

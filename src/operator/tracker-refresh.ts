@@ -11,7 +11,12 @@ export const refreshIsDue = (orch: Orchestrator): boolean => trackerRefreshDue(o
 export function refreshFacts(orch: Orchestrator): Record<string, unknown> {
   const every = orch.config.tracker.refreshMs;
   if (every <= 0 || !trackerOf(orch.store)?.importRoot) return {};
-  return refreshIsDue(orch) ? { trackerRefreshMs: every, trackerRefreshDue: true, trackerReadAt: trackerReadAt(orch.store), trackerImport: trackerOf(orch.store) } : { trackerRefreshMs: every };
+  return refreshIsDue(orch) ? { trackerRefreshMs: every, trackerRefreshDue: true, trackerReadAt: trackerReadAt(orch.store), trackerImport: trackerOf(orch.store), trackerAcceptedBlockers: acceptedOutsideIssues(orch) } : { trackerRefreshMs: every };
+}
+
+/** The outside issues an operator accepted as a task's prerequisite: the host reads them with the rest of a refresh, because the tracker may not link them to the task. `node` is the graph node standing for the issue. */
+export function acceptedOutsideIssues(orch: Orchestrator): Array<{ task: string; ref: string; node: string }> {
+  return orch.store.listProposals({ status: 'accepted' }).flatMap((p) => (p.kind === 'dependency' && p.edge?.prerequisite.kind === 'issue' && p.nodeId ? [{ task: p.edge.task, ref: p.edge.prerequisite.ref, node: p.nodeId }] : []));
 }
 
 /** Why an import was refused: the messages, and the reload codes a session can name. */
