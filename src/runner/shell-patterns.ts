@@ -34,6 +34,7 @@ export function checkCommandPatterns(checkCommand: string | undefined): string[]
 
 function substitutionEnd(s: string, i: number): number {
   let depth = 1;
+  let braces = 0;
   let quote: string | undefined;
   for (; i < s.length; i++) {
     const c = s[i];
@@ -41,7 +42,14 @@ function substitutionEnd(s: string, i: number): number {
     else if (quote) {
       if (c === quote) quote = undefined;
     } else if (c === '"' || c === "'" || c === '`') quote = c;
-    else if (c === '(') depth++;
+    else if (c === '$' && s[i + 1] === '$') i++;
+    else if (c === '$' && s[i + 1] === '{') {
+      braces++;
+      i++;
+    } else if (braces > 0) {
+      if (c === '$' && s[i + 1] === '(') i = substitutionEnd(s, i + 2) - 1;
+      else if (c === '}') braces--;
+    } else if (c === '(') depth++;
     else if (c === ')' && --depth === 0) return i + 1;
   }
   return s.length;
@@ -73,6 +81,7 @@ function splitCommands(s: string): string[] {
   let inner: string[] = [];
   let cur = '';
   let quote: string | undefined;
+  let braces = 0;
   let heredocs: { word: string; strip: boolean }[] = [];
   const flush = () => {
     let seg = cur.trim();
@@ -110,6 +119,16 @@ function splitCommands(s: string): string[] {
       cur += c;
     } else if (c === '"' || c === "'") {
       quote = c;
+      cur += c;
+    } else if (c === '$' && next === '$') {
+      cur += '$$';
+      i++;
+    } else if (c === '$' && next === '{') {
+      braces++;
+      cur += '${';
+      i++;
+    } else if (braces > 0) {
+      if (c === '}') braces--;
       cur += c;
     } else if (c === '#' && (cur === '' || /\s$/.test(cur))) {
       while (i + 1 < s.length && s[i + 1] !== '\n') i++;

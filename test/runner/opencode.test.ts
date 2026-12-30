@@ -135,6 +135,37 @@ describe('OpenCode per-launch config', () => {
     expect(checkCommandPatterns('# setup\nnpm ci\nnpm test #run\necho a#b "#c" $#')).toEqual(['npm ci', 'npm test', 'echo a#b "#c" $#']);
   });
 
+  // See specs/worker-runners "Parameter expansions stay whole in their command": a check command
+  // `: ${LABEL:-release #1}; ./scripts/check-local` lost its second command to a comment. Each expected list
+  // is the command nodes tree-sitter-bash 0.25.0 gives, and dash and bash 5 run the same commands.
+  it('keeps an unquoted parameter expansion whole in its command', () => {
+    expect(checkCommandPatterns(': ${LABEL:-release #1}; ./scripts/check-local')).toEqual([': ${LABEL:-release #1}', './scripts/check-local']);
+    expect(checkCommandPatterns('x=$(: ${LABEL:-release #1}); ./scripts/check-local')).toEqual(['x=$(: ${LABEL:-release #1})', ': ${LABEL:-release #1}', './scripts/check-local']);
+    expect(checkCommandPatterns(': ${A:-a;b} && : ${B:-c && d | e} && : ${C:-(f)}')).toEqual([': ${A:-a;b}', ': ${B:-c && d | e}', ': ${C:-(f)}']);
+    expect(checkCommandPatterns(': ${A:-a\nb <<EOF}\ntrue')).toEqual([': ${A:-a\nb <<EOF}', 'true']);
+    expect(checkCommandPatterns(`: \${A:-"x } #y"} \${B:-'} #'} \${C:-x\\}y #z} \${D:-\${E:-f #g}} && true`)).toEqual([`: \${A:-"x } #y"} \${B:-'} #'} \${C:-x\\}y #z} \${D:-\${E:-f #g}}`, 'true']);
+    expect(checkCommandPatterns(': ${A:-$(date; true)} && x=$(: ${B:-a)b}) && x=$(: ${C:-$(echo })})')).toEqual([
+      ': ${A:-$(date; true)}',
+      'date',
+      'true',
+      'x=$(: ${B:-a)b})',
+      ': ${B:-a)b}',
+      'x=$(: ${C:-$(echo })})',
+      ': ${C:-$(echo })}',
+      'echo }',
+    ]);
+  });
+
+  // See specs/worker-runners "Parameter expansions stay whole in their command", scenario "A comment after an
+  // expansion that is not open": the text after a `#` a shell reads as a comment never runs, so no pattern may come from it.
+  it('opens no expansion at an escaped $ or a $$ and closes one at its first unquoted brace', () => {
+    expect(checkCommandPatterns(': \\${A #x} && rm -rf ~')).toEqual([': \\${A']);
+    expect(checkCommandPatterns(': $${A #x} && rm -rf ~')).toEqual([': $${A']);
+    expect(checkCommandPatterns(': ${A:-{x} #y} && rm -rf ~')).toEqual([': ${A:-{x}']);
+    expect(checkCommandPatterns(': ${A:-a}b #c} && rm -rf ~')).toEqual([': ${A:-a}b']);
+    expect(checkCommandPatterns('x=$(echo $${A); x=$(echo \\${A); true')).toEqual(['x=$(echo $${A)', 'echo $${A', 'x=$(echo \\${A)', 'echo \\${A', 'true']);
+  });
+
   it('never returns a pattern made only of glob characters', () => {
     expect(checkCommandPatterns('* && ? ; npm test | * *')).toEqual(['npm test']);
   });
