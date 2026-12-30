@@ -136,7 +136,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
     orch.clearGraphRejection();
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
-    const accepted = active === effectiveRev();
+    const accepted = active === effectiveRev() && !orch.graphRejected();
     return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), slot: 'proposed' } };
   }
   const target = orch.config.graphPath;
@@ -148,7 +148,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   orch.clearGraphRejection();
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
-  const accepted = active === effectiveRev();
+  const accepted = active === effectiveRev() && !orch.graphRejected();
   return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), path: target } };
 }
 

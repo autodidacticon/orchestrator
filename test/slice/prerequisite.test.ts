@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import type { Launch } from '../../src/state/store.js';
+import { trackerOf, type Launch } from '../../src/state/store.js';
 import { gitIn, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -467,9 +467,16 @@ describe('a worker reports a found prerequisite', () => {
       h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
       await blockedOnB(h);
       const active = readFileSync(h.graphPath, 'utf8');
+      const tracker = { kind: 'linear', workspace: 'acme' };
+      const sig = (updated: string) => ({ A: { updated, state: 'open', title: 'A', blockers: [] } });
+      await http(h, 'PUT', '/v1/graph', { content: active, tracker: { ...tracker, observed: sig('u1') } });
+      const kept = trackerOf(h.store)?.observed;
+      expect(kept).toBeDefined();
       vi.spyOn(h.orch.graphSource, 'poll').mockRejectedValueOnce(new Error('graph file vanished'));
-      await http(h, 'PUT', '/v1/graph', { content: active });
+      const answer = await http(h, 'PUT', '/v1/graph', { content: active, tracker: { ...tracker, observed: sig('u2') } });
+      expect(answer.body).toMatchObject({ accepted: false, reasonCodes: ['graphReadFailed'] });
       expect(h.orch.graphRejected()?.reasons.join(' ')).toContain('vanished');
+      expect(trackerOf(h.store)?.observed).toEqual(kept);
     }, 60_000);
 
     it('answers a malformed graph input with the ordinary validation response and commits nothing', async () => {
