@@ -264,4 +264,12 @@ describe('mapping rules', () => {
     expect(mapped.nodes.find((n) => n.id === 'OPS-8')).toMatchObject({ kind: 'external', done: true });
     expect(mapped.nodes.some((n) => n.id === 'NOT-IN-TRACKER')).toBe(false);
   });
+
+  it('keeps the node id an operator accepted when the issue record is named by its tracker id', () => {
+    const issues = [...epic.issues, { id: 'uuid-8', title: 'Vendor fix', state: 'done', blockedBy: [] }];
+    const mapped = mapIssues({ ...epic, issues }, [{ task: 'ENG-2', blocker: 'uuid-8', as: 'OPS-8' }]);
+    expect(mapped.nodes.find((n) => n.id === 'ENG-2')?.deps).toEqual(['OPS-8']);
+    expect(mapped.nodes.find((n) => n.id === 'OPS-8')).toMatchObject({ kind: 'external', done: true });
+    expect(mapped.nodes.some((n) => n.id === 'uuid-8')).toBe(false);
+  });
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * MCP façade: a stdio MCP server exposing the five agent operations as tools
+ * MCP façade: a stdio MCP server exposing the six agent operations as tools
  * and forwarding them to the daemon's HTTP API with the launch token from the
  * environment. Retries through daemon restarts for the retry window.
  *
@@ -134,6 +134,22 @@ export const TOOL_NAMES = ['heartbeat', 'report', 'block', 'prerequisite', 'inbo
  */
 export async function report(env: ShimEnv, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   if (!env.remote || args['kind'] !== 'submit') return forward(env, 'report', args);
+  const remote = env.remote;
+  return serialized(() => remoteSubmit({ ...env, remote }, args));
+}
+
+/**
+ * INVARIANT: one call at a time may probe, push and forward. A second terminal call that probed while the first was
+ * still unacknowledged could otherwise move the kept branch after the first report accepted it.
+ */
+let terminal: Promise<unknown> = Promise.resolve();
+function serialized<T>(run: () => Promise<T>): Promise<T> {
+  const next = terminal.then(run, run);
+  terminal = next.catch(() => undefined);
+  return next;
+}
+
+async function remoteSubmit(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
   if (!prepared.ok) {
     const { ok: _ok, status, ...body } = prepared;
@@ -145,6 +161,11 @@ export async function report(env: ShimEnv, args: Record<string, unknown>): Promi
 /** The prerequisite tool: a remote launch's work is checked, pushed and sealed here first, as for a submit; the daemon's answer is returned unchanged. A repeated call asks the daemon for its stored acknowledgement first, and only a live, authenticated launch with none stored is pushed for, so a retry or a stale report never moves the saved branch. */
 export async function prerequisite(env: ShimEnv, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   if (!env.remote) return forward(env, 'prerequisite', args);
+  const remote = env.remote;
+  return serialized(() => remotePrerequisite({ ...env, remote }, args));
+}
+
+async function remotePrerequisite(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const replay = await forward(env, 'prerequisite', { ...args, replayOnly: true });
   if (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement') return replay;
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);

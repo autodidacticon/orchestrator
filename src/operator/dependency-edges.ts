@@ -131,9 +131,10 @@ export function carryAcceptedEdges(orch: Orchestrator, content: string): { conte
     const target = p.nodeId!;
     const task = nodes.find((n) => n.id === edge.task);
     if (!task) continue;
+    if (task.deps !== undefined && !Array.isArray(task.deps)) return { content };
     const existing = nodes.find((n) => n.id === target);
     const ref = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
-    if (!existing && ref === undefined) continue;
+    if (!existing && ref === undefined) return { conflict: `the import has ${edge.task} but not ${target}, which was accepted as its prerequisite` };
     if (existing && ref !== undefined && !namesIssue(existing, ref)) return { conflict: `the import has a node ${target} that is not the outside issue ${ref} accepted for ${edge.task}` };
     if (!existing && ref !== undefined) {
       const known = orch.hasGraph() ? orch.graph().nodes.get(target) : undefined;

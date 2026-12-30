@@ -5,7 +5,7 @@
  * by the test. See specs/agent-protocol "MCP façade".
  */
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -161,6 +161,28 @@ describe('slice: the MCP shim in remote mode', () => {
     const stale = await client.callTool({ name: 'prerequisite', arguments: { seq: 2, prerequisite: blocker, message: 'a stale second report' } });
     expect((stale as { isError?: boolean }).isError).toBe(true);
     expect(originTip(f, launch.branch)).toBe(head.trim());
+  }, 60_000);
+
+  it('two terminal calls at once: the second waits for the first and then does not push again', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const hook = path.join(clone, '.git', 'hooks', 'pre-push');
+    mkdirSync(path.dirname(hook), { recursive: true });
+    const pushes = path.join(clone, '..', 'pushes.log');
+    writeFileSync(hook, `#!/bin/sh\necho push >> '${pushes}'\nsleep 1\n`, { mode: 0o755 });
+    const client = await remoteShim(h, launch, clone);
+    const blocker = { kind: 'issue', ref: 'GH-7' };
+
+    const firstCall = client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: 'first' } });
+    await new Promise((r) => setTimeout(r, 300));
+    const secondCall = client.callTool({ name: 'prerequisite', arguments: { seq: 2, prerequisite: blocker, message: 'second' } });
+    const [first, second] = await Promise.all([firstCall, secondCall]);
+    expect(parse(first)).toMatchObject({ accepted: true, sealedSha: head.trim() });
+    expect((second as { isError?: boolean }).isError).toBe(true);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+    expect(readFileSync(pushes, 'utf8').trim().split('\n')).toEqual(['push']);
   }, 60_000);
 
   it('a dirty clone answers 409 dirtyWorktree without a round trip; .orchestrator/ alone does not count', async () => {

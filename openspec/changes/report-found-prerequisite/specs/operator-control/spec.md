@@ -38,3 +38,8 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 #### Scenario: Outside issue identity
 - **WHEN** an existing node's `issue` names a different issue than the one accepted, or an import gives the accepted node's id to another node
 - **THEN** accepting or importing answers 409 and nothing is written
+
+#### Scenario: Accepted outside issues ride the regular tracker refresh
+- **WHEN** a tracker refresh is due and an operator accepted an outside issue as a task's prerequisite
+- **THEN** the refresh facts list each accepted blocker as `trackerAcceptedBlockers` with its task, issue ref and node id, the host reads those issues with the rest of the refresh, and a closed issue releases its task through the ordinary import
+

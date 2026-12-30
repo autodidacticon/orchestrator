@@ -3,6 +3,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
 import { mapIssues } from '../../src/import/mapping.js';
+import { setTracker } from '../../src/state/store.js';
 import type { Launch } from '../../src/state/store.js';
 import { gitIn, makeSlice, type SliceHarness } from './harness.js';
 
@@ -209,11 +210,16 @@ describe('a worker reports a found prerequisite', () => {
   }, 60_000);
 
   it('releases the task once an ordinary tracker refresh reports the accepted outside issue closed, and a null node in an import is still a 400', async () => {
-    h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000 }, fileGraph: true });
+    let now = 1_000_000;
+    h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000, tracker: { refreshMs: 60_000 } } as never, fileGraph: true, clock: () => now });
     await h.orch.tick();
     const first = h.launchOf('C');
     await prerequisite(h, first, { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-9' }, message: 'waits on GH-9' });
     await http(h, 'POST', '/v1/proposals/C-p1/accept', {});
+    setTracker(h.store, { kind: 'linear', workspace: 'acme', importRoot: 'R', recordedAt: now });
+    now += 60_000;
+    const refresh = ((await http(h, 'GET', '/v1/events?wait=0')).body['digest'] as Record<string, unknown>);
+    expect(refresh).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref: 'GH-9', node: 'GH-9' }] });
     expect((await http(h, 'PUT', '/v1/graph', { nodes: [null] })).status).toBe(400);
 
     const issue = (state: string) => ({
@@ -233,6 +239,33 @@ describe('a worker reports a found prerequisite', () => {
     expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issue('done'), carried).content })).body).toMatchObject({ accepted: true });
     expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ done: true });
     await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
+  }, 60_000);
+
+  it('admits the task at once when the accepted prerequisite is already done', async () => {
+    h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+    await h.orch.tick();
+    const first = h.launchOf('A');
+    await prerequisite(h, first, { seq: 1, prerequisite: need('B'), message: 'needs B' });
+    await h.orch.tick();
+    await h.waitFor(() => h!.orch.entry('B').status.kind === 'running', 20_000);
+    await submit(h, 'B');
+    await h.waitFor(() => h!.orch.entry('B').status.kind === 'done', 20_000);
+    expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
+    await h.waitFor(() => h!.store.listLaunches({ taskId: 'A' }).length === 2, 20_000);
+    expect(h.orch.entry('A').attempts).toBe(0);
+  }, 60_000);
+
+  it('refuses an import that keeps the dependent but drops its accepted task prerequisite, or gives it a malformed dependency field', async () => {
+    h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+    await h.orch.tick();
+    await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('E'), message: 'needs E' });
+    await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
+    const before = readFileSync(h.graphPath, 'utf8');
+    const withoutE = `nodes:\n${node('A', ', scope: ["src/**"]')}${node('B', ', scope: ["src/**"]')}`;
+    expect((await http(h, 'PUT', '/v1/graph', { content: withoutE })).status).toBe(409);
+    const malformed = `nodes:\n  - { id: A, deps: oops, behavior: hang, description: d, acceptanceCriteria: [a] }\n${node('E')}`;
+    expect((await http(h, 'PUT', '/v1/graph', { content: malformed })).status).toBe(400);
+    expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
   }, 60_000);
 
   describe('graph writes in flight', () => {
@@ -262,6 +295,7 @@ describe('a worker reports a found prerequisite', () => {
       expect((await http(h, 'PUT', '/v1/graph', { content: before })).status).toBe(409);
       expect(h.orch.unblock('A')).toMatchObject({ ok: false });
       expect(h.orch.cancel('A', 'meanwhile')).toMatchObject({ ok: false });
+      expect(h.orch.answer('A', 'go on')).toMatchObject({ ok: false });
       release();
       expect((await accept).body).toMatchObject({ ok: true, unblocked: true });
       expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual(['B']);

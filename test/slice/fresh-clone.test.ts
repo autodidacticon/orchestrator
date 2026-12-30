@@ -222,6 +222,15 @@ describe('startup on a fresh clone', () => {
     await h.orch.tick();
     const next = h.store.listLaunches({ taskId: 'T1' }).sort((a, b) => a.launchNo - b.launchNo).at(-1)!;
     expect(next).toMatchObject({ status: 'claimable', launchNo: 2 });
+    const claim2 = await call('POST', '/v1/claims', { workerId: 'w2', access: 'remote' });
+    expect(claim2.status).toBe(200);
+    expect(claim2.body['launchId']).toBe(next.launchId);
+    const startsAt = String(((h.store.getLaunch(next.launchId)?.briefJson?.['context'] as { interrupted?: { headSha?: string } } | undefined)?.interrupted?.headSha) ?? '');
+    expect(startsAt).toBe(sealedSha.trim());
+    const fresh = path.join(o.dir, 'worker-2');
+    gitIn(o.dir, 'clone', '-q', o.origin, fresh);
+    gitIn(fresh, 'checkout', '-q', '-b', next.branch, startsAt);
+    expect(readFileSync(path.join(fresh, 'work.txt'), 'utf8')).toBe('kept diff\n');
     const brief = next.briefMarkdown ?? '';
     expect(brief).toContain(sealedSha.trim());
   }, 60_000);

@@ -243,8 +243,8 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
           .filter((p) => p.kind === 'dependency' && p.edge)
           .flatMap((p) => {
             const need = p.edge!.prerequisite;
-            const blocker = need.kind === 'task' ? need.id : need.ref === p.nodeId ? need.ref : undefined;
-            return blocker ? [{ task: p.edge!.task, blocker }] : [];
+            const blocker = need.kind === 'task' ? need.id : need.ref;
+            return blocker ? [{ task: p.edge!.task, blocker, ...(need.kind === 'issue' && p.nodeId && p.nodeId !== need.ref ? { as: p.nodeId } : {}) }] : [];
           });
         try {
           mapped = mapIssues(a, carried);

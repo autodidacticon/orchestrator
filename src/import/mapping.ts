@@ -188,7 +188,7 @@ export function splitDescription(text: string | undefined, heading = 'Acceptance
 }
 
 /** Map normalized issues to graph file nodes. Throws ImportError on malformed input or an invalid graph. `carried` names blockers an operator accepted for a task that the tracker's own links lack; one the issue records know maps like any other blocker, so an outside issue takes its state from them. */
-export function mapIssues(raw: unknown, carried: ReadonlyArray<{ task: string; blocker: string }> = []): { nodes: GraphFileNode[]; content: string; summary: ImportSummary; rev: string } {
+export function mapIssues(raw: unknown, carried: ReadonlyArray<{ task: string; blocker: string; as?: string }> = []): { nodes: GraphFileNode[]; content: string; summary: ImportSummary; rev: string } {
   const parsed = importInputSchema.safeParse(raw);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
@@ -223,10 +223,10 @@ export function mapIssues(raw: unknown, carried: ReadonlyArray<{ task: string; b
     };
   };
 
-  const addExternal = (id: string, cause: 'outside' | 'state' | 'ownership') => {
+  const addExternal = (id: string, cause: 'outside' | 'state' | 'ownership', recordId = id) => {
     if (externalIds.has(id)) return;
     externalIds.add(id);
-    const rec = byId.get(id);
+    const rec = byId.get(recordId);
     if (!rec) {
       summary.unknownExternal.push(id);
       nodes.push({ id, kind: 'external', done: false, deps: [], title: id, trackerState: 'unknown', unknown: true });
@@ -252,8 +252,9 @@ export function mapIssues(raw: unknown, carried: ReadonlyArray<{ task: string; b
     }
     const payload = payloadOf(c);
     if (payload.acceptanceCriteria.length === 0) summary.missingCriteria.push(c.id);
-    const deps = [...new Set([...c.blockedBy, ...carried.filter((e) => e.task === c.id).map((e) => e.blocker).filter((b) => byId.has(b))].filter((b) => b !== c.id))];
-    for (const d of deps) if (!childIds.has(d)) addExternal(d, 'outside');
+    const accepted = carried.filter((e) => e.task === c.id && byId.has(e.blocker));
+    const deps = [...new Set([...c.blockedBy, ...accepted.map((e) => e.as ?? e.blocker)].filter((b) => b !== c.id))];
+    for (const d of deps) if (!childIds.has(d)) addExternal(d, 'outside', accepted.find((e) => (e.as ?? e.blocker) === d)?.blocker ?? d);
     nodes.push({ id: c.id, kind: 'task', deps, ...payload });
     summary.tasks++;
   }

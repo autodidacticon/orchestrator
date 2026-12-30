@@ -16,7 +16,8 @@ import { RUNNER_KINDS, zeroByKind } from '../runner/selection.js';
 import { emptyWorkByKind } from '../loop/verdict.js';
 import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
-import { type OutboxEffect, trackerOf } from '../state/store.js';
+import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
+import { REJECTED_STAMP_KEY } from '../graph/source.js';
 import { acceptDependency, carryAcceptedEdges, exclusiveGraphWrite, graphWriting } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
@@ -140,14 +141,18 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
 
 type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
 
+/** The graph document as stored: the file's text, or under Postgres the proposed slot and the rejected-stamp record exactly as kept. */
 async function graphText(orch: Orchestrator): Promise<string | undefined> {
-  return graphInStore(orch) ? orch.store.getProposedGraph()?.content : readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
+  if (graphInStore(orch)) return JSON.stringify({ proposed: orch.store.getKv(PROPOSED_GRAPH_KEY) ?? '', rejected: orch.store.getKv(REJECTED_STAMP_KEY) ?? '' });
+  return readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
 }
 
-/** Puts the graph document back exactly as `graphText` read it. A store with no proposed slot before keeps the slot it was given: the slot cannot be emptied. */
+/** Puts the graph document back exactly as `graphText` read it, an empty slot and a previously rejected stamp included, then reloads. */
 async function restoreGraphText(orch: Orchestrator, text: string | undefined): Promise<void> {
   if (graphInStore(orch)) {
-    if (text !== undefined) orch.store.setProposedGraph(parseGraph(text).rev, text);
+    const kept = JSON.parse(text ?? '{}') as { proposed?: string; rejected?: string };
+    orch.store.setKv(PROPOSED_GRAPH_KEY, kept.proposed ?? '');
+    orch.store.setKv(REJECTED_STAMP_KEY, kept.rejected ?? '');
   } else if (text === undefined) {
     await rm(orch.config.graphPath, { force: true });
   } else {

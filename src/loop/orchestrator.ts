@@ -2543,6 +2543,7 @@ export class Orchestrator implements OrchestratorCore {
       return { ok: true };
     }
     if (entry.status.kind === 'blocked') {
+      if (this.staging.has(taskId)) return { ok: false, reason: `a dependency decision for ${taskId} is being applied` };
       this.store.transaction(() => {
         this.operatorEvent('answer', taskId, { text });
         const reason = (entry.status as { reason: BlockedReason }).reason;

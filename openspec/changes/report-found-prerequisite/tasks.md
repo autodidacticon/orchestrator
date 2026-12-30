@@ -17,3 +17,4 @@
 - [x] 4.1 One shared request shape; replay of the stored acknowledgement; retained checkpoint; proposal-bound block
 - [x] 4.2 Staged, serialized, identity-checked dependency acceptance carried through tracker imports
 - [x] 4.3 Teach every worker surface and host skill; keep a remote carried diff across a fresh clone
+- [x] 4.4 Fence the answer route, preserve accepted edges across refreshes, serialize remote terminal calls, and list accepted outside issues in the regular tracker refresh
