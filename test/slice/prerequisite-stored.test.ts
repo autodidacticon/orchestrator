@@ -1,16 +1,18 @@
 import { mkdtempSync, rmSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiServer } from '../../src/agent/server.js';
 import { defaultConfig } from '../../src/config.js';
 import { StoreGraphSource } from '../../src/graph/source.js';
+import { parseGraph } from '../../src/graph/load.js';
 import { Orchestrator } from '../../src/loop/orchestrator.js';
 import { acceptProposal, registerOperatorRoutes } from '../../src/operator/routes.js';
 import { InprocRunner } from '../../src/runner/inproc.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
 import { defaultEntry } from '../../src/state/status.js';
-import { readProposedGraph, type Store } from '../../src/state/store.js';
+import { PROPOSED_GRAPH_KEY, readProposedGraph, type Store } from '../../src/state/store.js';
 import { FakeVerifierBackend } from '../../src/verify/fake.js';
 import { FakeWorkspace } from '../../src/workspace/fake.js';
 
@@ -156,5 +158,83 @@ describe('a dependency approval over a stored graph', () => {
     expect(depsOfA(o)).toEqual(['B']);
     expect([...o.graph().nodes.get('B')!.deps]).toEqual(['GH-1']);
     expect(store.listEvents({ kind: 'graph.imported' }).map((e) => e.payload?.['proposal'])).toEqual(['A-p1', 'B-p1']);
+  });
+
+  describe('when another reader overlaps the settling of an interrupted accept', () => {
+    interface Io {
+      inputRev(o: Orchestrator): Promise<string | undefined>;
+      restore(o: Orchestrator, text: string | undefined): Promise<void>;
+    }
+    const resolveApprovals = async (o: Orchestrator, io: Io): Promise<void> => {
+      const mod = (await import(pathToFileURL(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../src/operator/dependency-edges.ts')).href)) as { resolveApprovals(o: Orchestrator, io: Io): Promise<void> };
+      return mod.resolveApprovals(o, io);
+    };
+    const slotRev = async () => readProposedGraph(store)?.rev;
+
+    async function interrupted(): Promise<Orchestrator> {
+      const o = await blockedOnB();
+      const spy = vi.spyOn(store, 'updateProposal').mockImplementation(() => {
+        throw new Error('daemon stopped');
+      });
+      await expect(acceptProposal(o, 'A-p1', {})).rejects.toThrow('daemon stopped');
+      spy.mockRestore();
+      return o;
+    }
+
+    it('keeps the approved edge when the scheduler adopts the candidate while the input is being read', async () => {
+      const o = await interrupted();
+      const restore = vi.fn(async () => undefined);
+      await resolveApprovals(o, {
+        inputRev: async () => {
+          const rev = await slotRev();
+          await o.loadGraph();
+          return rev;
+        },
+        restore,
+      });
+      expect(restore).not.toHaveBeenCalled();
+      expect(store.getProposal('A-p1')?.status).toBe('accepted');
+      expect(depsOfA(o)).toEqual(['B']);
+      expect(o.entry('A').status.kind).toBe('unstarted');
+      expect(store.getSnapshot()?.content).toMatch(/deps:\n\s+- B/);
+    });
+
+    it('leaves a replacement written during the settling in place', async () => {
+      const o = await interrupted();
+      const replacement = G.replace('id: B, deps: []', 'id: B, deps: [], title: replaced');
+      const real = o.loadGraph.bind(o);
+      vi.spyOn(o, 'loadGraph').mockImplementation(async () => {
+        store.setProposedGraph(parseGraph(replacement).rev, replacement);
+        await real();
+      });
+      const restore = vi.fn(async () => undefined);
+      await resolveApprovals(o, { inputRev: slotRev, restore });
+      expect(restore).not.toHaveBeenCalled();
+      expect(readProposedGraph(store)?.content).toBe(replacement);
+      expect(store.getKv('dependency.approving.A-p1')).toBeFalsy();
+      expect(store.getProposal('A-p1')?.status).toBe('pending');
+      expect(depsOfA(o)).toEqual([]);
+    });
+
+    it('refuses a read of the candidate that was in flight when the accept was retired and the proposal rejected', async () => {
+      const o = await interrupted();
+      const stale = readProposedGraph(store)!;
+      expect(o.unblock('A')).toMatchObject({ ok: true });
+      await resolveApprovals(o, {
+        inputRev: slotRev,
+        restore: async (orch, text) => {
+          const kept = JSON.parse(text!) as { proposed: string; rejected: string };
+          store.setKv(PROPOSED_GRAPH_KEY, kept.proposed);
+          store.setKv('graph.rejectedStamp', kept.rejected);
+          await orch.loadGraph();
+        },
+      });
+      const source = o.graphSource;
+      vi.spyOn(source, 'poll').mockResolvedValueOnce({ content: stale.content, graph: parseGraph(stale.content), stamp: stale.stamp });
+      await o.loadGraph();
+      expect(depsOfA(o)).toEqual([]);
+      expect(store.getSnapshot()?.content).not.toMatch(/deps:\n\s+- B/);
+      expect(o.graphRejected()?.reasons.join(' ')).toContain('retired');
+    });
   });
 });

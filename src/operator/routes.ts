@@ -18,7 +18,7 @@ import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
 import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
 import { REJECTED_STAMP_KEY } from '../graph/source.js';
-import { acceptDependency, approveAtAdoption, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, resolveApprovals, type GraphIo } from './dependency-edges.js';
+import { acceptDependency, allowGraphRev, approveAtAdoption, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, resolveApprovals, type GraphIo } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -119,6 +119,7 @@ export function graphInStore(orch: Orchestrator): boolean {
  */
 export async function writeGraphAndReload(orch: Orchestrator, content: string, recordImport = true): Promise<ApiResponse> {
   const rev = parseGraph(content).rev;
+  allowGraphRev(orch, rev);
   const record = (payload: Record<string, unknown>): void => {
     if (recordImport) orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now());
   };

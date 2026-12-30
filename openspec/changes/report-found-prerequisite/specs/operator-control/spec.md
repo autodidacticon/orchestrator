@@ -61,7 +61,7 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 
 #### Scenario: A task that moved on retires an interrupted accept
 - **WHEN** an accept was interrupted before its candidate was adopted and the task is then cancelled, answered or unblocked
-- **THEN** a load refuses the abandoned candidate, so neither a tick nor a restart installs it, and the next graph write takes it back out of the graph input, retires the record, and leaves the proposal open to a stale accept answer or a reject
+- **THEN** a load refuses the abandoned candidate, including a read of it that was already in flight when the accept was retired, so neither a tick nor a restart installs it, and the next graph write takes it back out of the graph input, retires the record, and leaves the proposal open to a stale accept answer or a reject
 
 #### Scenario: A replaced input retires an interrupted accept
 - **WHEN** an accept was interrupted and a replacement graph then took its candidate away

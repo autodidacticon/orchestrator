@@ -104,38 +104,68 @@ export function approveAtAdoption(orch: Orchestrator): void {
       commitApproval(orch, p, p.edge, intent);
     }
   });
-  orch.guardGraphAdoption((rev) =>
-    orch.store
+  orch.guardGraphAdoption((rev) => {
+    if (retiredRevs.get(orch)?.has(rev)) return ['an interrupted accept for this graph was retired; its dependency is not adopted'];
+    return orch.store
       .listProposals({ status: 'pending' })
       .filter((p) => p.kind === 'dependency' && p.edge && approvalIntent(orch, p.id)?.rev === rev && !blockedOnProposal(orch, p, p.edge))
-      .map((p) => `the accept of proposal ${p.id} was abandoned; its dependency is not adopted`),
-  );
+      .map((p) => `the accept of proposal ${p.id} was abandoned; its dependency is not adopted`);
+  });
+
+}
+
+const retiredRevs = new WeakMap<Orchestrator, Set<string>>();
+
+const retire = (orch: Orchestrator, rev: string): void => {
+  const set = retiredRevs.get(orch) ?? new Set<string>();
+  set.add(rev);
+  retiredRevs.set(orch, set);
+};
+
+/** Lets a revision be adopted again: every write of a graph input calls it, so only a read that predates the retirement is refused. */
+export function allowGraphRev(orch: Orchestrator, rev: string): void {
+  retiredRevs.get(orch)?.delete(rev);
 }
 
 /**
  * Settles every accept that was recorded and has neither finished nor been refused, before another writer reads the
  * graph input. While its task is still blocked on the proposal and the input is still its candidate, the load adopts it
  * with its approval; a refused load puts the previous input back. Once the task moved on, or the input was replaced,
- * nothing is left to approve: the candidate is taken back out of the input (when it is still there) and the record is
- * retired. Run it inside the graph write lock.
+ * nothing is left to approve: the candidate's revision is retired (a scheduler read already in flight cannot adopt it),
+ * the candidate is taken back out of the input when it is still there, and the record is cleared. Every restore is
+ * decided from state read after the last wait, and only while the input is still the candidate. Run it inside the graph write lock.
  */
 export async function resolveApprovals(orch: Orchestrator, io: GraphIo): Promise<void> {
-  for (const p of orch.store.listProposals({ status: 'pending' })) {
-    const intent = p.kind === 'dependency' && p.edge ? approvalIntent(orch, p.id) : undefined;
-    if (!intent || !p.edge) continue;
-    const here = (await io.inputRev(orch)) === intent.rev;
-    if (here && blockedOnProposal(orch, p, p.edge)) {
+  for (const listed of orch.store.listProposals({ status: 'pending' })) {
+    if (listed.kind !== 'dependency' || !listed.edge || !approvalIntent(orch, listed.id)) continue;
+    const pending = (): { p: Proposal; edge: DependencyEdge; intent: ApprovalIntent } | undefined => {
+      const p = orch.store.getProposal(listed.id);
+      const intent = approvalIntent(orch, listed.id);
+      return p?.status === 'pending' && p.edge && intent ? { p, edge: p.edge, intent } : undefined;
+    };
+    const first = pending()!;
+    const unchanged = async (rev: string): Promise<boolean> => (await io.inputRev(orch)) === rev;
+    if ((await unchanged(first.intent.rev)) && pending() && blockedOnProposal(orch, first.p, first.edge)) {
       const priorRejection = orch.graphRejected();
       await orch.loadGraph();
-      if (orch.store.getProposal(p.id)?.status === 'pending' && approvalIntent(orch, p.id)) {
-        await io.restore(orch, intent.prior ?? undefined);
+      const left = pending();
+      if (left && (await unchanged(left.intent.rev)) && pending()) {
+        retire(orch, left.intent.rev);
+        await io.restore(orch, left.intent.prior ?? undefined);
         orch.restoreGraphRejection(priorRejection);
       }
-    } else if (here) {
-      await io.restore(orch, intent.prior ?? undefined);
-      orch.restoreGraphRejection(undefined);
+    } else {
+      const left = pending();
+      if (!left) continue;
+      retire(orch, left.intent.rev);
+      clearIntent(orch, left.p.id);
+      if (!blockedOnProposal(orch, left.p, left.edge) && (await unchanged(left.intent.rev))) {
+        await io.restore(orch, left.intent.prior ?? undefined);
+        orch.restoreGraphRejection(undefined);
+      }
+      continue;
     }
-    clearIntent(orch, p.id);
+    if (pending()) clearIntent(orch, listed.id);
   }
 }
 
