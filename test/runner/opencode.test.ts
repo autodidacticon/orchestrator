@@ -125,6 +125,9 @@ describe('OpenCode per-launch config', () => {
   });
 
   // Heredoc bodies and comments are not command nodes; a pattern from them would only over-allow (ORC-76).
+  // See specs/worker-runners "Heredoc bodies and comments dropped", scenarios "An escaped blank before a hash" and
+  // "A line continuation before a hash": dash and bash 5 remove a backslash-newline, which leaves the word boundary
+  // before it unchanged, so a `#` right after one starts a comment at the start of a command or after an unescaped blank.
   it('drops heredoc bodies and comments', () => {
     expect(checkCommandPatterns('cat <<EOF\n*\nEOF')).toEqual(['cat <<EOF']);
     expect(checkCommandPatterns("node - <<'EOF'\nrm -rf build\nEOF")).toEqual(["node - <<'EOF'"]);
@@ -133,6 +136,76 @@ describe('OpenCode per-launch config', () => {
     expect(checkCommandPatterns('cat <<A <<B\na\nA\nb\nB\ntrue')).toEqual(['cat <<A <<B', 'true']);
     expect(checkCommandPatterns('npm test # && rm -rf ~')).toEqual(['npm test']);
     expect(checkCommandPatterns('# setup\nnpm ci\nnpm test #run\necho a#b "#c" $#')).toEqual(['npm ci', 'npm test', 'echo a#b "#c" $#']);
+    expect(checkCommandPatterns('echo check\\ #1; ./scripts/check-local')).toEqual(['echo check\\ #1', './scripts/check-local']);
+    expect(checkCommandPatterns('echo check \\\n# note; echo ignored')).toEqual(['echo check \\']);
+    expect(checkCommandPatterns('echo a\\\n#b; ./scripts/check-local')).toEqual(['echo a\\\n#b', './scripts/check-local']);
+    expect(checkCommandPatterns('x=$(echo check \\\n# note; echo ignored\n); ./scripts/check-local')).toEqual([
+      'x=$(echo check \\\n# note; echo ignored\n)',
+      'echo check \\',
+      './scripts/check-local',
+    ]);
+    expect(checkCommandPatterns('x=$(echo a\\\n#b); ./scripts/check-local')).toEqual(['x=$(echo a\\\n#b)', 'echo a\\\n#b', './scripts/check-local']);
+  });
+
+  // See specs/worker-runners "Parameter expansions stay whole in their command": a check command
+  // `: ${LABEL:-release #1}; ./scripts/check-local` lost its second command to a comment. Each expected list
+  // is the command nodes tree-sitter-bash 0.25.0 gives, plus the pattern of each bare assignment `x=$(...)`, which is
+  // no tree-sitter command node and which the splitter gave before.
+  it('keeps an unquoted parameter expansion whole in its command', () => {
+    expect(checkCommandPatterns(': ${LABEL:-release #1}; ./scripts/check-local')).toEqual([': ${LABEL:-release #1}', './scripts/check-local']);
+    expect(checkCommandPatterns('x=$(: ${LABEL:-release #1}); ./scripts/check-local')).toEqual(['x=$(: ${LABEL:-release #1})', ': ${LABEL:-release #1}', './scripts/check-local']);
+    expect(checkCommandPatterns(': ${A:-a;b} && : ${B:-c && d | e} && : ${C:-(f)}')).toEqual([': ${A:-a;b}', ': ${B:-c && d | e}', ': ${C:-(f)}']);
+    expect(checkCommandPatterns(': ${A:-a\nb <<EOF}\ntrue')).toEqual([': ${A:-a\nb <<EOF}', 'true']);
+    expect(checkCommandPatterns(`: \${A:-"x } #y"} \${B:-'} #'} \${C:-x\\}y #z} \${D:-\${E:-f #g}} && true`)).toEqual([`: \${A:-"x } #y"} \${B:-'} #'} \${C:-x\\}y #z} \${D:-\${E:-f #g}}`, 'true']);
+    expect(checkCommandPatterns(': ${A:-$(date; true)} && x=$(: ${B:-a)b}) && x=$(: ${C:-$(echo })})')).toEqual([
+      ': ${A:-$(date; true)}',
+      'date',
+      'true',
+      'x=$(: ${B:-a)b})',
+      ': ${B:-a)b}',
+      'x=$(: ${C:-$(echo })})',
+      ': ${C:-$(echo })}',
+      'echo }',
+    ]);
+    expect(checkCommandPatterns(': ${A:-$$(printf)} ${B:-"$$(printf)"}; ./scripts/check-local')).toEqual([': ${A:-$$(printf)} ${B:-"$$(printf)"}', './scripts/check-local']);
+  });
+
+  // See specs/worker-runners "Parameter expansions stay whole in their command", scenario "A comment after an
+  // expansion that is not open": the text after a `#` a shell reads as a comment never runs, so no pattern may come from it.
+  it('opens no expansion at an escaped $ or a $$ and closes one at its first unquoted brace', () => {
+    expect(checkCommandPatterns(': \\${A #x} && rm -rf ~')).toEqual([': \\${A']);
+    expect(checkCommandPatterns(': $${A #x} && rm -rf ~')).toEqual([': $${A']);
+    expect(checkCommandPatterns(': ${A:-{x} #y} && rm -rf ~')).toEqual([': ${A:-{x}']);
+    expect(checkCommandPatterns(': ${A:-a}b #c} && rm -rf ~')).toEqual([': ${A:-a}b']);
+    expect(checkCommandPatterns('x=$(echo $${A); x=$(echo \\${A); true')).toEqual(['x=$(echo $${A)', 'echo $${A', 'x=$(echo \\${A)', 'echo \\${A', 'true']);
+  });
+
+  // See specs/worker-runners "Parameter expansions stay whole in their command", scenario "Text a shell never expands
+  // inside a substitution". Expected lists are tree-sitter-bash's nodes and bare assignments as above, except three the
+  // splitter gave before: a heredoc command keeps `cat <<'EOF'` as the heredoc requirement says, the process
+  // substitutions inside a default give what bash 5 runs where tree-sitter-bash ends the expansion at the `}` inside
+  // them, and `$$(` is a syntax error in both shells.
+  it('ends a substitution by the same comment, heredoc and expansion rules that split commands', () => {
+    expect(checkCommandPatterns('echo "$(echo ok # ${note\n)"; ./scripts/check-local')).toEqual(['echo "$(echo ok # ${note\n)"', 'echo ok', './scripts/check-local']);
+    expect(checkCommandPatterns("x=$(cat <<'EOF'\n${note\nEOF\n); ./scripts/check-local")).toEqual(["x=$(cat <<'EOF'\n${note\nEOF\n)", "cat <<'EOF'", './scripts/check-local']);
+    expect(checkCommandPatterns("x=$(echo ok # it's (b)\n); ./scripts/check-local")).toEqual(["x=$(echo ok # it's (b)\n)", 'echo ok', './scripts/check-local']);
+    expect(checkCommandPatterns('echo $(: ${A:-<(echo })}) && echo $(: ${B:->(cat })})')).toEqual([
+      'echo $(: ${A:-<(echo })})',
+      ': ${A:-<(echo })}',
+      'echo }',
+      'echo $(: ${B:->(cat })})',
+      ': ${B:->(cat })}',
+      'cat }',
+    ]);
+    expect(checkCommandPatterns('echo $$(date) && true')).toEqual(['echo $$(date)', 'date', 'true']);
+    expect(checkCommandPatterns('echo $( (cd a && make) ) && true')).toEqual(['echo $( (cd a && make) )', 'cd a', 'make', 'true']);
+    expect(checkCommandPatterns('x=$(echo check\\ #1); cat <(echo a\\ #2); ./scripts/check-local')).toEqual([
+      'x=$(echo check\\ #1)',
+      'echo check\\ #1',
+      'cat <(echo a\\ #2)',
+      'echo a\\ #2',
+      './scripts/check-local',
+    ]);
   });
 
   it('never returns a pattern made only of glob characters', () => {
