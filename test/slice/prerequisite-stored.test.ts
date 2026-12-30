@@ -236,5 +236,24 @@ describe('a dependency approval over a stored graph', () => {
       expect(store.getSnapshot()?.content).not.toMatch(/deps:\n\s+- B/);
       expect(o.graphRejected()?.reasons.join(' ')).toContain('retired');
     });
+
+    it('keeps the record of the retirement until the candidate is out of the input, so a restart cannot adopt it', async () => {
+      const o = await interrupted();
+      expect(o.unblock('A')).toMatchObject({ ok: true });
+      await expect(
+        resolveApprovals(o, {
+          inputRev: slotRev,
+          restore: async () => {
+            throw new Error('daemon stopped');
+          },
+        }),
+      ).rejects.toThrow('daemon stopped');
+      expect(store.getKv('dependency.approving.A-p1')).toBeTruthy();
+      const next = daemon();
+      await next.loadGraph();
+      expect(depsOfA(next)).toEqual([]);
+      expect(store.getSnapshot()?.content).not.toMatch(/deps:\n\s+- B/);
+      expect(store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
+    });
   });
 });

@@ -119,12 +119,12 @@ export function graphInStore(orch: Orchestrator): boolean {
  */
 export async function writeGraphAndReload(orch: Orchestrator, content: string, recordImport = true): Promise<ApiResponse> {
   const rev = parseGraph(content).rev;
-  allowGraphRev(orch, rev);
   const record = (payload: Record<string, unknown>): void => {
     if (recordImport) orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now());
   };
   if (graphInStore(orch)) {
     const proposed = orch.store.setProposedGraph(rev, content);
+    allowGraphRev(orch, rev);
     record({ rev, slot: 'proposed', stamp: proposed.stamp });
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
@@ -136,6 +136,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string, r
   const tmp = `${target}.${process.pid}.tmp`;
   await writeFile(tmp, content, 'utf8');
   await rename(tmp, target);
+  allowGraphRev(orch, rev);
   record({ rev, path: target });
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
@@ -152,16 +153,22 @@ async function graphText(orch: Orchestrator): Promise<string | undefined> {
 }
 
 /** Puts the graph document back exactly as `graphText` read it, an empty slot and a previously rejected stamp included, then reloads. */
-async function restoreGraphText(orch: Orchestrator, text: string | undefined): Promise<void> {
+async function restoreGraphText(orch: Orchestrator, text: string | undefined, ifRev: string): Promise<void> {
   if (graphInStore(orch)) {
+    if (orch.store.getProposedGraph()?.rev !== ifRev) return;
     const kept = JSON.parse(text ?? '{}') as { proposed?: string; rejected?: string };
     orch.store.setKv(PROPOSED_GRAPH_KEY, kept.proposed ?? '');
     orch.store.setKv(REJECTED_STAMP_KEY, kept.rejected ?? '');
   } else if (text === undefined) {
+    if ((await graphInputRev(orch)) !== ifRev) return;
     await rm(orch.config.graphPath, { force: true });
   } else {
     const tmp = `${orch.config.graphPath}.${process.pid}.tmp`;
     await writeFile(tmp, text, 'utf8');
+    if ((await graphInputRev(orch)) !== ifRev) {
+      await rm(tmp, { force: true });
+      return;
+    }
     await rename(tmp, orch.config.graphPath);
   }
   await orch.loadGraph();

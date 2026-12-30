@@ -19,8 +19,8 @@ export interface GraphIo {
   snapshot(orch: Orchestrator): Promise<string | undefined>;
   /** The revision of the graph input a writer would read next, or undefined when there is none or it cannot be read. */
   inputRev(orch: Orchestrator): Promise<string | undefined>;
-  /** Put a snapshot back byte for byte and reload. */
-  restore(orch: Orchestrator, text: string | undefined): Promise<void>;
+  /** Put a snapshot back byte for byte and reload, but only while the input still has revision `ifRev`: it is checked again immediately before the input is replaced. */
+  restore(orch: Orchestrator, text: string | undefined, ifRev: string): Promise<void>;
 }
 
 const writing = new WeakSet<Orchestrator>();
@@ -151,18 +151,18 @@ export async function resolveApprovals(orch: Orchestrator, io: GraphIo): Promise
       const left = pending();
       if (left && (await unchanged(left.intent.rev)) && pending()) {
         retire(orch, left.intent.rev);
-        await io.restore(orch, left.intent.prior ?? undefined);
+        await io.restore(orch, left.intent.prior ?? undefined, left.intent.rev);
         orch.restoreGraphRejection(priorRejection);
       }
     } else {
       const left = pending();
       if (!left) continue;
       retire(orch, left.intent.rev);
-      clearIntent(orch, left.p.id);
       if (!blockedOnProposal(orch, left.p, left.edge) && (await unchanged(left.intent.rev))) {
-        await io.restore(orch, left.intent.prior ?? undefined);
+        await io.restore(orch, left.intent.prior ?? undefined, left.intent.rev);
         orch.restoreGraphRejection(undefined);
       }
+      clearIntent(orch, left.p.id);
       continue;
     }
     if (pending()) clearIntent(orch, listed.id);
@@ -212,7 +212,7 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
       orch.store.setKv(intentKey(p.id), JSON.stringify(intent));
       const written = await io.write(orch, content);
       if (written.body['accepted'] !== true) {
-        await io.restore(orch, prior);
+        await io.restore(orch, prior, candidate.rev);
         orch.restoreGraphRejection(priorRejection);
         clearIntent(orch, p.id);
         return refuse('the graph reload was refused; the graph was restored', { ...written.body });
