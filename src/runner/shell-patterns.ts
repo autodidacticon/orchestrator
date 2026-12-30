@@ -32,9 +32,8 @@ export function checkCommandPatterns(checkCommand: string | undefined): string[]
   return out;
 }
 
-function substitutionEnd(s: string, i: number): number {
+function arithmeticEnd(s: string, i: number): number {
   let depth = 1;
-  let braces = 0;
   let quote: string | undefined;
   for (; i < s.length; i++) {
     const c = s[i];
@@ -42,14 +41,7 @@ function substitutionEnd(s: string, i: number): number {
     else if (quote) {
       if (c === quote) quote = undefined;
     } else if (c === '"' || c === "'" || c === '`') quote = c;
-    else if (c === '$' && s[i + 1] === '$') i++;
-    else if (c === '$' && s[i + 1] === '{') {
-      braces++;
-      i++;
-    } else if (braces > 0) {
-      if (c === '$' && s[i + 1] === '(') i = substitutionEnd(s, i + 2) - 1;
-      else if (c === '}') braces--;
-    } else if (c === '(') depth++;
+    else if (c === '(') depth++;
     else if (c === ')' && --depth === 0) return i + 1;
   }
   return s.length;
@@ -77,11 +69,20 @@ function heredocsEnd(s: string, i: number, docs: readonly { word: string; strip:
 }
 
 function splitCommands(s: string): string[] {
+  return scan(s, 0, false).patterns;
+}
+
+/**
+ * Splits `s` from `start`. With `closing`, `start` is just inside a `$(`, `<(` or `>(` and the scan ends after the `)`
+ * that closes it, so quotes, comments, heredoc bodies and `${...}` decide that boundary the same way they split commands.
+ */
+function scan(s: string, start: number, closing: boolean): { patterns: string[]; end: number } {
   const out: string[] = [];
   let inner: string[] = [];
   let cur = '';
   let quote: string | undefined;
   let braces = 0;
+  let parens = 0;
   let heredocs: { word: string; strip: boolean }[] = [];
   const flush = () => {
     let seg = cur.trim();
@@ -91,7 +92,7 @@ function splitCommands(s: string): string[] {
     inner = [];
     cur = '';
   };
-  for (let i = 0; i < s.length; i++) {
+  for (let i = start; i < s.length; i++) {
     const c = s[i] as string;
     const next = s[i + 1];
     if (c === '\\' && quote !== "'") {
@@ -101,14 +102,14 @@ function splitCommands(s: string): string[] {
       if (c === quote) quote = undefined;
       cur += c;
     } else if (c === '$' && next === '(' && s[i + 2] === '(') {
-      const end = substitutionEnd(s, i + 2);
+      const end = arithmeticEnd(s, i + 2);
       cur += s.slice(i, end);
       i = end - 1;
     } else if ((c === '$' && next === '(') || (!quote && (c === '<' || c === '>') && next === '(')) {
-      const end = substitutionEnd(s, i + 2);
-      inner.push(...splitCommands(s.slice(i + 2, end - 1)));
-      cur += s.slice(i, end);
-      i = end - 1;
+      const sub = scan(s, i + 2, true);
+      inner.push(...sub.patterns);
+      cur += s.slice(i, sub.end);
+      i = sub.end - 1;
     } else if (c === '`') {
       const end = backtickEnd(s, i + 1);
       inner.push(...splitCommands(s.slice(i + 1, end - 1)));
@@ -120,7 +121,7 @@ function splitCommands(s: string): string[] {
     } else if (c === '"' || c === "'") {
       quote = c;
       cur += c;
-    } else if (c === '$' && next === '$') {
+    } else if (c === '$' && next === '$' && s[i + 2] !== '(') {
       cur += '$$';
       i++;
     } else if (c === '$' && next === '{') {
@@ -173,12 +174,17 @@ function splitCommands(s: string): string[] {
     } else if (c === '|') {
       flush();
       if (next === '|' || next === '&') i++;
+    } else if (c === ')' && closing && parens === 0) {
+      flush();
+      return { patterns: out, end: i + 1 };
     } else if (c === '&' || c === ';' || c === '\n' || c === '(' || c === ')') {
+      if (c === '(') parens++;
+      else if (c === ')' && parens > 0) parens--;
       flush();
     } else {
       cur += c;
     }
   }
   flush();
-  return out;
+  return { patterns: out, end: s.length };
 }

@@ -5,14 +5,14 @@ The check-command patterns that OpenCode's bash rules, agy's `command(...)` rule
 ## What Changes
 
 - The splitter reads an unquoted `${...}` as part of its word up to the closing `}`, with nested `${...}`, quotes, backslash escapes and substitutions inside it read as they are elsewhere. A substitution inside one still gives its commands patterns of their own.
-- The end of a `$(...)` is found the same way, so a `)` inside a `${...}`, or a `}` inside a `$(...)` within one, does not end it early.
+- A `$(...)`, `<(...)` or `>(...)` ends where the splitter's own rules for quotes, comments, heredoc bodies and `${...}` close it. A `)` inside a `${...}` no longer ends it early, and a `${` in its comment or quoted heredoc body opens nothing.
 - `\$` and the `$$` parameter open no expansion, and a bare `{` does not nest, so a `#` after them still starts a comment.
-- Inputs without an unquoted `${` or `$$` split as before. The only other input that changes is `$$(`, which no shell runs.
+- Inputs without an unquoted `${` split as before, `$$(` included, with one exception. A quote or parenthesis in a comment or heredoc body inside a substitution used to move the substitution's end, and now the shells' reading decides it.
 
 ## Capabilities
 
 ### Modified Capabilities
-- `worker-runners`: the check-command patterns keep a parameter expansion whole.
+- `worker-runners`: the check-command patterns keep a parameter expansion whole, and check-command splitting ignores separators inside one.
 
 ## Impact
 
