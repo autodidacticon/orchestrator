@@ -127,3 +127,7 @@ A runner whose CLI can treat an MCP server as optional or gate its tools behind 
 - **WHEN** the daemon answers the shim's submit probe 400 naming the missing `sealedSha` field because it reads it as a submit without a sealed commit
 - **THEN** the shim goes on with the ordinary push and submit, and no other 400 or refusal lets it push; a later launch in the same clone is not bound by an earlier launch's checkpoint
 
+
+#### Scenario: A refused seal frees the checkpoint
+- **WHEN** the daemon refuses a prerequisite's seal with a 4xx, or a 503 because origin could not be read, and records nothing
+- **THEN** the shim removes its checkpoint record, so the worker's later fallback and hand-back still save newer work, while a lost reply or any other unknown outcome keeps the record

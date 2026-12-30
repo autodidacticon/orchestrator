@@ -259,6 +259,40 @@ describe('slice: the MCP shim in remote mode', () => {
     }
   }, 60_000);
 
+  it('a seal the daemon refuses for an unreadable origin leaves no checkpoint, so newer work still goes out on hand-back', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    commit(clone, 'work.txt');
+    const refusing = http2.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+      if (body.toString().includes('"sealedSha"')) {
+        res.writeHead(503, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'originUnreachable', branch: launch.branch, message: 'origin is down' }));
+        return;
+      }
+      const up = await fetch(`${h.orch.apiBaseUrl}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', authorization: String(req.headers['authorization']) }, body });
+      res.writeHead(up.status, { 'content-type': 'application/json' }).end(await up.text());
+    });
+    await new Promise<void>((r) => refusing.listen(0, '127.0.0.1', r));
+    try {
+      const client = await connect(shimEnvFor(`http://127.0.0.1:${(refusing.address() as { port: number }).port}`, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch, ORCH_RETRY_WINDOW_MS: '600' }));
+      const first = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } });
+      expect((first as { isError?: boolean }).isError).toBe(true);
+      const { acceptedCheckpoint, handBack } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/terminate.ts')).href)) as {
+        acceptedCheckpoint(clone: string, launchId: string): Promise<string | undefined>;
+        handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: (...a: unknown[]) => Promise<unknown> }): Promise<{ pushed: boolean }>;
+      };
+      expect(await acceptedCheckpoint(clone, launch.launchId)).toBeUndefined();
+      const newer = commit(clone, 'later.txt');
+      expect(await handBack({ clone, branch: launch.branch, launchId: launch.launchId, workerId: 'w1', call: async () => ({ status: 200, body: {} }) })).toMatchObject({ pushed: true });
+      expect(originTip(f, launch.branch)).toBe(newer.trim());
+    } finally {
+      refusing.close();
+    }
+  }, 60_000);
+
   it('a 400 that does not name the missing sealed commit is returned and pushes nothing', async () => {
     const f = fixture();
     const { h, launch } = await claimed(f);

@@ -12,7 +12,7 @@
  * loads or rejects the file itself.)
  */
 import { readFileSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { isEntrypoint } from '../entry.js';
@@ -182,11 +182,27 @@ async function remotePrerequisite(env: ShimEnv & { remote: NonNullable<ShimEnv['
     const { ok: _ok, status, ...body } = prepared;
     return { status, body };
   }
-  const marker = path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE);
-  await writeFile(marker, `${env.launchId} ${prepared.sealedSha}\n`);
+  await recordCheckpoint(env.remote.worktree, env.launchId, prepared.sealedSha);
   const res = await forward(env, 'prerequisite', { ...args, sealedSha: prepared.sealedSha });
-  if (res.status >= 400 && res.status < 500) await rm(marker, { force: true });
+  if (refusedSeal(res)) await rm(path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE), { force: true });
   return keepCheckpoint(env, res);
+}
+
+/** INVARIANT: the record is replaced by rename, so an exit path reading it never sees it empty, and rewriting the same commit changes nothing. */
+async function recordCheckpoint(worktree: string, launchId: string, sha: string): Promise<void> {
+  const file = path.join(worktree, '.git', PREREQUISITE_ACCEPTED_FILE);
+  const record = `${launchId} ${sha}\n`;
+  if ((await readFile(file, 'utf8').catch(() => undefined)) === record) return;
+  const tmp = `${file}.${process.pid}.tmp`;
+  await writeFile(tmp, record);
+  await rename(tmp, file);
+}
+
+/** A definite refusal records nothing at the daemon: any 4xx, or the 503 of a seal whose origin could not be read. Other 5xx answers and lost replies stay unknown. */
+function refusedSeal(res: { status: number; body: unknown }): boolean {
+  if (res.status >= 400 && res.status < 500) return true;
+  const error = (res.body as { error?: unknown } | undefined)?.error;
+  return res.status === 503 && (error === 'originUnreachable' || error === 'originRefused');
 }
 
 /**
@@ -196,7 +212,8 @@ async function remotePrerequisite(env: ShimEnv & { remote: NonNullable<ShimEnv['
  */
 async function keepCheckpoint(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, res: { status: number; body: unknown }): Promise<{ status: number; body: unknown }> {
   const ack = res.body as { accepted?: unknown; sealedSha?: unknown } | undefined;
-  if (ack?.accepted === true && typeof ack.sealedSha === 'string') await writeFile(path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE), `${env.launchId} ${ack.sealedSha}\n`);
+  if (ack?.accepted !== true || typeof ack.sealedSha !== 'string') return res;
+  await recordCheckpoint(env.remote.worktree, env.launchId, ack.sealedSha);
   return res;
 }
 

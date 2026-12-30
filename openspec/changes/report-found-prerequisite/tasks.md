@@ -18,4 +18,4 @@
 - [x] 4.2 Staged, serialized, identity-checked dependency acceptance carried through tracker imports
 - [x] 4.3 Teach every worker surface and host skill; keep a remote carried diff across a fresh clone
 - [x] 4.4 Fence the answer route, preserve accepted edges across refreshes, serialize remote terminal calls, and list accepted outside issues in the regular tracker refresh
-- [x] 4.5 Commit the graph import event with the approval and finish an interrupted approval at startup and on reject
+- [x] 4.5 Record the operator's accept intent before the graph write, commit the import event with the approval, finish an interrupted approval at startup, free the checkpoint after a refused seal

@@ -52,5 +52,9 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 - **THEN** the graph import event, the proposal's approval and the task's release commit in one transaction, and a refused candidate records no import event
 
 #### Scenario: An interrupted approval is finished, never rejected
-- **WHEN** the daemon stopped after the edge entered the active graph and before the approval committed, leaving the proposal pending and the task blocked
-- **THEN** a reject answers 409 because the proposal is already accepted, startup accepts it, and a repeated accept finishes it, so a rejected prerequisite never stays in the graph
+- **WHEN** the daemon stopped after the operator's accept recorded its target and the edge entered the active graph, before the approval committed
+- **THEN** a reject answers 409 because the proposal is already accepted, startup accepts it, and a repeated accept finishes it with the same target node; a reject before the edge is active answers 409 asking to accept again
+
+#### Scenario: An imported edge is not an approval
+- **WHEN** an ordinary graph import or tracker import adds the proposed edge while the task is blocked on the proposal
+- **THEN** the proposal stays pending and the task stays blocked until the operator accepts or rejects it

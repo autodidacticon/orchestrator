@@ -18,7 +18,7 @@ import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
 import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
 import { REJECTED_STAMP_KEY } from '../graph/source.js';
-import { acceptDependency, carryAcceptedEdges, exclusiveGraphWrite, finishInterruptedApprovals, graphWriting } from './dependency-edges.js';
+import { acceptDependency, approvalInterrupted, carryAcceptedEdges, exclusiveGraphWrite, finishInterruptedApprovals, graphWriting } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -279,7 +279,11 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
  * takes either, since a worker loop reads it; `renew` is an agent route (the launch token); the probes are open.
  * See specs/operator-control "API authentication".
  */
-export { finishInterruptedApprovals };
+/** Starts the scheduler, then commits any operator accept the previous daemon left half done. */
+export async function startWithApprovals(orch: Orchestrator): Promise<void> {
+  await orch.start();
+  finishInterruptedApprovals(orch);
+}
 
 export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, startScheduler?: () => Promise<void>): void {
   registerGraphView(server, orch);
@@ -645,6 +649,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     finishInterruptedApprovals(orch, { holdingLock: true });
     const current = orch.store.getProposal(p.id);
     if (current?.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${current?.status ?? 'gone'}` } };
+    if (approvalInterrupted(orch, p.id)) return { status: 409, body: { ok: false, reason: `an accept of proposal ${id} was interrupted; accept it again to finish it` } };
     const note = String(body['note'] ?? '').trim();
     if (!note) return { status: 409, body: { ok: false, reason: 'a note is required' } };
     orch.store.transaction(() => {
