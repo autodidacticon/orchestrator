@@ -224,7 +224,7 @@ The bounded timeout is below the server's `timeout` in `opencode.json`.
 
 On every return, including completion, check the latest digest. When `outboxReady` is true,
 drain effects before acting on the digest. If `trackerAnswersFromComments` is true and a
-question is open, relay eligible answers.
+question is open, relay eligible answers. When `trackerRefreshDue` is true, refresh the tracker (section 2d).
 
 For tracker effects and eligible answers, follow sections 2a and 2b.
 
@@ -268,7 +268,7 @@ For tracker effects and eligible answers, follow sections 2a and 2b.
 - **finished** true: report the final state (done tasks, milestones) and stop.
 - **stalled** true: report `stallRoots` with their reasons. Offer the options that apply:
   `unblock` with an answer, `cancel` with release, `reopen`, or fixing the graph and
-  re-importing. Wait for the user.
+  re-importing. Wait for the user; when the digest has `trackerRefreshMs`, keep monitoring with `wait` while you wait, because a due refresh (section 2d) can end the stall, such as a closed external blocker, without an answer.
 - **blocked** tasks whose reason is `insufficientSpec`: tell the user which acceptance
   criteria are missing and offer to add them in the tracker and re-import.
 - **stuck** non-empty: call `status` and show each stuck task with its `idleMs` and
@@ -433,6 +433,20 @@ verification, reopened if done) and relaunched with a revision brief, and that t
 integration branch is never rewritten. Only after the user agrees call `reopen` with
 `cascade: true` and show the returned plan. If the refusal names a `publishing` task, wait a
 moment and retry.
+
+### 2d. Refresh the tracker
+
+When the digest has `trackerRefreshDue: true` (`tracker.refreshMs` is set, the run has the root it was imported from, and the interval has passed on the daemon's clock since the last read or failed refresh), refresh the tracker once, then read a fresh digest (`wait` with `timeoutMs: 0`) before acting on it. `trackerImport` is the recorded tracker: the `importRoot` and `importOptions` the run was imported with, and `observed`, the daemon's record of what the last complete read showed of each issue, keyed by the tracker's own identity for it. The daemon compares; you never hash or compare anything. When the digest has `trackerRefreshMs` but not `trackerRefreshDue`, a refresh will come: nothing here is needed yet.
+
+An observation of one issue is `{ updated, state, revision, title, description, parent, priority, blockers, labels, assignees }`: the last-updated value, the state, the tracker's revision or entity tag when it returns one, the title and description as the tracker holds them, the parent's identity when the issue is a child of the root, the priority as the import maps it, and the blocker identities, labels and assignees as lists. For an issue the tracker confirms is gone, it is `{ absent: true }`.
+
+1. Read the observation of every key of `trackerImport.observed` and of the root's current children in one compact list query where the tracker has one (Linear: filter by identifiers; GitHub: one search or batched query; Jira: one `key in (...)` search), following every page and every connection's cursor, never one capped list of recent issues, which can miss an old or outside blocker. This covers every external blocker, in other repositories or projects too. The title, description, labels and assignees are part of this read: no tracker revision changes with every edit, so a description-only edit that keeps the timestamp shows only there. Use one lookup per issue only when the tracker has no list form. Keep what you read as `observed`, a map from identity to observation.
+2. An identity the tracker confirms is gone, deleted or unreadable to you is `{ absent: true }`; it does not stop the other issues from being compared. A failed call, a timeout or an incomplete page is not an answer: conclude nothing, call `tracker_refreshed` with `failed: true`, tell the user once, until a refresh succeeds, which read failed, and keep monitoring. The daemon retries one interval later and keeps `trackerImport.observed` as it was.
+3. Call `tracker_refreshed` with `observed`. When the answer has `unchanged: true`, stop: do not read the root again and do not call `import_issues`. The list in step 1 is the whole cost of an unchanged refresh; it is not a second full import. A change caused by this run's own writes counts as a change, which costs one import that changes nothing.
+4. When the answer has `unchanged: false`, read the root as the `import` skill does, after step 1 and never before, and call `import_issues` with `root` set to `trackerImport.importRoot`, `options` set to `trackerImport.importOptions`, and `tracker` set to `trackerImport` with `observed` set to what step 1 read plus, in the same shape, every issue the root read returned that step 1 lacks (such as an outside blocker newly added to a child, which must be checked from the next interval) without overwriting one already in `observed`, so a tracker edit cannot change the run's review gate, scope headings or in-progress policy and an edit made while you read is seen at the next refresh. When reading the root is incomplete, or `import_issues` returns an error instead of an `accepted` answer, call `tracker_refreshed` with `failed: true` and tell the user once. A compatible reload applies as for any re-import: a closed external blocker releases its dependents, and an edited started task gets its `payloadChanged` notice.
+5. When the answer has `accepted: false` and `reasonCodes` includes `graphReadFailed`, nothing was refused: the daemon could not read the graph it was sent, and kept its previous record. Call `tracker_refreshed` with `failed: true`, tell the user once that the graph could not be read, and offer no stall choices. For any other `accepted: false` the graph is unchanged: normalize its `reasonCodes` and `reasons` into one sorted set and compare it with every set you already reported in this run; tell the user once for each set not reported before, naming each `reasonCodes` entry (for a new blocker on a started task, `depsChangedStarted`) and the choices the stall rule offers. Never apply the change yourself. A set reported once stays reported: do not name or describe that refusal again in any later message, including the closing summary when you stop the run or it finishes.
+
+When `trackerRefreshDue` is absent, make no tracker read for this purpose.
 
 ## 3. Pausing and stopping
 

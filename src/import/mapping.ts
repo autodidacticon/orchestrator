@@ -6,6 +6,7 @@ import { stringify as toYaml } from 'yaml';
 import { z } from 'zod';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
 import { hasOtherAssignee } from '../tracker/identity.js';
+import { observationSchema } from '../tracker/index.js';
 import { isAnyModelName, isEffort, isModelNameFor, isRunnerKind } from '../runner/selection.js';
 
 export const issueStateSchema = z.enum(['open', 'inProgress', 'done', 'cancelled']);
@@ -44,6 +45,11 @@ export const trackerSchema = z
     inProgressLabel: z.string().min(1).optional(),
     /** Resolved Linear user id, Jira accountId, or GitHub login. */
     assignee: z.string().trim().min(1).optional(),
+    /** The root and options the run was imported with; a tracker refresh imports again with the same ones. See specs/tracker-sync "Tracker refresh on an interval". */
+    importRoot: z.string().min(1).optional(),
+    importOptions: importOptionsSchema.partial().optional(),
+    /** The tracker's own identity for each issue to what the session read of it (updated, state, revision, title, description, blockers, labels, assignees, or absent); the daemon keeps one signature of each, and a refresh imports when any differs. */
+    observed: z.record(z.union([z.string(), observationSchema])).optional(),
   })
   .refine((t) => t.inProgressLabel === undefined || t.kind === 'github', { message: 'inProgressLabel applies to kind github only', path: ['inProgressLabel'] });
 

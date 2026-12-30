@@ -12,16 +12,17 @@ import path from 'node:path';
 import { parse as parseYaml, stringify as toYaml } from 'yaml';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
 import * as q from '../graph/query.js';
-import { trackerSchema } from '../import/mapping.js';
 import { RUNNER_KINDS, zeroByKind } from '../runner/selection.js';
 import { emptyWorkByKind } from '../loop/verdict.js';
 import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
-import { type OutboxEffect, setTracker, trackerOf } from '../state/store.js';
+import { type OutboxEffect, trackerOf } from '../state/store.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
 import { assignmentResultError, ownershipRequestCurrent } from '../tracker/ownership.js';
+import { trackerSchema } from '../import/mapping.js';
+import { recordTracker, settleTracker, refreshFacts, refreshIsDue, refusal, registerTrackerRefreshRoute, type TrackerWrite } from './tracker-refresh.js';
 import { cutSubmittedEvent, parseCutSubmitted, parseReviewQuery, reviewAnswer } from './review.js';
 import { selectionSchema, destinationFacts, selectDestination, readDestination, modeForDestination } from '../runs/destination.js';
 import { nativeSessionSchema } from '../runs/session.js';
@@ -48,7 +49,7 @@ export function digestOf(orch: Orchestrator, includeCompleted = false): Record<s
     trackerAnswersFromComments: orch.config.tracker.answersFromComments, trackerAnswerAuthors: policyReport(orch.config, orch.store)['answerAuthors'],
     outboxPending,
     outboxReady: outboxReady(orch, enabled, outboxPending),
-    trackerErrors: orch.trackerErrors(),
+    trackerErrors: orch.trackerErrors(), ...refreshFacts(orch),
   };
   /** Keys still unresolved; `checkCommand` here means submitted work is held until it is set. See specs/operator-control "Status report: configuration". */
   const needsConfig = orch.effective().needsConfig;
@@ -95,7 +96,6 @@ export function digestOf(orch: Orchestrator, includeCompleted = false): Record<s
     paused: s.paused,
   };
 }
-
 function validateGraphContent(content: string): ApiResponse | undefined {
   try {
     parseGraph(content);
@@ -105,7 +105,6 @@ function validateGraphContent(content: string): ApiResponse | undefined {
     throw err;
   }
 }
-
 /** A run whose state is in Postgres keeps its graph in the store: the proposed slot, not a file. See specs/graph-import. */
 export function graphInStore(orch: Orchestrator): boolean {
   return orch.config.store?.kind === 'postgres';
@@ -124,7 +123,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
     const accepted = active === rev;
-    return { status: 200, body: { rev, accepted, active, reasons: accepted ? [] : (orch.graphRejected()?.reasons ?? []), slot: 'proposed' } };
+    return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), slot: 'proposed' } };
   }
   const target = orch.config.graphPath;
   await mkdir(path.dirname(target), { recursive: true });
@@ -135,7 +134,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
   const accepted = active === rev;
-  return { status: 200, body: { rev, accepted, active, reasons: accepted ? [] : (orch.graphRejected()?.reasons ?? []), path: target } };
+  return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), path: target } };
 }
 
 type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
@@ -362,6 +361,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   });
   server.addRoute('POST', /^\/v1\/tasks\/([^/]+)\/nudge$/, async (_req, body, [id]) => result(orch.nudge(id as string, String(body['message'] ?? ''))));
   registerVerifyRoutes(server, orch);
+  registerTrackerRefreshRoute(server, orch);
   const dispatchOwner = (id: string, headers: import('node:http').IncomingHttpHeaders): boolean => {
     if (!orch.store.getKv('dispatch.owner.' + id) && readDestination(orch.store)?.value !== 'remote-pool') return true;
     const launch = orch.store.getLaunch(id);
@@ -548,7 +548,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     let read = durableEvents();
     // A draining server ends the wait and answers what it has. See specs/operator-control "Container mode: in-flight requests drained".
     while (read.events.length === 0 && Date.now() < deadline && !server.draining) {
-      if (wakeOnOutbox && outboxReady(orch, trackerEnabled(orch.config, orch.store), orch.store.countOutbox('pending'))) break;
+      if (wakeOnOutbox && (outboxReady(orch, trackerEnabled(orch.config, orch.store), orch.store.countOutbox('pending')) || refreshIsDue(orch))) break;
       await new Promise((r) => setTimeout(r, 200));
       read = durableEvents();
     }
@@ -581,18 +581,18 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     else return { status: 400, body: { error: 'content (string) or nodes (array) required' } };
     const invalid = validateGraphContent(content);
     if (invalid) return invalid;
+
+    let written: TrackerWrite | undefined;
     if (body['tracker'] !== undefined) {
       const parsed = trackerSchema.safeParse(body['tracker']);
       if (!parsed.success) return { status: 400, body: { error: 'invalid tracker', issues: parsed.error.issues } };
-      const rec = { ...parsed.data, recordedAt: orch.now() };
-      orch.store.transaction(() => {
-        setTracker(orch.store, rec);
-        orch.store.appendEvent({ kind: 'tracker.recorded', payload: { ...rec } }, orch.now());
-      });
+      written = recordTracker(orch, parsed.data);
     }
+
     graphWritePending = true;
     try {
-      return await writeGraphAndReload(orch, content);
+      const write = () => writeGraphAndReload(orch, content);
+      return await settleTracker(orch, written, write);
     } finally {
       graphWritePending = false;
     }

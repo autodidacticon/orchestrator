@@ -38,7 +38,7 @@
 - **finished** true: report the final state (done tasks, milestones) and stop.
 - **stalled** true: report `stallRoots` with their reasons. Offer the options that apply:
   `unblock` with an answer, `cancel` with release, `reopen`, or fixing the graph and
-  re-importing. Wait for the user.
+  re-importing. Wait for the user; when the digest has `trackerRefreshMs`, keep monitoring with `wait` while you wait, because a due refresh (section 2d) can end the stall, such as a closed external blocker, without an answer.
 - **blocked** tasks whose reason is `insufficientSpec`: tell the user which acceptance
   criteria are missing and offer to add them in the tracker and re-import.
 - **stuck** non-empty: call `status` and show each stuck task with its `idleMs` and

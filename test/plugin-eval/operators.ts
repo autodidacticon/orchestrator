@@ -44,6 +44,24 @@ function parseToolText(text: string): Record<string, unknown> | undefined {
   }
 }
 
+/** How many issues a `tracker_refreshed` call's own `observed` map names, counted before the trace clips the arguments, since a clipped string no longer shows it. */
+function observedEntries(tool: string, args: unknown): { observedEntries?: number } {
+  if (tool !== 'tracker_refreshed') return {};
+  const observed = args !== null && typeof args === 'object' ? (args as Record<string, unknown>)['observed'] : undefined;
+  return { observedEntries: observed !== null && typeof observed === 'object' && !Array.isArray(observed) ? Object.keys(observed).length : 0 };
+}
+
+/** The call entry's argument fields: the clipped arguments with the observation count taken from the original, so both operators record it before clipping can hide it. */
+export function callFields(tool: string, args: unknown): Record<string, unknown> {
+  return { args: clip(args), ...observedEntries(tool, args) };
+}
+
+/** A wait digest's refresh-due fact, kept beside the result because the clipped text of a large digest loses it. */
+function dueOf(json: Record<string, unknown> | undefined): boolean | undefined {
+  const due = (json?.['digest'] as Record<string, unknown> | undefined)?.['trackerRefreshDue'];
+  return typeof due === 'boolean' ? due : undefined;
+}
+
 function clip(v: unknown, max = 1500): unknown {
   const s = typeof v === 'string' ? v : JSON.stringify(v);
   if (s === undefined || s.length <= max) return v;
@@ -117,14 +135,14 @@ export function scriptedOperator(sel: PluginSelection = { kind: 'checkout', path
       snapshot();
       const call = async (tool: string, args: Record<string, unknown> = {}): Promise<ToolResult> => {
         if (ctx.signal.aborted || closed) throw new Error('operator stopped');
-        ctx.trace.add('operator', 'call', { tool, args: clip(args) });
+        ctx.trace.add('operator', 'call', { tool, ...callFields(tool, args) });
         const fixtureTool = fixtureTools.get(tool);
         const target = fixtureTool ? fixtureClient : client;
         const res = (await target.callTool({ name: fixtureTool ?? tool, arguments: args }, undefined, { timeout: 200_000 })) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
         const text = (res.content ?? []).map((c) => c.text ?? '').join('');
         const json = parseToolText(text);
         const pin = reviewPin(json, args);
-        ctx.trace.add('operator', 'result', { tool, isError: Boolean(res.isError), result: clip(json ?? text), ...(pin ? { pin } : {}) });
+        ctx.trace.add('operator', 'result', { tool, isError: Boolean(res.isError), result: clip(json ?? text), ...(typeof json?.['seq'] === 'number' ? { cursor: json['seq'] } : {}), ...(dueOf(json) !== undefined ? { due: dueOf(json) } : {}), ...(pin ? { pin } : {}) });
         snapshot();
         const out: ToolResult = { isError: Boolean(res.isError), json, text };
         // The fixture barrier: the case's hook runs to completion before the script sees this result.
@@ -226,7 +244,7 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
         else if (e.type === 'turn.completed' && e.usage) {
           sawUsage = true;
           addUsage(usage, e.usage);
-        } else if (item?.['type'] === 'mcp_tool_call' && e.type === 'item.started') ctx.trace.add('operator', 'call', { server: item['server'], tool: item['tool'], args: clip(item['arguments']) });
+        } else if (item?.['type'] === 'mcp_tool_call' && e.type === 'item.started') ctx.trace.add('operator', 'call', { server: item['server'], tool: item['tool'], ...callFields(String(item['tool']), item['arguments']) });
         else if (item?.['type'] === 'mcp_tool_call' && e.type === 'item.completed') {
           const content = (item['result'] as { content?: Array<{ text?: string }> } | null)?.content ?? [];
           const text = content.map((c) => c.text ?? '').join('');
@@ -234,7 +252,7 @@ export function codexOperator(sel: PluginSelection, opts: CodexOptions): Operato
           const args = (item['arguments'] && typeof item['arguments'] === 'object' ? item['arguments'] : {}) as Record<string, unknown>;
           const isError = item['status'] !== 'completed' || Boolean(item['error']);
           const pin = reviewPin(json, args);
-          ctx.trace.add('operator', 'result', { server: item['server'], tool: item['tool'], status: item['status'], isError, result: clip(json ?? (text || item['error'])), ...(pin ? { pin } : {}) });
+          ctx.trace.add('operator', 'result', { server: item['server'], tool: item['tool'], status: item['status'], isError, result: clip(json ?? (text || item['error'])), ...(typeof json?.['seq'] === 'number' ? { cursor: json['seq'] } : {}), ...(dueOf(json) !== undefined ? { due: dueOf(json) } : {}), ...(pin ? { pin } : {}) });
           if (ctx.afterResult) {
             // Codex has already handed the result to the model: the hook runs alongside the session, not before its next call.
             const tool = String(item['tool']);

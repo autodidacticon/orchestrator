@@ -25,7 +25,7 @@ export {
 export const TOOL_NAMES = [
   'run', 'start', 'stop', 'status', 'runs', 'import_issues', 'import_graph', 'wait', 'review',
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
-  'outbox', 'ack', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal', 'accept_held', 'reject_held',
+  'outbox', 'ack', 'tracker_refreshed', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal', 'accept_held', 'reject_held',
   'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
   'configure', 'dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'attach_session', 'codex_ready_batch', 'codex_bootstrap', 'launch_bind_child', 'launch_usage',
 ] as const;
@@ -243,7 +243,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
           if (err instanceof ImportError) return { status: 400, body: { error: err.message, details: err.details } };
           throw err;
         }
-        const r = await c.call('PUT', '/v1/graph', { content: mapped.content, ...(a.tracker ? { tracker: a.tracker } : {}) });
+        const r = await c.call('PUT', '/v1/graph', { content: mapped.content, ...(a.tracker ? { tracker: { ...a.tracker, importRoot: a.root, ...(a.options ? { importOptions: a.options } : {}) } } : {}) });
         return { status: r.status, body: { ...r.body, summary: mapped.summary } };
       }),
   );
@@ -254,7 +254,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
   tool(
     'wait',
     {
-      description: `Block until something happens. Returns events after afterSeq (default: now), the latest seq, and a digest (openQuestions, awaitingReview, finished, stalled, stuck, pausedReason, deferred: the count of ready tasks held back by scope overlap, limitPools: pools held by a provider limit, each { name, resetAt, held }, needsConfig: configuration keys still unresolved, with checkCommand meaning submitted work is held until configure sets it, outboxPending, outboxReady: an enabled tracker has a listable effect, trackerEnabled, trackerAnswersFromComments, trackerErrors, profileHeld: per runner kind the tasks held by the profile hold, with the keys missing and the count of tasks, outOfScope: per task whose published diff left its declared scope, the files outside it (a report, never a hold), heldForAccept: present only while a green job is held because its diff modifies or deletes a verifier.protectedPaths file, per task its jobId, holdId and files (answer with accept_held or reject_held, passing the holdId), runnerUnavailable: requested spawn profiles whose runner is confirmed missing, with held and parked counts and proposed alternative selectors (none applied), workByKind: per runner kind { verdict, claimable, preparing, working } as in status). until: question | review | finished | stalled | actionable | any; actionable monitors spawn runs for operator decisions, pending tracker work or termination, omits routine events and advances seq over them. Read outbox only when outboxReady. Use any for detailed progress; any also returns on launch.stuck, launch.unstuck, and budget.exceeded. timeoutMs default ${WAIT_DEFAULT_MS}, cap ${WAIT_CAP_MS}. A milestone's submitted transition event comes cut like the review index (diffStat cut to review.statLines file lines, each closure summary cut to review.summaryChars with summaryLength, and an omitted list); the review tool holds the rest. Loop on this instead of polling status.`,
+      description: `Block until something happens. Returns events after afterSeq (default: now), the latest seq, and a digest (openQuestions, awaitingReview, finished, stalled, stuck, pausedReason, deferred: the count of ready tasks held back by scope overlap, limitPools: pools held by a provider limit, each { name, resetAt, held }, needsConfig: configuration keys still unresolved, with checkCommand meaning submitted work is held until configure sets it, outboxPending, outboxReady: an enabled tracker has a listable effect, trackerRefreshDue: tracker.refreshMs has passed since the last tracker read (with trackerReadAt), trackerEnabled, trackerAnswersFromComments, trackerErrors, profileHeld: per runner kind the tasks held by the profile hold, with the keys missing and the count of tasks, outOfScope: per task whose published diff left its declared scope, the files outside it (a report, never a hold), heldForAccept: present only while a green job is held because its diff modifies or deletes a verifier.protectedPaths file, per task its jobId, holdId and files (answer with accept_held or reject_held, passing the holdId), runnerUnavailable: requested spawn profiles whose runner is confirmed missing, with held and parked counts and proposed alternative selectors (none applied), workByKind: per runner kind { verdict, claimable, preparing, working } as in status). until: question | review | finished | stalled | actionable | any; actionable monitors spawn runs for operator decisions, pending tracker work or termination, omits routine events and advances seq over them. Read outbox only when outboxReady. Use any for detailed progress; any also returns on launch.stuck, launch.unstuck, and budget.exceeded. timeoutMs default ${WAIT_DEFAULT_MS}, cap ${WAIT_CAP_MS}. A milestone's submitted transition event comes cut like the review index (diffStat cut to review.statLines file lines, each closure summary cut to review.summaryChars with summaryLength, and an omitted list); the review tool holds the rest. Loop on this instead of polling status.`,
       inputSchema: { compact: z.boolean().optional().describe('For actionable waits, return only active decisions and the IDs completed at finish.'), afterSeq: z.number().int().nonnegative().optional(), timeoutMs: z.number().int().nonnegative().optional(), until: z.enum(['question', 'review', 'finished', 'stalled', 'actionable', 'any']).optional() },
     },
     async (a, c) => guarded(() => c.wait(a)),
@@ -366,6 +366,15 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
           ? c.call('POST', `/v1/outbox/${a.id}/nack`, { error: a.error })
           : c.call('POST', `/v1/outbox/${a.id}/ack`, { result: a.result });
       }),
+  );
+
+  tool(
+    'tracker_refreshed',
+    {
+      description: 'Report a due tracker refresh. Pass observed: the tracker identity to what you read of each issue (updated, state, revision, title, description, blockers, labels, assignees; absent: true for an issue the tracker confirms is gone). The daemon compares it with the recorded observations: unchanged: true ends the refresh until tracker.refreshMs passes again; unchanged: false names the changed identities, and you then re-read the root and call import_issues. With failed: true the tracker or the import could not be read completely: the interval restarts, trackerReadAt does not move and observed is kept.',
+      inputSchema: { failed: z.boolean().optional(), observed: trackerSchema.innerType().shape.observed },
+    },
+    async (a, c) => guarded(() => c.call('POST', '/v1/tracker/refreshed', a.failed === true ? { failed: true } : a.observed ? { observed: a.observed } : {})),
   );
 
   // A receipt is private to this MCP connection and stable across retries of the same offer.
