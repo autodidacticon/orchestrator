@@ -5,7 +5,7 @@
  * by the test. See specs/agent-protocol "MCP façade".
  */
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -155,6 +155,11 @@ describe('slice: the MCP shim in remote mode', () => {
     writeFileSync(path.join(clone, 'dirty.txt'), 'uncommitted\n');
     const again = parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: 'waits on GH-7' } }));
     expect(again).toEqual(r);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+
+    rmSync(path.join(clone, 'dirty.txt'));
+    const stale = await client.callTool({ name: 'prerequisite', arguments: { seq: 2, prerequisite: blocker, message: 'a stale second report' } });
+    expect((stale as { isError?: boolean }).isError).toBe(true);
     expect(originTip(f, launch.branch)).toBe(head.trim());
   }, 60_000);
 

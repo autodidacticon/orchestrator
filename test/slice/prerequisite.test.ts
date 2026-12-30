@@ -2,6 +2,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
+import { mapIssues } from '../../src/import/mapping.js';
 import type { Launch } from '../../src/state/store.js';
 import { gitIn, makeSlice, type SliceHarness } from './harness.js';
 
@@ -207,6 +208,33 @@ describe('a worker reports a found prerequisite', () => {
     expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
   }, 60_000);
 
+  it('releases the task once an ordinary tracker refresh reports the accepted outside issue closed, and a null node in an import is still a 400', async () => {
+    h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000 }, fileGraph: true });
+    await h.orch.tick();
+    const first = h.launchOf('C');
+    await prerequisite(h, first, { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-9' }, message: 'waits on GH-9' });
+    await http(h, 'POST', '/v1/proposals/C-p1/accept', {});
+    expect((await http(h, 'PUT', '/v1/graph', { nodes: [null] })).status).toBe(400);
+
+    const issue = (state: string) => ({
+      root: 'R',
+      issues: [
+        { id: 'R', title: 'Epic', state: 'open', blockedBy: [] },
+        { id: 'C', title: 'C', parent: 'R', state: 'open', description: 'Do C.\n\n## Acceptance criteria\n- a', blockedBy: [] },
+        { id: 'GH-9', title: 'Vendor fix', state, blockedBy: [] },
+      ],
+    });
+    const carried = [{ task: 'C', blocker: 'GH-9' }];
+    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issue('open'), carried).content })).body).toMatchObject({ accepted: true });
+    expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ kind: 'external', done: false });
+    await h.orch.tick();
+    expect(h.store.listLaunches({ taskId: 'C' })).toHaveLength(1);
+
+    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issue('done'), carried).content })).body).toMatchObject({ accepted: true });
+    expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ done: true });
+    await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
+  }, 60_000);
+
   describe('graph writes in flight', () => {
     async function gatedAccept(h: SliceHarness) {
       await h.orch.tick();
@@ -226,17 +254,19 @@ describe('a worker reports a found prerequisite', () => {
       return { accept, release };
     }
 
-    it('refuse a reject, a graph import and a follow-up accept while a dependency is being written, and a manual unblock then voids the acceptance and restores the file', async () => {
+    it('refuse a reject, a graph import, a manual unblock and a cancel while a dependency is being written, then apply the one decision', async () => {
       h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
       const before = readFileSync(h.graphPath, 'utf8');
       const { accept, release } = await gatedAccept(h);
       expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'no' })).status).toBe(409);
       expect((await http(h, 'PUT', '/v1/graph', { content: before })).status).toBe(409);
-      expect(h.orch.unblock('A')).toEqual({ ok: true });
+      expect(h.orch.unblock('A')).toMatchObject({ ok: false });
+      expect(h.orch.cancel('A', 'meanwhile')).toMatchObject({ ok: false });
       release();
-      expect((await accept).status).toBe(409);
-      expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
-      expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+      expect((await accept).body).toMatchObject({ ok: true, unblocked: true });
+      expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual(['B']);
+      expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
+      expect(h.orch.entry('A').status.kind).toBe('unstarted');
     }, 60_000);
 
     it('restore the exact file and leave the proposal pending when the reload is refused after the write', async () => {
@@ -248,6 +278,7 @@ describe('a worker reports a found prerequisite', () => {
       const res = await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
       expect(res.status).toBe(409);
       expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
+      expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual([]);
       expect(h.store.getProposal('A-p1')?.status).toBe('pending');
       expect(h.orch.entry('A').status.kind).toBe('blocked');
     }, 60_000);

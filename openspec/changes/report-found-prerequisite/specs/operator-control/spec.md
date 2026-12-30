@@ -32,8 +32,8 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 - **THEN** it accepts or rejects it by proposal id and creates no tracker issue
 
 #### Scenario: Competing decisions are fenced
-- **WHEN** a reject, a graph import or a follow-up accept arrives while a dependency is being written, or the task is unblocked by hand meanwhile
-- **THEN** the competing call answers 409 or the acceptance is voided, and the graph file is back byte for byte as it was
+- **WHEN** a reject, a graph import, a manual unblock or a cancel arrives while a dependency is being applied
+- **THEN** the competing call is refused, and the one decision applies: the candidate graph was validated before it was written, so the scheduler never sees a refused dependency
 
 #### Scenario: Outside issue identity
 - **WHEN** an existing node's `issue` names a different issue than the one accepted, or an import gives the accepted node's id to another node

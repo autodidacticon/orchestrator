@@ -63,7 +63,7 @@ describe('remote brief', () => {
     expect(md).toContain('- Integration branch: `main`');
     expect(md).toContain('- Clone: the current directory, a clone of the repository that the worker loop made');
     expect(md).toContain(`\`${API}/v1/launches/${l.launchId}/...\``);
-    expect(md).toContain('write your report to `.orchestrator/report.json`, relative to the root of your clone,');
+    expect(md).toContain('write your submit or fail report to `.orchestrator/report.json`, relative to the root of your clone,');
     expect(md).not.toContain(h!.config.dataDir);
     expect(md).not.toContain(path.join(h!.config.dataDir, 'worktrees'));
     expect(md).not.toContain(h!.config.repoPath);
@@ -130,7 +130,7 @@ describe('local briefs keep the worktree text', () => {
       { fallbackPath: '/w/.orchestrator/report.json', openspec: false },
     );
     expect(markdown).toContain('- Worktree: `/w`');
-    expect(markdown).toContain('write your report to `/w/.orchestrator/report.json` and exit');
+    expect(markdown).toContain('write your submit or fail report to `/w/.orchestrator/report.json` and exit');
     expect(markdown).not.toContain('git push origin');
   });
 });

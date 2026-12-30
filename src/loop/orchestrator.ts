@@ -1425,6 +1425,18 @@ export class Orchestrator implements OrchestratorCore {
 
   // ---- graph ----
 
+  private readonly staging = new Set<Id>();
+
+  /** Runs a decision that writes the graph on behalf of a blocked task. The operator calls that would move the task meanwhile (`unblock`, `cancel`) are refused until it ends, so a candidate graph validated beforehand is never made stale by the task changing under it. */
+  async stageDecision<T>(taskId: Id, run: () => Promise<T>): Promise<T> {
+    this.staging.add(taskId);
+    try {
+      return await run();
+    } finally {
+      this.staging.delete(taskId);
+    }
+  }
+
   private ingestReasons(graph: Graph): string[] {
     const reasons: string[] = [];
     for (const node of graph.nodes.values()) {
@@ -2083,7 +2095,13 @@ export class Orchestrator implements OrchestratorCore {
   async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; fromShim?: boolean; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
     const replayed = op === 'prerequisite' ? this.prerequisiteReplay(launchId, token, body, opts.boundChild) : undefined;
     if (replayed) return replayed;
-    if (op === 'prerequisite' && body['replayOnly'] === true) return { status: 404, body: { error: 'noStoredAcknowledgement' } };
+    if (op === 'prerequisite' && body['replayOnly'] === true) {
+      const live = this.authenticate(launchId, token);
+      if (!live) return { status: 401, body: { error: 'unauthorized' } };
+      const cur = this.entry(live.taskId);
+      if (cur.status.kind !== 'running' || cur.lease?.launchId !== launchId) return { status: 409, body: { error: 'notRunning', status: cur.status.kind } };
+      return { status: 404, body: { error: 'noStoredAcknowledgement' } };
+    }
     if (opts.boundChild !== undefined) {
       const bound = this.store.getLaunch(launchId);
       if (!bound || bound.worker?.native?.child !== opts.boundChild || !this.isActiveNativeClaim(bound) ||
@@ -2538,6 +2556,7 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   cancel(taskId: Id, reason: string, releasesDependents = this.config.cancelReleasesDependentsDefault): { ok: true } | { ok: false; reason: string } {
+    if (this.staging.has(taskId)) return { ok: false, reason: `a dependency decision for ${taskId} is being applied` };
     const entry = this.entry(taskId);
     if (entry.status.kind === 'done' || entry.status.kind === 'cancelled') {
       return { ok: false, reason: `task ${taskId} is ${entry.status.kind}` };
@@ -2643,7 +2662,8 @@ export class Orchestrator implements OrchestratorCore {
     this.store.setKv('cascade.pending', '');
   }
 
-  unblock(taskId: Id, opts: { answer?: string; acceptCandidate?: boolean } = {}): { ok: true } | { ok: false; reason: string } {
+  unblock(taskId: Id, opts: { answer?: string; acceptCandidate?: boolean; fenced?: boolean } = {}): { ok: true } | { ok: false; reason: string } {
+    if (this.staging.has(taskId) && !opts.fenced) return { ok: false, reason: `a dependency decision for ${taskId} is being applied` };
     const entry = this.entry(taskId);
     if (entry.status.kind !== 'blocked') return { ok: false, reason: `task ${taskId} is ${entry.status.kind}` };
     const reason = entry.status.reason;

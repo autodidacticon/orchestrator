@@ -425,7 +425,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
     ...(input.leaseTtlMs ? [leaseRule(input.leaseTtlMs)] : []),
     // The stuck limits and the time budget. See specs/agent-protocol "Brief states the limits in force".
     ...limitsLines(input.limits),
-    `- If the API fails for more than ${Math.round(input.retryWindowMs / 1000)}s, write your report to \`${opts.fallbackPath}\`${remote ? ', relative to the root of your clone,' : ''} and exit.`,
+    `- If the API fails for more than ${Math.round(input.retryWindowMs / 1000)}s, write your submit or fail report to \`${opts.fallbackPath}\`${remote ? ', relative to the root of your clone,' : ''} and exit. A prerequisite has no file fallback: call it again until the API answers.`,
     '- If any call returns 401, stop immediately: your launch has been revoked.',
     '',
   );

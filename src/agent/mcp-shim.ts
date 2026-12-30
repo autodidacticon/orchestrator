@@ -142,11 +142,11 @@ export async function report(env: ShimEnv, args: Record<string, unknown>): Promi
   return forward(env, 'report', { ...args, sealedSha: prepared.sealedSha });
 }
 
-/** The prerequisite tool: a remote launch's work is checked, pushed and sealed here first, as for a submit; the daemon's answer is returned unchanged. A repeated call asks the daemon for its stored acknowledgement first, so a retry neither re-checks the clone nor pushes again. */
+/** The prerequisite tool: a remote launch's work is checked, pushed and sealed here first, as for a submit; the daemon's answer is returned unchanged. A repeated call asks the daemon for its stored acknowledgement first, and only a live, authenticated launch with none stored is pushed for, so a retry or a stale report never moves the saved branch. */
 export async function prerequisite(env: ShimEnv, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   if (!env.remote) return forward(env, 'prerequisite', args);
   const replay = await forward(env, 'prerequisite', { ...args, replayOnly: true });
-  if (replay.status === 200) return replay;
+  if (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement') return replay;
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
   if (!prepared.ok) {
     const { ok: _ok, status, ...body } = prepared;

@@ -90,22 +90,19 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     if (reasons.length) return refuse('the graph reload would be refused; nothing was written', { reasons });
     const raced = staleReason(orch, p, edge);
     if (raced) return refuse(raced);
-    const written = await io.write(orch, content);
-    if (written.body['accepted'] !== true) {
-      await io.restore(orch, prior);
-      return refuse('the graph reload was refused; the graph was restored', { ...written.body });
-    }
-    const overtaken = staleReason(orch, p, edge);
-    if (overtaken) {
-      await io.restore(orch, prior);
-      return refuse(overtaken);
-    }
-    let unblocked = false;
-    orch.store.transaction(() => {
-      orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() });
-      unblocked = orch.unblock(edge.task).ok;
+    return orch.stageDecision(edge.task, async () => {
+      const written = await io.write(orch, content);
+      if (written.body['accepted'] !== true) {
+        await io.restore(orch, prior);
+        return refuse('the graph reload was refused; the graph was restored', { ...written.body });
+      }
+      let unblocked = false;
+      orch.store.transaction(() => {
+        orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() });
+        unblocked = orch.unblock(edge.task, { fenced: true }).ok;
+      });
+      return { status: 200, body: { ok: true, id: p.id, nodeId: target, dependency: { task: edge.task, dependsOn: target }, unblocked, written: true, ...written.body } } as ApiResponse;
     });
-    return { status: 200, body: { ok: true, id: p.id, nodeId: target, dependency: { task: edge.task, dependsOn: target }, unblocked, written: true, ...written.body } };
   });
 }
 
@@ -126,6 +123,7 @@ export function carryAcceptedEdges(orch: Orchestrator, content: string): { conte
     return { content };
   }
   if (!doc || !Array.isArray(doc.nodes)) return { content };
+  if (!doc.nodes.every((n) => n !== null && typeof n === 'object' && typeof (n as FileNode).id === 'string')) return { content };
   const nodes = doc.nodes as FileNode[];
   let changed = false;
   for (const p of accepted) {

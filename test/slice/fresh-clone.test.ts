@@ -184,6 +184,7 @@ describe('startup on a fresh clone', () => {
     const o = withOrigin();
     h = await makeSlice({
       graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n',
+      fileGraph: true,
       dir: o.dir,
       repo: o.repo,
       config: { ...pull, runner: { ...pull.runner, access: 'remote' as const }, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } },
@@ -210,6 +211,19 @@ describe('startup on a fresh clone', () => {
 
     expect(h.orch.entry('T1')).toMatchObject({ status: { kind: 'blocked' }, carry: { interrupted: { priorBranch: first.branch, headSha: sealedSha } } });
     expect(h.store.listEvents({ kind: 'recovery.workLost', taskId: 'T1' })).toEqual([]);
+
+    const call = async (method: string, route: string, body: Record<string, unknown>) => {
+      const r = await fetch(`${h!.orch.apiBaseUrl}${route}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+      return { status: r.status, body: (await r.json()) as Record<string, unknown> };
+    };
+    expect((await call('POST', '/v1/proposals/T1-p1/accept', {})).body).toMatchObject({ ok: true, nodeId: 'GH-7', unblocked: true });
+    const closed = readFileSync(h.graphPath, 'utf8').replace('done: false', 'done: true');
+    expect((await call('PUT', '/v1/graph', { content: closed })).body).toMatchObject({ accepted: true });
+    await h.orch.tick();
+    const next = h.store.listLaunches({ taskId: 'T1' }).sort((a, b) => a.launchNo - b.launchNo).at(-1)!;
+    expect(next).toMatchObject({ status: 'claimable', launchNo: 2 });
+    const brief = next.briefMarkdown ?? '';
+    expect(brief).toContain(sealedSha.trim());
   }, 60_000);
 
   it('a parked launch whose brief names no lost ref keeps its brief as written, and a surviving worktree without one is prepared again', async () => {
