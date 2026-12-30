@@ -18,7 +18,7 @@ import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
 import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
 import { REJECTED_STAMP_KEY } from '../graph/source.js';
-import { acceptDependency, approvalInterrupted, approveAtAdoption, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, type GraphIo } from './dependency-edges.js';
+import { acceptDependency, approveAtAdoption, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, resolveApprovals, type GraphIo } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -184,7 +184,17 @@ async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }>
   return { nodes };
 }
 
-const graphIo: GraphIo = { read: readGraphFile, validate: validateGraphContent, write: (orch, content) => writeGraphAndReload(orch, content, false), snapshot: graphText, restore: restoreGraphText };
+async function graphInputRev(orch: Orchestrator): Promise<string | undefined> {
+  if (graphInStore(orch)) return orch.store.getProposedGraph()?.rev;
+  const text = await readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
+  try {
+    return text === undefined ? undefined : parseGraph(text).rev;
+  } catch {
+    return undefined;
+  }
+}
+
+const graphIo: GraphIo = { read: readGraphFile, validate: validateGraphContent, write: (orch, content) => writeGraphAndReload(orch, content, false), snapshot: graphText, inputRev: graphInputRev, restore: restoreGraphText };
 
 /**
  * Accept a proposal: append its node to the graph file, join the proposer's gated
@@ -198,6 +208,7 @@ export async function acceptProposal(orch: Orchestrator, id: string, opts: { nod
   if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
   if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts, graphIo);
   return exclusiveGraphWrite(orch, async () => {
+    await resolveApprovals(orch, graphIo);
     const p = orch.store.getProposal(id);
     if (!p || p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p?.status ?? 'gone'}` } };
     const nodeId = opts.nodeId?.trim() || p.id;
@@ -613,21 +624,22 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     if (typeof body['content'] === 'string') content = body['content'];
     else if (Array.isArray(body['nodes'])) content = toYaml({ nodes: body['nodes'] });
     else return { status: 400, body: { error: 'content (string) or nodes (array) required' } };
-    const carried = carryAcceptedEdges(orch, content);
-    if ('conflict' in carried) return { status: 409, body: { error: carried.conflict } };
-    content = carried.content;
-    const invalid = validateGraphContent(content);
-    if (invalid) return invalid;
+    return exclusiveGraphWrite(orch, async () => {
+      await resolveApprovals(orch, graphIo);
+      const carried = carryAcceptedEdges(orch, content);
+      if ('conflict' in carried) return { status: 409, body: { error: carried.conflict } };
+      const carriedContent = carried.content;
+      const invalid = validateGraphContent(carriedContent);
+      if (invalid) return invalid;
 
-    let written: TrackerWrite | undefined;
-    if (body['tracker'] !== undefined) {
-      const parsed = trackerSchema.safeParse(body['tracker']);
-      if (!parsed.success) return { status: 400, body: { error: 'invalid tracker', issues: parsed.error.issues } };
-      written = recordTracker(orch, parsed.data);
-    }
-
-    const write = () => writeGraphAndReload(orch, content);
-    return exclusiveGraphWrite(orch, () => settleTracker(orch, written, write));
+      let written: TrackerWrite | undefined;
+      if (body['tracker'] !== undefined) {
+        const parsed = trackerSchema.safeParse(body['tracker']);
+        if (!parsed.success) return { status: 400, body: { error: 'invalid tracker', issues: parsed.error.issues } };
+        written = recordTracker(orch, parsed.data);
+      }
+      return settleTracker(orch, written, () => writeGraphAndReload(orch, carriedContent));
+    });
   });
   // Proposals: held until a human accepts or rejects them. See specs/operator-control "Proposals".
   server.addRoute('GET', /^\/v1\/proposals$/, async (_req, query) => {
@@ -645,7 +657,9 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     const p = orch.store.getProposal(id as string);
     if (!p) return { status: 404, body: { error: `no proposal ${id}` } };
     if (p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p.status}` } };
-    if (await approvalInterrupted(orch, p, graphIo)) return { status: 409, body: { ok: false, reason: `an accept of proposal ${id} was interrupted; accept it again to finish it` } };
+    await resolveApprovals(orch, graphIo);
+    const settled = orch.store.getProposal(p.id);
+    if (settled?.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${settled?.status ?? 'gone'}` } };
     const note = String(body['note'] ?? '').trim();
     if (!note) return { status: 409, body: { ok: false, reason: 'a note is required' } };
     orch.store.transaction(() => {

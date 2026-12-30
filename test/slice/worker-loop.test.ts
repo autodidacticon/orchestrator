@@ -7,6 +7,8 @@ import { type ChildProcess, execFile, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
@@ -21,6 +23,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
 const fallbackAgent = path.resolve(here, '../agents/fallback-agent.ts');
 const checkpointAgent = path.resolve(here, '../agents/checkpoint-agent.ts');
+const shimSource = path.resolve(here, '../../src/agent/mcp-shim.ts');
 const resumeAgent = path.resolve(here, '../agents/resume-agent.ts');
 
 const harnesses: SliceHarness[] = [];
@@ -334,38 +337,75 @@ describe('slice: the remote worker loop', () => {
     expect(lines(w.stdout(), 'report accepted')).toHaveLength(1);
   }, 120_000);
 
-  describe('a fallback submit after the shim kept a prerequisite checkpoint', () => {
+  describe('a fallback submit after the real shim asked for a prerequisite', () => {
+    /** Forwards to the daemon; with `dropAccepted`, a prerequisite call that carries a sealed commit is answered by closing the connection after the daemon has handled it. */
+    async function proxy(target: string, dropAccepted: boolean): Promise<{ url: string; close: () => Promise<void> }> {
+      const server = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          const body = Buffer.concat(chunks);
+          void fetch(`${target}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', ...(req.headers.authorization ? { authorization: req.headers.authorization } : {}) }, body: req.method === 'GET' ? undefined : body })
+            .then(async (r) => {
+              const text = await r.text();
+              if (dropAccepted && req.url?.endsWith('/prerequisite') && body.toString().includes('"sealedSha"')) return req.socket.destroy();
+              res.writeHead(r.status, { 'content-type': 'application/json' }).end(text);
+            })
+            .catch(() => req.socket.destroy());
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+      return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, close: () => new Promise((resolve) => server.close(() => resolve())) };
+    }
+
     async function run(mode: string) {
       const f = fixture();
       const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, config: remoteRun(f.bare) });
       harnesses.push(h);
       await h.orch.tick();
-      const w = startLoop(h, {
-        POD_NAME: 'w-1',
-        ORCH_WORKER_AGENT: 'command',
-        ORCH_WORKER_COMMAND: `${tsxCommand(checkpointAgent)} {briefJson} {taskId} {launchId}`,
-        ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
-        ORCH_WORKER_MAX_LAUNCHES: '1',
-        AGENT_MARKER: mode,
-        ORCH_RUNNER_ENV: 'AGENT_MARKER',
-      });
-      expect(await w.exited, w.stderr()).toBe(0);
-      const [launch] = h.store.listLaunches({ taskId: 'T1' });
-      const report = h.store.listEvents({ kind: 'agent.report', launchId: launch!.launchId });
-      const clone = cloneDirFor(path.join(f.dir, 'cache'), f.bare);
-      return { tip: gitIn(f.bare, 'rev-parse', `refs/heads/${launch!.branch}`).trim(), report, head: gitIn(clone, 'rev-parse', 'HEAD').trim(), kept: gitIn(clone, 'rev-parse', 'HEAD~1').trim() };
+      const via = await proxy(h.orch.apiBaseUrl, mode === 'lost');
+      try {
+        const w = startLoop(h, {
+          POD_NAME: 'w-1',
+          ORCH_WORKER_AGENT: 'command',
+          ORCH_WORKER_COMMAND: `${tsxCommand(checkpointAgent)} {briefJson} {taskId} {launchId}`,
+          ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
+          ORCH_WORKER_MAX_LAUNCHES: '1',
+          AGENT_MODE: mode,
+          AGENT_SHIM_API: via.url,
+          AGENT_SHIM_SOURCE: shimSource,
+          ORCH_RUNNER_ENV: 'AGENT_MODE,AGENT_SHIM_API,AGENT_SHIM_SOURCE',
+        });
+        expect(await w.exited, w.stderr()).toBe(0);
+        const [launch] = h.store.listLaunches({ taskId: 'T1' });
+        const submitted = h.store.listEvents({ kind: 'agent.report', launchId: launch!.launchId }).filter((e) => e.payload?.['kind'] === 'submit');
+        const clone = cloneDirFor(path.join(f.dir, 'cache'), f.bare);
+        return { h, submitted, tip: gitIn(f.bare, 'rev-parse', `refs/heads/${launch!.branch}`).trim(), head: gitIn(clone, 'rev-parse', 'HEAD').trim(), kept: gitIn(clone, 'rev-parse', 'HEAD~1').trim() };
+      } finally {
+        await via.close();
+      }
     }
 
-    it('submits the kept commit and leaves the pushed tip alone when this launch has a record', async () => {
-      const r = await run('this');
-      expect(r.tip).toBe(r.kept);
-      expect(r.report[0]!.payload).toMatchObject({ kind: 'submit', sealedSha: r.kept });
-      expect(r.kept).not.toBe(r.head);
+    it('submits and publishes the newest commit after the daemon definitely refused the prerequisite', async () => {
+      const r = await run('refused');
+      expect(r.submitted).toHaveLength(1);
+      expect(r.submitted[0]!.payload).toMatchObject({ sealedSha: r.head });
+      expect(r.tip).toBe(r.head);
+      expect(r.tip).not.toBe(r.kept);
+      expect(r.h.store.listProposals({})).toHaveLength(0);
     }, 120_000);
 
-    it.each(['other', 'none'])('pushes and submits the newest commit when the record is %s', async (mode) => {
+    it('keeps the origin tip at the checkpoint, the typed block and no submit after the daemon accepted a prerequisite whose reply was lost', async () => {
+      const r = await run('lost');
+      expect(r.tip).toBe(r.kept);
+      expect(r.tip).not.toBe(r.head);
+      expect(r.h.orch.entry('T1').status).toMatchObject({ kind: 'blocked', reason: { kind: 'needsPrerequisite', prerequisite: { kind: 'issue', ref: 'GH-7' } } });
+      expect(r.submitted).toHaveLength(0);
+    }, 120_000);
+
+    it.each(['other', 'none'])('pushes and submits the newest commit when the clone holds no checkpoint record for this launch (%s)', async (mode) => {
       const r = await run(mode);
-      expect(r.report[0]!.payload).toMatchObject({ kind: 'submit', sealedSha: r.head });
+      expect(r.submitted[0]!.payload).toMatchObject({ sealedSha: r.head });
       expect(r.tip).toBe(r.head);
     }, 120_000);
   });

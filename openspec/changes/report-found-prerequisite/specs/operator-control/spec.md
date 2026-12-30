@@ -51,9 +51,9 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 - **WHEN** an operator accepts a dependency
 - **THEN** the adopted graph snapshot, the graph import event, the proposal's approval and the task's release commit in one transaction, so no graph reader, scheduler or restarted daemon sees the dependency while its proposal is pending, and a refused candidate records no import event
 
-#### Scenario: An interrupted accept is finished by the next load, never rejected
-- **WHEN** the daemon stopped after the accept wrote its candidate and before the candidate was adopted
-- **THEN** the active graph shows no dependency, a reject answers 409 asking to accept again, the next load of that candidate adopts it together with the approval, and a repeated accept reuses the node the first one chose
+#### Scenario: An interrupted accept is finished before any other graph write
+- **WHEN** the daemon stopped, or the adoption failed, after the accept wrote its candidate and before the candidate was adopted
+- **THEN** the active graph shows no dependency, the next load of that candidate adopts it together with the approval, and a second dependency accept, a follow-up accept, a graph import or a reject first finishes that accept, so two candidates are never published together and a reject finds the proposal already accepted
 
 #### Scenario: An imported edge is not an approval
 - **WHEN** an ordinary graph import or tracker import adds the proposed edge while the task is blocked on the proposal
@@ -61,4 +61,8 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 
 #### Scenario: A task that moved on retires an interrupted accept
 - **WHEN** an accept was interrupted before its candidate was adopted and the task is then cancelled, answered or unblocked
-- **THEN** the recorded accept is retired, the candidate is taken back out of the graph input, an accept answers 409 as stale, and the proposal can be rejected
+- **THEN** a load refuses the abandoned candidate, so neither a tick nor a restart installs it, and the next graph write takes it back out of the graph input, retires the record, and leaves the proposal open to a stale accept answer or a reject
+
+#### Scenario: A replaced input retires an interrupted accept
+- **WHEN** an accept was interrupted and a replacement graph then took its candidate away
+- **THEN** the record is retired and the proposal can be rejected

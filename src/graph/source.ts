@@ -15,6 +15,8 @@ export interface GraphSource {
   poll(knownRev: string | undefined): Promise<{ content: string; graph: Graph; stamp?: number } | undefined>;
   /** Record that the document written at `stamp` was rejected. Only a source that evaluates a write once keeps it. */
   rejected?(stamp: number, reasons: string[]): void;
+  /** Forget that the last polled document was seen, so the next poll offers it again; a reload whose adoption failed calls it. */
+  unpolled?(): void;
   /** The recorded rejection of the current document, which is not evaluated again; undefined when there is none. */
   standingRejection?(): { reasons: string[] } | undefined;
 }
@@ -94,6 +96,10 @@ export class StoreGraphSource implements GraphSource {
     }
     if (graph.rev === knownRev) return undefined;
     return { content: proposed.content, graph, stamp: proposed.stamp };
+  }
+  unpolled(): void {
+    this.lastStamp = undefined;
+    this.lastKnown = undefined;
   }
   rejected(stamp: number, reasons: string[]): void {
     this.store.setKv(REJECTED_STAMP_KEY, JSON.stringify({ stamp, reasons }));

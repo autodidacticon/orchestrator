@@ -17,6 +17,8 @@ export interface GraphIo {
   write(orch: Orchestrator, content: string): Promise<ApiResponse>;
   /** The graph document exactly as stored, or undefined when none is. */
   snapshot(orch: Orchestrator): Promise<string | undefined>;
+  /** The revision of the graph input a writer would read next, or undefined when there is none or it cannot be read. */
+  inputRev(orch: Orchestrator): Promise<string | undefined>;
   /** Put a snapshot back byte for byte and reload. */
   restore(orch: Orchestrator, text: string | undefined): Promise<void>;
 }
@@ -102,29 +104,39 @@ export function approveAtAdoption(orch: Orchestrator): void {
       commitApproval(orch, p, p.edge, intent);
     }
   });
+  orch.guardGraphAdoption((rev) =>
+    orch.store
+      .listProposals({ status: 'pending' })
+      .filter((p) => p.kind === 'dependency' && p.edge && approvalIntent(orch, p.id)?.rev === rev && !blockedOnProposal(orch, p, p.edge))
+      .map((p) => `the accept of proposal ${p.id} was abandoned; its dependency is not adopted`),
+  );
 }
 
 /**
- * An accept that was recorded and has neither finished nor been refused. While its task is still blocked on the
- * proposal it can finish (a repeated accept does, and so does the next load), so the proposal is not decided another way.
- * Once the task moved on there is nothing left to approve: the record is retired and the candidate document is taken
- * back out of the graph input, so the dependency never appears without its approval.
+ * Settles every accept that was recorded and has neither finished nor been refused, before another writer reads the
+ * graph input. While its task is still blocked on the proposal and the input is still its candidate, the load adopts it
+ * with its approval; a refused load puts the previous input back. Once the task moved on, or the input was replaced,
+ * nothing is left to approve: the candidate is taken back out of the input (when it is still there) and the record is
+ * retired. Run it inside the graph write lock.
  */
-export async function approvalInterrupted(orch: Orchestrator, p: Proposal, io: GraphIo): Promise<boolean> {
-  const intent = approvalIntent(orch, p.id);
-  if (!intent) return false;
-  if (p.edge && blockedOnProposal(orch, p, p.edge)) return true;
-  clearIntent(orch, p.id);
-  const current = await io.snapshot(orch);
-  const rev = (() => {
-    try {
-      return current === undefined ? undefined : parseGraph(current).rev;
-    } catch {
-      return undefined;
+export async function resolveApprovals(orch: Orchestrator, io: GraphIo): Promise<void> {
+  for (const p of orch.store.listProposals({ status: 'pending' })) {
+    const intent = p.kind === 'dependency' && p.edge ? approvalIntent(orch, p.id) : undefined;
+    if (!intent || !p.edge) continue;
+    const here = (await io.inputRev(orch)) === intent.rev;
+    if (here && blockedOnProposal(orch, p, p.edge)) {
+      const priorRejection = orch.graphRejected();
+      await orch.loadGraph();
+      if (orch.store.getProposal(p.id)?.status === 'pending' && approvalIntent(orch, p.id)) {
+        await io.restore(orch, intent.prior ?? undefined);
+        orch.restoreGraphRejection(priorRejection);
+      }
+    } else if (here) {
+      await io.restore(orch, intent.prior ?? undefined);
+      orch.restoreGraphRejection(undefined);
     }
-  })();
-  if (rev === intent.rev) await io.restore(orch, intent.prior ?? undefined);
-  return false;
+    clearIntent(orch, p.id);
+  }
 }
 
 /**
@@ -139,7 +151,9 @@ export async function approvalInterrupted(orch: Orchestrator, p: Proposal, io: G
 export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: DependencyEdge, opts: { nodeId?: string }, io: GraphIo): Promise<ApiResponse> {
   return exclusiveGraphWrite(orch, async () => {
     const refuse = (reason: string, extra: Record<string, unknown> = {}): ApiResponse => ({ status: 409, body: { ok: false, reason, ...extra } });
-    await approvalInterrupted(orch, p, io);
+    await resolveApprovals(orch, io);
+    const decided = orch.store.getProposal(p.id);
+    if (decided?.status === 'accepted') return { status: 200, body: { ok: true, id: p.id, nodeId: decided.nodeId, duplicate: true, unblocked: true, written: false } };
     const stale = staleReason(orch, p, edge);
     if (stale) return refuse(stale);
     const issue = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;

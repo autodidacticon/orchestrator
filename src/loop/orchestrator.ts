@@ -1461,6 +1461,12 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   private readonly adoptionHooks: Array<(rev: string) => void> = [];
+  private readonly adoptionGuards: Array<(rev: string) => string[]> = [];
+
+  /** Registers a check that can refuse to adopt a revision, reported like any other refused reload. */
+  guardGraphAdoption(guard: (rev: string) => string[]): void {
+    this.adoptionGuards.push(guard);
+  }
 
   /** Registers a decision that commits in the same transaction as the adopted snapshot, so no reader sees the new graph without it. A hook that throws refuses the adoption. */
   onGraphAdopted(hook: (rev: string) => void): void {
@@ -1505,17 +1511,29 @@ export class Orchestrator implements OrchestratorCore {
         return;
       }
     }
+    const guarded = this.adoptionGuards.flatMap((guard) => guard(polled!.graph.rev));
+    if (guarded.length) {
+      this._graphRejected = { reasons: guarded };
+      if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, guarded);
+      this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: guarded } }, this.now());
+      return;
+    }
     // Invalidate even acknowledged ownership on a revision change, including A -> B -> A
     // reloads before a tick. A content hash alone would resurrect A's old approval.
     const previous = this._graph;
     const adopted = polled;
-    this.store.transaction(() => {
-      if (previous && previous.rev !== adopted.graph.rev) {
-        for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
-      }
-      this.store.setSnapshot(adopted.graph.rev, adopted.content);
-      for (const hook of this.adoptionHooks) hook(adopted.graph.rev);
-    });
+    try {
+      this.store.transaction(() => {
+        if (previous && previous.rev !== adopted.graph.rev) {
+          for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
+        }
+        this.store.setSnapshot(adopted.graph.rev, adopted.content);
+        for (const hook of this.adoptionHooks) hook(adopted.graph.rev);
+      });
+    } catch (err) {
+      this.graphSource.unpolled?.();
+      throw err;
+    }
     this._graph = polled.graph;
     this._graphRejected = undefined;
     if (!this.store.getKv('baselineHead')) {

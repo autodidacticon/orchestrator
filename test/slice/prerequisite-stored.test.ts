@@ -100,4 +100,61 @@ describe('a dependency approval over a stored graph', () => {
     expect(store.getKv('dependency.approving.A-p1')).toBeFalsy();
     expect(store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
   });
+
+  it('retries the pending candidate on the next load of the same daemon after the adoption failed', async () => {
+    const o = await blockedOnB();
+    const spy = vi.spyOn(store, 'updateProposal').mockImplementation(() => {
+      throw new Error('daemon stopped');
+    });
+    await expect(acceptProposal(o, 'A-p1', {})).rejects.toThrow('daemon stopped');
+    spy.mockRestore();
+    expect(depsOfA(o)).toEqual([]);
+    await o.loadGraph();
+    expect(depsOfA(o)).toEqual(['B']);
+    expect(store.getSnapshot()?.content).toMatch(/deps:\n\s+- B/);
+    expect(store.getProposal('A-p1')).toMatchObject({ status: 'accepted', nodeId: 'B' });
+    expect(o.entry('A').status.kind).toBe('unstarted');
+    expect(store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
+    expect(store.listEvents({ kind: 'graph.rejected' })).toHaveLength(0);
+  });
+
+  it('takes the candidate back out of the slot once the task moved on, so neither a tick nor a second accept installs it', async () => {
+    const o = await blockedOnB();
+    const before = readProposedGraph(store)!.content;
+    const spy = vi.spyOn(store, 'updateProposal').mockImplementation(() => {
+      throw new Error('daemon stopped');
+    });
+    await expect(acceptProposal(o, 'A-p1', {})).rejects.toThrow('daemon stopped');
+    spy.mockRestore();
+    expect(o.unblock('A')).toMatchObject({ ok: true });
+    await o.loadGraph();
+    expect(depsOfA(o)).toEqual([]);
+    expect(o.graphRejected()?.reasons.join(' ')).toContain('abandoned');
+    expect(await acceptProposal(o, 'A-p1', {})).toMatchObject({ status: 409 });
+    expect(readProposedGraph(store)?.content).toBe(before);
+    expect(store.getKv('dependency.approving.A-p1')).toBeFalsy();
+    await o.loadGraph();
+    expect(depsOfA(o)).toEqual([]);
+    expect(o.graphRejected()).toBeUndefined();
+    expect(store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
+  });
+
+  it('finishes an interrupted accept before a second dependency accept writes the slot', async () => {
+    const o = await blockedOnB();
+    store.setEntry('B', {
+      ...defaultEntry(1),
+      status: { kind: 'blocked', reason: { kind: 'needsPrerequisite', message: 'needs A', prerequisite: { kind: 'task', id: 'A' }, proposal: 'B-p1' } },
+    });
+    store.createProposal({ id: 'B-p1', kind: 'dependency', edge: { task: 'B', prerequisite: { kind: 'issue', ref: 'GH-1' }, reason: 'vendor' }, taskId: 'B', launchId: 'L2', status: 'pending', payload: { title: 'B', description: 'vendor', acceptanceCriteria: [] }, createdAt: 2 });
+    const spy = vi.spyOn(store, 'updateProposal').mockImplementation(() => {
+      throw new Error('daemon stopped');
+    });
+    await expect(acceptProposal(o, 'A-p1', {})).rejects.toThrow('daemon stopped');
+    spy.mockRestore();
+    expect(await acceptProposal(o, 'B-p1', {})).toMatchObject({ status: 200, body: { ok: true, nodeId: 'GH-1' } });
+    expect(store.getProposal('A-p1')?.status).toBe('accepted');
+    expect(depsOfA(o)).toEqual(['B']);
+    expect([...o.graph().nodes.get('B')!.deps]).toEqual(['GH-1']);
+    expect(store.listEvents({ kind: 'graph.imported' }).map((e) => e.payload?.['proposal'])).toEqual(['A-p1', 'B-p1']);
+  });
 });
