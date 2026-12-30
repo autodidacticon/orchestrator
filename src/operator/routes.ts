@@ -136,6 +136,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
     const accepted = active === effectiveRev();
+    if (accepted) orch.clearGraphRejection();
     return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), slot: 'proposed' } };
   }
   const target = orch.config.graphPath;
@@ -147,16 +148,17 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
   const accepted = active === effectiveRev();
+  if (accepted) orch.clearGraphRejection();
   return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), path: target } };
 }
 
 type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
 
 /** The graph input a load would read: the file, or under Postgres the proposed slot unless the source rejected it, or the active graph's document when there is none. A file that exists but cannot be read is an error, not a missing file. */
-async function graphInput(orch: Orchestrator): Promise<string> {
+async function graphInput(orch: Orchestrator, opts: { keepRejected?: boolean } = {}): Promise<string> {
   let text: string | undefined;
   if (graphInStore(orch)) {
-    if (!orch.graphSource.standingRejection?.()) text = orch.store.getProposedGraph()?.content;
+    if (opts.keepRejected || !orch.graphSource.standingRejection?.()) text = orch.store.getProposedGraph()?.content;
   } else {
     text = await readFile(orch.config.graphPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
       if (err.code === 'ENOENT') return undefined;
@@ -166,9 +168,9 @@ async function graphInput(orch: Orchestrator): Promise<string> {
   return text ?? orch.store.getSnapshot()?.content ?? '';
 }
 
-/** The graph input as a node list. */
+/** The proposed graph document as a node list, a rejected stored draft included, so a follow-up is appended to the document the operator last sent, and a draft that fails validation stays in place. */
 async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }> {
-  const parsed = parseYaml(await graphInput(orch)) as { nodes?: unknown } | undefined;
+  const parsed = parseYaml(await graphInput(orch, { keepRejected: true })) as { nodes?: unknown } | undefined;
   return { nodes: parsed && Array.isArray(parsed.nodes) ? (parsed.nodes as FileNode[]) : [] };
 }
 

@@ -815,6 +815,11 @@ export class Orchestrator implements OrchestratorCore {
     return this.graph().rev;
   }
 
+  /** A write the operator just made is the active graph, so an earlier rejection no longer describes the input. */
+  clearGraphRejection(): void {
+    this._graphRejected = undefined;
+  }
+
   graphRejected(): { reasons: string[]; codes?: string[] } | undefined {
     return this._graphRejected;
   }

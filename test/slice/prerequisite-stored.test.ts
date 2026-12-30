@@ -116,6 +116,17 @@ describe('a dependency approval over a stored graph', () => {
     expect(readProposedGraph(store)?.content).toBe(cyclic);
   });
 
+  it('keeps a rejected stored draft when an ordinary follow-up is accepted on top of it', async () => {
+    const o = await blockedOnB();
+    const draft = G.replace('id: B, deps: []', 'id: B, deps: [Z]');
+    store.setProposedGraph('g-bad', draft);
+    await o.loadGraph();
+    store.createProposal({ id: 'A-p2', taskId: 'A', launchId: 'L1', status: 'pending', payload: { title: 'more', description: 'more', acceptanceCriteria: ['a'] }, createdAt: 2 });
+    expect((await acceptProposal(o, 'A-p2', {})).status).toBe(400);
+    expect(readProposedGraph(store)?.content).toBe(draft);
+    expect(store.getProposal('A-p2')?.status).toBe('pending');
+  });
+
   it('refuses an edge whose graph would be refused, leaving the proposal pending, the slot untouched and nothing recorded', async () => {
     const o = await blockedOnB();
     const cyclic = G.replace('id: B, deps: []', 'id: B, deps: [A]');

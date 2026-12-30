@@ -347,7 +347,7 @@ describe('a worker reports a found prerequisite', () => {
     it('refuses an approval whose task is no longer in the graph input, committing neither the decision nor an event', async () => {
       h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
       await blockedOnB(h);
-      writeFileSync(h.graphPath, `nodes:\n${node('B')}`);
+      writeFileSync(h.graphPath, `nodes:\n${node('B', ', scope: ["src/**"]')}${node('E')}`);
       expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).status).toBe(409);
       expect(h.store.getProposal('A-p1')?.status).toBe('pending');
       expect(h.orch.entry('A').status.kind).toBe('blocked');
@@ -413,8 +413,48 @@ describe('a worker reports a found prerequisite', () => {
       expect(h.store.getProposal('A-p1')?.status).toBe('pending');
       expect(h.orch.entry('A').status.kind).toBe('blocked');
       expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
+      expect(h.store.listEvents({ kind: 'operator.acceptProposal' })).toEqual([]);
       expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
       expect(await graphSeen(h)).toEqual(['B']);
+    }, 60_000);
+
+    it('refuses an approval prepared from bytes older than a graph the daemon adopted meanwhile, keeping that edit and the block', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const stage = h.orch.stageDecision.bind(h.orch);
+      vi.spyOn(h.orch, 'stageDecision').mockImplementationOnce(async (task, fn) => {
+        writeFileSync(h!.graphPath, `${readFileSync(h!.graphPath, 'utf8')}${node('F')}`);
+        await h!.orch.loadGraph();
+        return stage(task, fn);
+      });
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).status).toBe(409);
+      expect(h.orch.graph().nodes.has('F')).toBe(true);
+      expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
+      expect(h.orch.graph().nodes.has('F')).toBe(true);
+    }, 60_000);
+
+    it('answers a malformed graph input with the ordinary validation response and commits nothing', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      for (const bad of ['nodes: [null]\n', 'nodes: [\n']) {
+        writeFileSync(h.graphPath, bad);
+        expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).status).toBe(400);
+        expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+      }
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
+    }, 60_000);
+
+    it('clears an earlier rejection when a valid write normalizes to the active graph', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const active = readFileSync(h.graphPath, 'utf8');
+      writeFileSync(h.graphPath, active.replace('deps: []', 'deps: [Z]'));
+      await h.orch.loadGraph();
+      expect(h.orch.graphRejected()).toBeDefined();
+      expect((await http(h, 'PUT', '/v1/graph', { content: active })).body).toMatchObject({ accepted: true });
+      expect(h.orch.graphRejected()).toBeUndefined();
     }, 60_000);
 
     it('refuses a reject, a graph import, a manual unblock and a cancel while the decision is being made, then applies the one decision', async () => {

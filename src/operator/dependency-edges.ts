@@ -19,7 +19,7 @@ export interface GraphIo {
 
 const inputNodes = (content: string): FileNode[] => {
   const doc = parseYaml(content) as { nodes?: unknown } | undefined;
-  return doc && Array.isArray(doc.nodes) ? (doc.nodes as FileNode[]) : [];
+  return doc && Array.isArray(doc.nodes) ? (doc.nodes as FileNode[]).filter((n) => n !== null && typeof n === 'object') : [];
 };
 
 const writing = new WeakSet<Orchestrator>();
@@ -75,18 +75,18 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     if (stale) return refuse(stale);
     const issue = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
     const target = edge.prerequisite.kind === 'task' ? edge.prerequisite.id : opts.nodeId?.trim() || edge.prerequisite.ref;
+    const readAt = orch.hasGraph() ? orch.graph().rev : undefined;
     const input = await io.input(orch);
+    const invalid = io.validate(input);
+    if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId: target } };
     const nodes = inputNodes(input);
-    const task = nodes.find((n) => n.id === edge.task);
-    if (!task) return refuse(`task ${edge.task} is not in the graph input`);
     const existing = nodes.find((n) => n.id === target);
     if (issue === undefined && !existing) return refuse(`prerequisite ${target} is no longer in the graph`);
     if (issue !== undefined && existing && !namesIssue(existing, issue)) return refuse(`node ${target} is not the outside issue ${issue}`);
-    const invalid = io.validate(input);
-    if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId: target } };
     const raced = staleReason(orch, p, edge);
     if (raced) return refuse(raced);
     return orch.stageDecision(edge.task, async () => {
+      if ((orch.hasGraph() ? orch.graph().rev : undefined) !== readAt) return refuse('the graph changed while the approval was prepared; try again');
       let unblocked = false;
       const adopted = orch.adoptWithDecision(input, {
         before: () => {
