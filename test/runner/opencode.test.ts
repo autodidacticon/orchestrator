@@ -126,8 +126,8 @@ describe('OpenCode per-launch config', () => {
 
   // Heredoc bodies and comments are not command nodes; a pattern from them would only over-allow (ORC-76).
   // See specs/worker-runners "Heredoc bodies and comments dropped", scenarios "An escaped blank before a hash" and
-  // "A line continuation before a hash": dash and bash 5 join the text around a backslash-newline, so a `#` right after
-  // one starts a comment only when an unescaped blank comes before the backslash.
+  // "A line continuation before a hash": dash and bash 5 remove a backslash-newline, which leaves the word boundary
+  // before it unchanged, so a `#` right after one starts a comment at the start of a command or after an unescaped blank.
   it('drops heredoc bodies and comments', () => {
     expect(checkCommandPatterns('cat <<EOF\n*\nEOF')).toEqual(['cat <<EOF']);
     expect(checkCommandPatterns("node - <<'EOF'\nrm -rf build\nEOF")).toEqual(["node - <<'EOF'"]);
