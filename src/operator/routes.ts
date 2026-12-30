@@ -18,7 +18,7 @@ import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
 import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
 import { REJECTED_STAMP_KEY } from '../graph/source.js';
-import { acceptDependency, approvalInterrupted, carryAcceptedEdges, exclusiveGraphWrite, finishInterruptedApprovals, graphWriting } from './dependency-edges.js';
+import { acceptDependency, approvalInterrupted, approveAtAdoption, carryAcceptedEdges, exclusiveGraphWrite, graphWriting, type GraphIo } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -115,12 +115,13 @@ export function graphInStore(orch: Orchestrator): boolean {
 /**
  * Write the proposed graph, then reload at once. The caller validated the content. Under a Postgres store the document
  * goes to the store's proposed slot; otherwise the run's graph file is replaced atomically. A rejected document stays
- * where it was written and the accepted snapshot is unchanged. With `deferEvent` the import event is handed to the caller
- * instead of recorded, so it can commit with the decision that caused it.
+ * where it was written and the accepted snapshot is unchanged. A dependency accept passes `recordImport` false: its import event commits with the approval.
  */
-export async function writeGraphAndReload(orch: Orchestrator, content: string, deferEvent?: (payload: Record<string, unknown>) => void): Promise<ApiResponse> {
+export async function writeGraphAndReload(orch: Orchestrator, content: string, recordImport = true): Promise<ApiResponse> {
   const rev = parseGraph(content).rev;
-  const record = (payload: Record<string, unknown>): void => (deferEvent ? deferEvent(payload) : void orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now()));
+  const record = (payload: Record<string, unknown>): void => {
+    if (recordImport) orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now());
+  };
   if (graphInStore(orch)) {
     const proposed = orch.store.setProposedGraph(rev, content);
     record({ rev, slot: 'proposed', stamp: proposed.stamp });
@@ -183,6 +184,8 @@ async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }>
   return { nodes };
 }
 
+const graphIo: GraphIo = { read: readGraphFile, validate: validateGraphContent, write: (orch, content) => writeGraphAndReload(orch, content, false), snapshot: graphText, restore: restoreGraphText };
+
 /**
  * Accept a proposal: append its node to the graph file, join the proposer's gated
  * milestones, write, reload, and mark it accepted. Idempotent on the node id.
@@ -193,7 +196,7 @@ export async function acceptProposal(orch: Orchestrator, id: string, opts: { nod
   if (p.status === 'rejected') return { status: 409, body: { ok: false, reason: `proposal ${id} is rejected` } };
   if (p.status === 'accepted') return { status: 200, body: { ok: true, id: p.id, nodeId: p.nodeId, duplicate: true, written: false } };
   if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
-  if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts, { read: readGraphFile, validate: validateGraphContent, write: writeGraphAndReload, snapshot: graphText, restore: restoreGraphText });
+  if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts, graphIo);
   return exclusiveGraphWrite(orch, async () => {
     const p = orch.store.getProposal(id);
     if (!p || p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p?.status ?? 'gone'}` } };
@@ -279,13 +282,8 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
  * takes either, since a worker loop reads it; `renew` is an agent route (the launch token); the probes are open.
  * See specs/operator-control "API authentication".
  */
-/** Starts the scheduler, then commits any operator accept the previous daemon left half done. */
-export async function startWithApprovals(orch: Orchestrator): Promise<void> {
-  await orch.start();
-  finishInterruptedApprovals(orch);
-}
-
 export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, startScheduler?: () => Promise<void>): void {
+  approveAtAdoption(orch);
   registerGraphView(server, orch);
   server.addRoute('POST', /^\/v1\/run$/, async (req, body) => {
     const parsed = selectionSchema.safeParse(body);
@@ -646,10 +644,8 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   server.addRoute('POST', /^\/v1\/proposals\/([^/]+)\/reject$/, (_req, body, [id]) => exclusiveGraphWrite(orch, async () => {
     const p = orch.store.getProposal(id as string);
     if (!p) return { status: 404, body: { error: `no proposal ${id}` } };
-    finishInterruptedApprovals(orch, { holdingLock: true });
-    const current = orch.store.getProposal(p.id);
-    if (current?.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${current?.status ?? 'gone'}` } };
-    if (approvalInterrupted(orch, p)) return { status: 409, body: { ok: false, reason: `an accept of proposal ${id} was interrupted; accept it again to finish it` } };
+    if (p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p.status}` } };
+    if (await approvalInterrupted(orch, p, graphIo)) return { status: 409, body: { ok: false, reason: `an accept of proposal ${id} was interrupted; accept it again to finish it` } };
     const note = String(body['note'] ?? '').trim();
     if (!note) return { status: 409, body: { ok: false, reason: 'a note is required' } };
     orch.store.transaction(() => {

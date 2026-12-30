@@ -15,7 +15,7 @@ import { checkCommandForTask, type Config, loadConfig, redactedStore, remoteAcce
 import { FileGraphSource, StoreGraphSource } from './graph/source.js';
 import type { Logger } from './loop/core.js';
 import { Orchestrator } from './loop/orchestrator.js';
-import { registerOperatorRoutes, startWithApprovals } from './operator/routes.js';
+import { registerOperatorRoutes } from './operator/routes.js';
 import { authEnabled, tokensFromEnv } from './agent/auth.js';
 import { buildMultiRunner } from './runner/adapter.js';
 import { openStore, type OpenedStore, otherSchemasWarning } from './state/open.js';
@@ -391,7 +391,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   const server = new ApiServer(orch, { tokens });
   let starting: Promise<void> | undefined;
-  const startScheduler = () => starting ??= startWithApprovals(orch);
+  const startScheduler = () => starting ??= orch.start();
   registerOperatorRoutes(server, orch, deferScheduler ? startScheduler : undefined);
   // Reuse the recorded port when the config does not pin one, so agents launched before a restart reconnect.
   const recorded = Number(store.getKv('apiPort') ?? 0);

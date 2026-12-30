@@ -14,7 +14,7 @@ export type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
 export interface GraphIo {
   read(orch: Orchestrator): Promise<{ nodes: FileNode[] }>;
   validate(content: string): ApiResponse | undefined;
-  write(orch: Orchestrator, content: string, deferEvent: (payload: Record<string, unknown>) => void): Promise<ApiResponse>;
+  write(orch: Orchestrator, content: string): Promise<ApiResponse>;
   /** The graph document exactly as stored, or undefined when none is. */
   snapshot(orch: Orchestrator): Promise<string | undefined>;
   /** Put a snapshot back byte for byte and reload. */
@@ -40,10 +40,19 @@ export async function exclusiveGraphWrite(orch: Orchestrator, run: () => Promise
 
 const intentKey = (proposalId: string): string => `dependency.approving.${proposalId}`;
 
-/** The target an operator's accept of this proposal committed to before writing the graph, if that accept has not finished. */
-function approvalIntent(orch: Orchestrator, proposalId: string): string | undefined {
-  return orch.store.getKv(intentKey(proposalId)) || undefined;
+/** What an operator's accept of a proposal committed to before writing the graph: the node it adds, the revision of the candidate document, and the input to put back if the accept is abandoned. */
+interface ApprovalIntent {
+  target: string;
+  rev: string;
+  prior: string | null;
 }
+
+function approvalIntent(orch: Orchestrator, proposalId: string): ApprovalIntent | undefined {
+  const raw = orch.store.getKv(intentKey(proposalId));
+  return raw ? (JSON.parse(raw) as ApprovalIntent) : undefined;
+}
+
+const clearIntent = (orch: Orchestrator, proposalId: string): void => orch.store.setKv(intentKey(proposalId), '');
 
 const withDep = (node: FileNode, dep: string): void => {
   const deps = Array.isArray(node.deps) ? (node.deps as string[]) : [];
@@ -66,25 +75,77 @@ function staleReason(orch: Orchestrator, p: Proposal, edge: DependencyEdge): str
   return blockedOnProposal(orch, p, edge) ? undefined : `task ${edge.task} is not blocked on proposal ${p.id}`;
 }
 
+/** Records the decision and releases the task: the one transaction every approval commits in. */
+function commitApproval(orch: Orchestrator, p: Proposal, edge: DependencyEdge, intent: ApprovalIntent): boolean {
+  let unblocked = false;
+  orch.store.appendEvent({ kind: 'graph.imported', payload: { rev: intent.rev, proposal: p.id } }, orch.now());
+  orch.store.updateProposal(p.id, { status: 'accepted', nodeId: intent.target, decidedAt: orch.now() });
+  clearIntent(orch, p.id);
+  unblocked = orch.unblock(edge.task, { fenced: true }).ok;
+  return unblocked;
+}
+
+const approvalHooked = new WeakSet<Orchestrator>();
+
+/**
+ * Makes the approval part of adopting the graph: when a reload adopts the candidate an operator's accept wrote, the
+ * proposal's approval, the import event and the task's release commit in the same transaction as the snapshot, so no
+ * reader, scheduler or restarted daemon sees the dependency without its approval. Call it before the first load.
+ */
+export function approveAtAdoption(orch: Orchestrator): void {
+  if (approvalHooked.has(orch)) return;
+  approvalHooked.add(orch);
+  orch.onGraphAdopted((rev) => {
+    for (const p of orch.store.listProposals({ status: 'pending' })) {
+      const intent = p.kind === 'dependency' && p.edge ? approvalIntent(orch, p.id) : undefined;
+      if (!intent || intent.rev !== rev || !p.edge || !blockedOnProposal(orch, p, p.edge)) continue;
+      commitApproval(orch, p, p.edge, intent);
+    }
+  });
+}
+
+/**
+ * An accept that was recorded and has neither finished nor been refused. While its task is still blocked on the
+ * proposal it can finish (a repeated accept does, and so does the next load), so the proposal is not decided another way.
+ * Once the task moved on there is nothing left to approve: the record is retired and the candidate document is taken
+ * back out of the graph input, so the dependency never appears without its approval.
+ */
+export async function approvalInterrupted(orch: Orchestrator, p: Proposal, io: GraphIo): Promise<boolean> {
+  const intent = approvalIntent(orch, p.id);
+  if (!intent) return false;
+  if (p.edge && blockedOnProposal(orch, p, p.edge)) return true;
+  clearIntent(orch, p.id);
+  const current = await io.snapshot(orch);
+  const rev = (() => {
+    try {
+      return current === undefined ? undefined : parseGraph(current).rev;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (rev === intent.rev) await io.restore(orch, intent.prior ?? undefined);
+  return false;
+}
+
 /**
  * Accept a worker's dependency: the task's deps gain the prerequisite (an outside issue becomes an open external node),
  * the graph reloads, and the task blocked on this very proposal returns to unstarted with its kept work. One graph write
- * runs at a time, rejecting a proposal included; the document is checked for reload and ingest refusal before it is
- * written, and one refused anyway, or a block that changed during the write, puts the previous document back byte for
- * byte, so a refusal leaves the graph and the proposal as they were. The import event, the approval and the unblock
- * commit in one transaction. The accept records its target before the write, so a crash between the write and that
- * transaction is finished by `finishInterruptedApprovals` and a repeated accept reuses the same node; only an edge the
- * operator accepted is ever approved this way.
+ * runs at a time, rejecting a proposal included. The document is checked for reload and ingest refusal before it is
+ * written; the accept records its target and the candidate's revision first, and the reload that adopts that revision
+ * commits the approval with the snapshot (`approveAtAdoption`). A refusal, or a block that changed during the write,
+ * puts the previous document back byte for byte and leaves the proposal pending. A crash after the write leaves the
+ * candidate unadopted: the next load adopts it with its approval, and a repeated accept reuses the recorded node.
  */
 export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: DependencyEdge, opts: { nodeId?: string }, io: GraphIo): Promise<ApiResponse> {
   return exclusiveGraphWrite(orch, async () => {
     const refuse = (reason: string, extra: Record<string, unknown> = {}): ApiResponse => ({ status: 409, body: { ok: false, reason, ...extra } });
-    approvalInterrupted(orch, p);
+    await approvalInterrupted(orch, p, io);
     const stale = staleReason(orch, p, edge);
     if (stale) return refuse(stale);
     const issue = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
-    const target = edge.prerequisite.kind === 'task' ? edge.prerequisite.id : approvalIntent(orch, p.id) || opts.nodeId?.trim() || edge.prerequisite.ref;
-    const prior = await io.snapshot(orch);
+    const earlier = approvalIntent(orch, p.id);
+    const target = edge.prerequisite.kind === 'task' ? edge.prerequisite.id : earlier?.target || opts.nodeId?.trim() || edge.prerequisite.ref;
+    const prior = earlier ? earlier.prior ?? undefined : await io.snapshot(orch);
     const priorRejection = orch.graphRejected();
     const doc = await io.read(orch);
     const task = doc.nodes.find((n) => n.id === edge.task);
@@ -97,27 +158,27 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     const content = toYaml({ nodes: doc.nodes });
     const invalid = io.validate(content);
     if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId: target } };
-    const reasons = orch.reloadRefusals(parseGraph(content));
+    const candidate = parseGraph(content);
+    const reasons = orch.reloadRefusals(candidate);
     if (reasons.length) return refuse('the graph reload would be refused; nothing was written', { reasons });
     const raced = staleReason(orch, p, edge);
     if (raced) return refuse(raced);
     return orch.stageDecision(edge.task, async () => {
-      orch.store.setKv(intentKey(p.id), target);
-      let imported: Record<string, unknown> | undefined;
-      const written = await io.write(orch, content, (payload) => { imported = payload; });
+      const intent: ApprovalIntent = { target, rev: candidate.rev, prior: prior ?? null };
+      orch.store.setKv(intentKey(p.id), JSON.stringify(intent));
+      const written = await io.write(orch, content);
       if (written.body['accepted'] !== true) {
         await io.restore(orch, prior);
         orch.restoreGraphRejection(priorRejection);
-        orch.store.setKv(intentKey(p.id), '');
+        clearIntent(orch, p.id);
         return refuse('the graph reload was refused; the graph was restored', { ...written.body });
       }
-      let unblocked = false;
-      orch.store.transaction(() => {
-        if (imported) orch.store.appendEvent({ kind: 'graph.imported', payload: imported }, orch.now());
-        orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() });
-        orch.store.setKv(intentKey(p.id), '');
-        unblocked = orch.unblock(edge.task, { fenced: true }).ok;
-      });
+      let unblocked = orch.store.getProposal(p.id)?.status === 'accepted';
+      if (!unblocked && staleReason(orch, p, edge) === undefined) {
+        orch.store.transaction(() => {
+          unblocked = commitApproval(orch, p, edge, intent);
+        });
+      }
       return { status: 200, body: { ok: true, id: p.id, nodeId: target, dependency: { task: edge.task, dependsOn: target }, unblocked, written: true, ...written.body } } as ApiResponse;
     });
   });
@@ -161,49 +222,4 @@ export function carryAcceptedEdges(orch: Orchestrator, content: string): { conte
     changed = true;
   }
   return { content: changed ? toYaml({ nodes }) : content };
-}
-
-/** The node of the active graph that satisfies this edge for its task, if the edge is already in place. */
-function activeTarget(orch: Orchestrator, edge: DependencyEdge, target: string): string | undefined {
-  const graph = orch.graph();
-  const task = graph.nodes.get(edge.task);
-  if (!task?.deps.includes(target)) return undefined;
-  if (edge.prerequisite.kind === 'task') return target;
-  const node = graph.nodes.get(target);
-  const named = node?.payload['issue'];
-  return node?.kind === 'external' && (named !== undefined ? named === edge.prerequisite.ref : node.id === edge.prerequisite.ref) ? target : undefined;
-}
-
-/** Whether an accept of this proposal started and can still finish. A record whose task is no longer blocked on the proposal (cancelled, answered or unblocked since) has nothing left to commit and is retired. */
-export function approvalInterrupted(orch: Orchestrator, p: Proposal): boolean {
-  if (approvalIntent(orch, p.id) === undefined) return false;
-  if (p.edge && blockedOnProposal(orch, p, p.edge)) return true;
-  orch.store.setKv(intentKey(p.id), '');
-  return false;
-}
-
-/**
- * Commits the approval of every pending dependency whose operator accept was interrupted: the accept recorded its
- * target before writing, the task is still blocked on the proposal, and that exact edge is in the active graph. An edge
- * that arrived by an ordinary import has no such record and approves nothing. It returns the proposals it accepted. A caller outside the graph write
- * lock leaves a write in progress to finish itself; one holding the lock passes `holdingLock`.
- */
-export function finishInterruptedApprovals(orch: Orchestrator, opts: { holdingLock?: boolean } = {}): string[] {
-  if (!orch.hasGraph() || (!opts.holdingLock && graphWriting(orch))) return [];
-  const finished: string[] = [];
-  for (const p of orch.store.listProposals({ status: 'pending' })) {
-    const edge = p.kind === 'dependency' ? p.edge : undefined;
-    if (!edge || !blockedOnProposal(orch, p, edge)) continue;
-    const intended = approvalIntent(orch, p.id);
-    const target = intended === undefined ? undefined : activeTarget(orch, edge, intended);
-    if (target === undefined) continue;
-    orch.store.transaction(() => {
-      orch.store.setKv(intentKey(p.id), '');
-      orch.store.appendEvent({ kind: 'graph.imported', payload: { rev: orch.graph().rev, recovered: p.id } }, orch.now());
-      orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() });
-      orch.unblock(edge.task, { fenced: true });
-    });
-    finished.push(p.id);
-  }
-  return finished;
 }

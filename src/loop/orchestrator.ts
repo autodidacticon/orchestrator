@@ -1460,6 +1460,13 @@ export class Orchestrator implements OrchestratorCore {
     return this.config.validateAt === 'ingest' ? this.ingestReasons(next) : [];
   }
 
+  private readonly adoptionHooks: Array<(rev: string) => void> = [];
+
+  /** Registers a decision that commits in the same transaction as the adopted snapshot, so no reader sees the new graph without it. A hook that throws refuses the adoption. */
+  onGraphAdopted(hook: (rev: string) => void): void {
+    this.adoptionHooks.push(hook);
+  }
+
   async loadGraph(): Promise<void> {
     if (!this._graph) {
       const snap = this.store.getSnapshot();
@@ -1507,6 +1514,7 @@ export class Orchestrator implements OrchestratorCore {
         for (const id of previous.nodes.keys()) clearOwnership(this.store, id);
       }
       this.store.setSnapshot(adopted.graph.rev, adopted.content);
+      for (const hook of this.adoptionHooks) hook(adopted.graph.rev);
     });
     this._graph = polled.graph;
     this._graphRejected = undefined;
