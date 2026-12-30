@@ -209,7 +209,7 @@ describe('slice: the MCP shim in remote mode', () => {
     const head = commit(clone, 'work.txt');
     const client = await remoteShim(h, launch, clone);
     expect(parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } }))).toMatchObject({ accepted: true });
-    expect(readFileSync(path.join(clone, '.git', 'orchestrator-prerequisite-accepted'), 'utf8').trim()).toBe(head.trim());
+    expect(readFileSync(path.join(clone, '.git', 'orchestrator-prerequisite-accepted'), 'utf8').trim()).toBe(`${launch.launchId} ${head.trim()}`);
 
     commit(clone, 'later.txt');
     const { handBack } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/terminate.ts')).href)) as {
@@ -222,6 +222,60 @@ describe('slice: the MCP shim in remote mode', () => {
     expect(originTip(f, launch.branch)).toBe(head.trim());
   }, 60_000);
 
+  it('a lost acknowledgement still protects the kept checkpoint from the exit paths, and a later launch in the reused clone is not bound by it', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const lossy = http2.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+      const up = await fetch(`${h.orch.apiBaseUrl}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', authorization: String(req.headers['authorization']) }, body });
+      if (body.toString().includes('"sealedSha"')) req.socket.destroy();
+      else res.writeHead(up.status, { 'content-type': 'application/json' }).end(await up.text());
+    });
+    await new Promise<void>((r) => lossy.listen(0, '127.0.0.1', r));
+    const handBackOf = async () => {
+      const { handBack } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/terminate.ts')).href)) as {
+        handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: (...a: unknown[]) => Promise<unknown> }): Promise<{ pushed: boolean }>;
+      };
+      return (launchId: string) => handBack({ clone, branch: launch.branch, launchId, workerId: 'w1', call: async () => ({ status: 200, body: {} }) });
+    };
+    try {
+      const client = await connect(shimEnvFor(`http://127.0.0.1:${(lossy.address() as { port: number }).port}`, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch, ORCH_RETRY_WINDOW_MS: '600' }));
+      const lost = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } });
+      expect((lost as { isError?: boolean }).isError).toBe(true);
+      expect(h.orch.entry('T1').status.kind).toBe('blocked');
+      commit(clone, 'later.txt');
+      const handBack = await handBackOf();
+      expect(await handBack(launch.launchId)).toMatchObject({ pushed: false });
+      expect(originTip(f, launch.branch)).toBe(head.trim());
+
+      expect(await handBack('another-launch')).toMatchObject({ pushed: true });
+      expect(originTip(f, launch.branch)).not.toBe(head.trim());
+    } finally {
+      lossy.close();
+    }
+  }, 60_000);
+
+  it('a 400 that does not name the missing sealed commit is returned and pushes nothing', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    commit(clone, 'work.txt');
+    const other = http2.createServer((_req, res) => res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'malformed' })));
+    await new Promise<void>((r) => other.listen(0, '127.0.0.1', r));
+    try {
+      const client = await connect(shimEnvFor(`http://127.0.0.1:${(other.address() as { port: number }).port}`, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch }));
+      expect(await report(client, { seq: 1, ...SUBMIT })).toMatchObject({ isError: true, body: { status: 400, error: 'malformed' } });
+      expect(originTip(f, launch.branch)).toBeUndefined();
+      expect(h.orch.entry('T1').status.kind).toBe('running');
+    } finally {
+      other.close();
+    }
+  }, 60_000);
+
   it('a daemon older than the probe, which answers it 400 as a submit without sealedSha, still receives an ordinary submit', async () => {
     const f = fixture();
     const { h, launch } = await claimed(f);
@@ -232,7 +286,7 @@ describe('slice: the MCP shim in remote mode', () => {
       for await (const c of req) chunks.push(c as Buffer);
       const body = Buffer.concat(chunks);
       if (body.toString().includes('"replayOnly"')) {
-        res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'sealedSha required' }));
+        res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'sealedSha is required', field: 'sealedSha' }));
         return;
       }
       const up = await fetch(`${h.orch.apiBaseUrl}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', authorization: String(req.headers['authorization']) }, body });

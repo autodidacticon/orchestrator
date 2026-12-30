@@ -107,10 +107,11 @@ export async function pushHead(clone: string, branch: string, opts: { force?: bo
   return { ok: false, error: (r.stderr || r.stdout || `git push exited with ${r.code}`).trim() };
 }
 
-/** The commit the daemon kept for an accepted prerequisite, when this clone's shim recorded one. The branch is final after it: a later push could replace the kept work. */
-export async function acceptedCheckpoint(clone: string): Promise<string | undefined> {
+/** The commit this launch's prerequisite may have kept, when the clone's shim recorded one for it. The branch is final after it: a later push could replace the kept work. A record of an earlier launch in a reused clone does not count. */
+export async function acceptedCheckpoint(clone: string, launchId: string): Promise<string | undefined> {
   const text = await readFile(path.join(clone, '.git', PREREQUISITE_ACCEPTED_FILE), 'utf8').catch(() => undefined);
-  return text?.trim() || undefined;
+  const [id, sha] = text?.trim().split(/\s+/) ?? [];
+  return id === launchId && sha ? sha : undefined;
 }
 
 /** What a hand-back did: whether the push went through, and the release's answer (or that none came). */
@@ -134,7 +135,7 @@ export interface HandBackOutcome {
  */
 export async function handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: ApiCall; pushTimeoutMs?: number }): Promise<HandBackOutcome> {
   const out: HandBackOutcome = { pushed: false };
-  const kept = await acceptedCheckpoint(o.clone);
+  const kept = await acceptedCheckpoint(o.clone, o.launchId);
   if (kept) return { ...out, headSha: kept, pushError: 'a prerequisite was accepted; its checkpoint is kept as it is' };
   const wip = await commitWorkInProgress(o.clone);
   if (wip.wipCommit) out.wipCommit = wip.wipCommit;

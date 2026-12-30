@@ -12,7 +12,7 @@
  * loads or rejects the file itself.)
  */
 import { readFileSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import { isEntrypoint } from '../entry.js';
@@ -151,10 +151,14 @@ function serialized<T>(run: () => Promise<T>): Promise<T> {
   return next;
 }
 
-/** EXTERNAL: a daemon older than the probe authenticates, then reads it as a submit without `sealedSha` and answers 400; only that answer lets the push go ahead, never an authentication, ownership or not-running refusal. */
+/** EXTERNAL: a daemon older than the probe authenticates, then reads it as a submit without `sealedSha` and answers 400 naming that field (src/agent/seal.ts); only that answer lets the push go ahead, never another 400 or an authentication, ownership or not-running refusal. */
+function isMissingSeal(res: { status: number; body: unknown }): boolean {
+  return res.status === 400 && (res.body as { field?: unknown } | undefined)?.field === 'sealedSha';
+}
+
 async function remoteSubmit(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const replay = await forward(env, 'report', { ...args, replayOnly: true });
-  if (replay.status !== 400 && (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement')) return replay;
+  if (!isMissingSeal(replay) && (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement')) return replay;
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
   if (!prepared.ok) {
     const { ok: _ok, status, ...body } = prepared;
@@ -178,13 +182,21 @@ async function remotePrerequisite(env: ShimEnv & { remote: NonNullable<ShimEnv['
     const { ok: _ok, status, ...body } = prepared;
     return { status, body };
   }
-  return keepCheckpoint(env, await forward(env, 'prerequisite', { ...args, sealedSha: prepared.sealedSha }));
+  const marker = path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE);
+  await writeFile(marker, `${env.launchId} ${prepared.sealedSha}\n`);
+  const res = await forward(env, 'prerequisite', { ...args, sealedSha: prepared.sealedSha });
+  if (res.status >= 400 && res.status < 500) await rm(marker, { force: true });
+  return keepCheckpoint(env, res);
 }
 
-/** Marks the clone once the daemon holds an accepted prerequisite, so no later exit path moves the branch. A replayed acknowledgement marks it too, so a failed write is repaired by the retry it causes. */
+/**
+ * INVARIANT: the marker is written before the prerequisite is sent and kept unless the daemon definitely refuses it, so a
+ * lost acknowledgement still protects a checkpoint the daemon may have accepted. It names the launch, so a later launch
+ * in the same clone is not bound by it. A replayed acknowledgement writes it too.
+ */
 async function keepCheckpoint(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, res: { status: number; body: unknown }): Promise<{ status: number; body: unknown }> {
   const ack = res.body as { accepted?: unknown; sealedSha?: unknown } | undefined;
-  if (ack?.accepted === true && typeof ack.sealedSha === 'string') await writeFile(path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE), `${ack.sealedSha}\n`);
+  if (ack?.accepted === true && typeof ack.sealedSha === 'string') await writeFile(path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE), `${env.launchId} ${ack.sealedSha}\n`);
   return res;
 }
 

@@ -566,7 +566,7 @@ async function postFallback(call: ApiCall, claim: RemoteClaim, clone: string, te
     return false;
   }
   const body: Record<string, unknown> = { ...(parsed.body && typeof parsed.body === 'object' ? (parsed.body as Record<string, unknown>) : {}), seq: Number(parsed.seq ?? 0) };
-  const kept = kind === 'submit' ? await acceptedCheckpoint(clone) : undefined;
+  const kept = kind === 'submit' ? await acceptedCheckpoint(clone, claim.launchId) : undefined;
   if (kept) body['sealedSha'] = kept;
   if (kind === 'submit' && typeof body['sealedSha'] !== 'string') {
     if (t.term.requested()) {

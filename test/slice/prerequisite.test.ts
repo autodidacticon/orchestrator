@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { setTracker } from '../../src/state/store.js';
 import type { Launch } from '../../src/state/store.js';
 import { gitIn, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
 
@@ -240,19 +239,21 @@ describe('a worker reports a found prerequisite', () => {
         await prerequisite(h, h.launchOf('C'), { seq: 1, prerequisite: { kind: 'issue', ref }, message: 'waits on the vendor fix' });
         expect((await http(h, 'POST', '/v1/proposals/C-p1/accept', nodeId ? { nodeId } : {})).body).toMatchObject({ ok: true, nodeId: nodeId ?? ref });
         expect((await http(h, 'PUT', '/v1/graph', { nodes: [null] })).status).toBe(400);
-        setTracker(h.store, { kind: 'linear', workspace: 'acme', importRoot: 'R', recordedAt: now });
-        now += 60_000;
         const call = await operator(h);
+        const seen = (state: string, updated: string) => ({ C: { updated: 'u1', state: 'open', title: 'C', blockers: [] }, [ref]: { updated, state, title: 'Vendor fix', blockers: [] } });
+        const tracker = { kind: 'linear', workspace: 'acme' };
 
-        const waited = await call('wait', { until: 'actionable', compact: true, afterSeq: 0, timeoutMs: 0 });
-        expect(waited['digest']).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref, node: nodeId ?? ref }] });
-
-        expect(await call('import_issues', issues({ blocker: ref }, 'open'))).toMatchObject({ accepted: true });
+        expect(await call('import_issues', { ...issues({ blocker: ref }, 'open'), tracker: { ...tracker, observed: seen('open', 'u1') } })).toMatchObject({ accepted: true });
         expect(h.orch.graph().nodes.get(nodeId ?? ref)).toMatchObject({ kind: 'external', done: false });
         await h.orch.tick();
         expect(h.store.listLaunches({ taskId: 'C' })).toHaveLength(1);
 
-        expect(await call('import_issues', issues({ blocker: ref }, 'done'))).toMatchObject({ accepted: true });
+        now += 60_000;
+        const waited = await call('wait', { until: 'actionable', compact: true, afterSeq: 0, timeoutMs: 0 });
+        expect(waited['digest']).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref, node: nodeId ?? ref }] });
+        expect(await call('tracker_refreshed', { observed: seen('done', 'u2') })).toMatchObject({ unchanged: false, changed: [ref] });
+
+        expect(await call('import_issues', { ...issues({ blocker: ref }, 'done'), tracker: { ...tracker, observed: seen('done', 'u2') } })).toMatchObject({ accepted: true });
         expect(h.orch.graph().nodes.get(nodeId ?? ref)).toMatchObject({ done: true });
         await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
       }, 60_000);
