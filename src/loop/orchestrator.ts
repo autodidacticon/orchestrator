@@ -28,6 +28,7 @@ import {
   type Entry,
   type FailedReason,
   type Overlay,
+  type PrerequisiteRef,
   type Question,
   type RevisionContext,
   type Status,
@@ -146,6 +147,16 @@ export const proposalSchema = z.object({
   labels: z.array(z.string()).optional(),
 });
 
+/** What a worker found its task first needs. See specs/agent-protocol "Prerequisite found". */
+export const prerequisiteBodySchema = z.object({
+  prerequisite: z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('task'), id: z.string().trim().min(1) }),
+    z.object({ kind: z.literal('issue'), ref: z.string().trim().min(1) }),
+  ]),
+  message: z.string().trim().min(1),
+  summary: z.string().optional(),
+});
+
 export const submitBodySchema = z.object({
   summary: z.string().min(1),
   interfaces: z.array(z.string()).default([]),
@@ -238,7 +249,7 @@ export const failBodySchema = z.object({
   whatWouldUnblock: z.string().default(''),
 });
 
-export type AgentOp = 'heartbeat' | 'report' | 'block' | 'inbox' | 'log';
+export type AgentOp = 'heartbeat' | 'report' | 'block' | 'prerequisite' | 'inbox' | 'log';
 
 interface ClaimRequest {
   /** Internal grant from the selected Codex batch adapter. Never accepted from a claim HTTP body. */
@@ -2109,6 +2120,8 @@ export class Orchestrator implements OrchestratorCore {
         return this.handleReport(launch, body);
       case 'block':
         return this.handleBlock(launch, body, opts.onWait);
+      case 'prerequisite':
+        return this.handlePrerequisite(launch, body);
     }
   }
 
@@ -2284,6 +2297,81 @@ export class Orchestrator implements OrchestratorCore {
     if (Array.isArray(raw)) return raw.map(String);
     if (typeof raw === 'string' && raw.trim()) return raw.split('\n').map((s) => s.replace(/^[-*]\s*/, '').trim()).filter(Boolean);
     return [];
+  }
+
+  /** The prerequisite a task could name, or why it cannot: it must be in the graph, not the task itself, and not already a dependency or a dependent. */
+  private prerequisiteRefusal(taskId: Id, ref: PrerequisiteRef): string | undefined {
+    if (ref.kind === 'issue') return undefined;
+    const g = this.graph();
+    if (ref.id === taskId) return `task ${taskId} cannot be its own prerequisite`;
+    if (!g.nodes.has(ref.id)) return `prerequisite ${ref.id} is not in the graph`;
+    if (q.closure(g, taskId).has(ref.id)) return `${ref.id} is already a dependency of ${taskId}`;
+    if (q.closure(g, ref.id).has(taskId)) return `${ref.id} depends on ${taskId}, so ${taskId} cannot wait on it`;
+    return undefined;
+  }
+
+  /**
+   * The agent found that its task first needs another task or an outside issue. Its work is sealed as for a submit,
+   * the task is blocked (so its lease, capacity and scope go) with that work in the carry, and the dependency is
+   * proposed for the operator to accept. No attempt is spent. See specs/agent-protocol "Prerequisite found".
+   */
+  private async handlePrerequisite(launch: Launch, body: Record<string, unknown>): Promise<ApiResponse> {
+    const seq = this.seqOf(body);
+    if (seq === undefined) return { status: 400, body: { error: 'seq required' } };
+    const dup = this.store.getDedup(launch.launchId, seq);
+    if (dup) return dup as ApiResponse;
+    const entry = this.entry(launch.taskId);
+    if (entry.status.kind !== 'running' || entry.lease?.launchId !== launch.launchId) {
+      return { status: 409, body: { error: 'notRunning', status: entry.status.kind } };
+    }
+    const parsed = prerequisiteBodySchema.safeParse(body);
+    if (!parsed.success) return { status: 400, body: { error: 'malformed', issues: parsed.error.issues } };
+    const { prerequisite, message } = parsed.data;
+    const refused = this.prerequisiteRefusal(launch.taskId, prerequisite);
+    if (refused) return { status: 400, body: { error: 'malformed', issues: [{ path: ['prerequisite'], message: refused }] } };
+
+    let reportedSha: string | undefined;
+    if (accessOf(launch) === 'remote') {
+      const s = remoteSealedSha(body['sealedSha']);
+      if (!s.ok) return { status: 400, body: { error: s.error, field: s.field } };
+      reportedSha = s.sealedSha;
+    }
+    // INVARIANT: a refused seal records nothing, so the same seq may be sent again once the cause is fixed.
+    const seal = await this.sealSubmission(launch, parsed.data.summary ?? message, reportedSha);
+    if (!seal.ok) return sealRefusal(seal);
+
+    const res = this.store.transaction((): ApiResponse => {
+      // INVARIANT: the seal awaited git, so recovery or the tick may have revoked this launch meanwhile.
+      if (!this.authenticate(launch.launchId, launch.token)) return { status: 401, body: { error: 'unauthorized' } };
+      const cur = this.entry(launch.taskId);
+      if (cur.status.kind !== 'running' || cur.lease?.launchId !== launch.launchId) return { status: 409, body: { error: 'notRunning', status: cur.status.kind } };
+      const id = `${launch.taskId}-p${this.store.listProposals({ taskId: launch.taskId }).length + 1}`;
+      const label = prerequisite.kind === 'task' ? prerequisite.id : prerequisite.ref;
+      this.store.createProposal({
+        id,
+        kind: 'dependency',
+        edge: { task: launch.taskId, prerequisite, reason: message },
+        taskId: launch.taskId,
+        launchId: launch.launchId,
+        status: 'pending',
+        payload: { title: `${launch.taskId} waits on ${label}`, description: message, acceptanceCriteria: [] },
+        createdAt: this.now(),
+      });
+      this.store.appendEvent({ kind: 'agent.prerequisite', taskId: launch.taskId, launchId: launch.launchId, payload: { seq, prerequisite, message, proposal: id, sealedSha: seal.sealedSha } }, this.now());
+      this.store.appendEvent({ kind: 'proposal.created', taskId: launch.taskId, launchId: launch.launchId, payload: { id, title: `${launch.taskId} waits on ${label}` } }, this.now());
+      const kept = seal.sealedSha.toLowerCase() !== launch.baseSha.toLowerCase();
+      const interrupted: InterruptedContext | undefined = kept
+        ? { priorLaunchId: launch.launchId, priorBranch: launch.branch, headSha: seal.sealedSha, reason: `waiting on prerequisite ${label}`, interruptions: (cur.interruptions ?? 0) + 1 }
+        : undefined;
+      this.transition(launch.taskId, { kind: 'blocked', reason: { kind: 'needsPrerequisite', message, prerequisite } }, 'agent', 'prerequisiteFound', { carry: interrupted ? { interrupted } : undefined }, { proposal: id });
+      this.store.updateLaunch(launch.launchId, { reportedAt: this.now() });
+      const out: ApiResponse = { status: 200, body: { accepted: true, outcome: 'blocked', kind: 'needsPrerequisite', proposal: id, sealedSha: seal.sealedSha, kept } };
+      this.store.putDedup(launch.launchId, seq, out);
+      return out;
+    });
+    crashPoint('api.afterEventCommit');
+    this.wake();
+    return res;
   }
 
   /** `onWait` is called once the question is recorded and the call starts waiting for its answer (the HTTP route parks the request). */

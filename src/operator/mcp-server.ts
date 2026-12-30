@@ -26,12 +26,12 @@ export const TOOL_NAMES = [
   'run', 'start', 'stop', 'status', 'runs', 'import_issues', 'import_graph', 'wait', 'review',
   'answer', 'cancel', 'reopen', 'unblock', 'accept', 'reject', 'pause', 'resume', 'logs',
   'outbox', 'ack', 'tracker_refreshed', 'nudge', 'proposals', 'accept_proposal', 'reject_proposal', 'accept_held', 'reject_held',
-  'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log',
+  'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_prerequisite', 'launch_inbox', 'launch_log',
   'configure', 'dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'attach_session', 'codex_ready_batch', 'codex_bootstrap', 'launch_bind_child', 'launch_usage',
 ] as const;
 
 /** The worker tools: a `repo` they are passed binds that call only and never moves the session repository. See specs/operator-mcp "Operator MCP server". */
-export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'codex_bootstrap', 'launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_inbox', 'launch_log']);
+export const WORKER_TOOL_NAMES: ReadonlySet<string> = new Set(['dispatch_ready', 'dispatch_receipt', 'native_child_status', 'native_child_usage', 'codex_bootstrap', 'launch_bind_child', 'launch_usage', 'claim', 'claims_preview', 'release', 'launch_heartbeat', 'launch_report', 'launch_block', 'launch_prerequisite', 'launch_inbox', 'launch_log']);
 
 /** The limit keys: durable overrides that every reader follows on the next tick. See specs/operator-mcp "Configure and start tools: limit keys". */
 const limitMs = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
@@ -520,7 +520,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
       ),
   );
   const scoped = { launchId: z.string(), token: z.string().optional().describe('Omit after native Codex bootstrap.') };
-  const forwardLaunch = async (c: RepoClient, hostThread: unknown, op: 'heartbeat' | 'report' | 'block' | 'log' | 'inbox', launchId: string, token: string | undefined, body: Record<string, unknown>, timeoutMs = 30_000) => {
+  const forwardLaunch = async (c: RepoClient, hostThread: unknown, op: 'heartbeat' | 'report' | 'block' | 'prerequisite' | 'log' | 'inbox', launchId: string, token: string | undefined, body: Record<string, unknown>, timeoutMs = 30_000) => {
     const child = threadIdSchema.safeParse(hostThread);
     if (token === undefined && !child.success) return { status: 403, body: { error: 'A bound Codex child or launch token is required.' } };
     const headers: Record<string, string> = token !== undefined ? { authorization: `Bearer ${token}` } :
@@ -579,6 +579,22 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
           throw err;
         }
       }),
+  );
+  tool(
+    'launch_prerequisite',
+    {
+      description:
+        'Worker: report that the claimed launch\'s task first needs another task or an outside issue, and stop. The work is kept (a remote launch needs sealedSha, the pushed branch tip, as launch_report does) and the dependency is proposed for the operator to accept. Not for a question (launch_block) or a follow-up (launch_report proposals).',
+      inputSchema: {
+        ...scoped,
+        seq: z.number().int().nonnegative(),
+        prerequisite: z.discriminatedUnion('kind', [z.object({ kind: z.literal('task'), id: z.string() }), z.object({ kind: z.literal('issue'), ref: z.string() })]),
+        message: z.string(),
+        summary: z.string().optional(),
+        sealedSha: z.string().optional().describe('Remote launch: the full sha of the launch branch tip pushed to origin. Ignored on a local launch.'),
+      },
+    },
+    async ({ launchId, token, ...body }, c, hostThread) => guarded(() => forwardLaunch(c, hostThread, 'prerequisite', launchId, token, body)),
   );
   tool('launch_inbox', { description: 'Worker: pending notices for a claimed launch (stuck, nudge, baseMoved, payloadChanged).', inputSchema: scoped }, async ({ launchId, token }, c, hostThread) =>
     guarded(() => forwardLaunch(c, hostThread, 'inbox', launchId, token, {})),

@@ -253,7 +253,7 @@ describe('slice: launch, API, recovery', () => {
     const l1 = h.launchOf('T1');
     const tools = (worktree: string) => readFileSync(path.join(worktree, '.orchestrator', 'tools.txt'), 'utf8').trim();
     await h.waitFor(() => existsSync(path.join(l1.worktree, '.orchestrator', 'tools.txt')));
-    expect(tools(l1.worktree)).toBe('Bash(git:*) mcp__orchestrator__heartbeat mcp__orchestrator__report mcp__orchestrator__block mcp__orchestrator__inbox mcp__orchestrator__log');
+    expect(tools(l1.worktree)).toBe('Bash(git:*) mcp__orchestrator__heartbeat mcp__orchestrator__report mcp__orchestrator__block mcp__orchestrator__prerequisite mcp__orchestrator__inbox mcp__orchestrator__log');
     // The task's selector and the run default fill {model} and {effort}. See specs/model-selection "Runners and workers receive the values".
     expect(h.orch.configReport().config.model.applied).toBe(true);
     expect(readFileSync(path.join(l1.worktree, '.orchestrator', 'selection.txt'), 'utf8').trim()).toBe('claude-opus-5-5 low');
@@ -265,7 +265,7 @@ describe('slice: launch, API, recovery', () => {
     await h.waitFor(() => h!.orch.entry('T1').status.kind === 'done' && h!.store.listLaunches({ taskId: 'T2', status: 'live' }).length === 1);
     const l2 = h.launchOf('T2');
     await h.waitFor(() => existsSync(path.join(l2.worktree, '.orchestrator', 'tools.txt')));
-    expect(tools(l2.worktree)).toBe('Bash(git:*) mcp__orchestrator__heartbeat mcp__orchestrator__report mcp__orchestrator__block mcp__orchestrator__inbox mcp__orchestrator__log Bash(docker:*)');
+    expect(tools(l2.worktree)).toBe('Bash(git:*) mcp__orchestrator__heartbeat mcp__orchestrator__report mcp__orchestrator__block mcp__orchestrator__prerequisite mcp__orchestrator__inbox mcp__orchestrator__log Bash(docker:*)');
     expect(readFileSync(path.join(l2.worktree, '.orchestrator', 'selection.txt'), 'utf8').trim()).toBe('claude-opus-5-5 medium');
     expect(readFileSync(path.join(l2.worktree, '.orchestrator', 'brief.md'), 'utf8')).toContain('`Bash(docker:*)`');
     await h.runner.reap(l2);

@@ -5,7 +5,7 @@
 import { accessOf, type Launch, type Store } from '../state/store.js';
 import type { Workspace } from '../workspace/workspace.js';
 
-export type SignalKind = 'spawned' | 'commit' | 'worktree' | 'heartbeat' | 'heartbeatText' | 'report' | 'block' | 'inbox' | 'log' | 'resumed';
+export type SignalKind = 'spawned' | 'commit' | 'worktree' | 'heartbeat' | 'heartbeatText' | 'report' | 'block' | 'prerequisite' | 'inbox' | 'log' | 'resumed';
 
 export interface SignalSink {
   store: Store;

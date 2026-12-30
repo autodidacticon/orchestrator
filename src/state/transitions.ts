@@ -30,6 +30,8 @@ export const TRANSITIONS: readonly TransitionRow[] = [
   { from: 'running', to: 'failed', actor: 'agent', nodeKind: 'task', trigger: 'fail', effects: ['attempts++'] },
   { from: 'running', to: 'blocked', actor: 'agent', nodeKind: 'task', trigger: 'fallbackBlock', effects: [] },
   { from: 'running', to: 'waiting', actor: 'agent', nodeKind: 'task', trigger: 'block', effects: [] },
+  // The agent found a prerequisite its task cannot proceed without: no attempt is spent, and its sealed work rides in the carry. See specs/agent-protocol "Prerequisite found".
+  { from: 'running', to: 'blocked', actor: 'agent', nodeKind: 'task', trigger: 'prerequisiteFound', effects: [] },
   { from: 'running', to: 'failed', actor: 'orchestrator', nodeKind: 'task', trigger: 'deadOrExpired', effects: ['attempts++'] },
   { from: 'running', to: 'failed', actor: 'orchestrator', nodeKind: 'task', trigger: 'stuck', effects: ['attempts++'] },
   { from: 'running', to: 'failed', actor: 'orchestrator', nodeKind: 'task', trigger: 'timeBudget', effects: ['attempts++'] },

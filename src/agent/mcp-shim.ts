@@ -125,7 +125,7 @@ export async function announceReady(env: ShimEnv, isClosed: () => boolean = () =
   return false;
 }
 
-export const TOOL_NAMES = ['heartbeat', 'report', 'block', 'inbox', 'log'] as const;
+export const TOOL_NAMES = ['heartbeat', 'report', 'block', 'prerequisite', 'inbox', 'log'] as const;
 
 /**
  * The report tool: forwarded as it is, except a remote submit, which is checked, pushed and sealed here first. A
@@ -139,6 +139,17 @@ export async function report(env: ShimEnv, args: Record<string, unknown>): Promi
     return { status, body };
   }
   return forward(env, 'report', { ...args, sealedSha: prepared.sealedSha });
+}
+
+/** The prerequisite tool: a remote launch's work is checked, pushed and sealed here first, as for a submit; the daemon's answer is returned unchanged. */
+export async function prerequisite(env: ShimEnv, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  if (!env.remote) return forward(env, 'prerequisite', args);
+  const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
+  if (!prepared.ok) {
+    const { ok: _ok, status, ...body } = prepared;
+    return { status, body };
+  }
+  return forward(env, 'prerequisite', { ...args, sealedSha: prepared.sealedSha });
 }
 
 export async function startShim(env: ShimEnv): Promise<void> {
@@ -190,6 +201,20 @@ export async function startShim(env: ShimEnv): Promise<void> {
     },
     async (args) => text(await forward({ ...env, retryWindowMs: Math.max(env.retryWindowMs, 24 * 3600_000) }, 'block', args)),
   );
+  server.registerTool(
+    'prerequisite',
+    {
+      description:
+        'Report that your task first needs another task or an outside issue, and stop. Your work so far is committed and kept; the task is blocked and frees its slot, and the dependency is proposed for the operator to accept, after which the task waits for it and then resumes from your branch. Use it only when the work cannot proceed without that; do not use it for a question (block) or a follow-up (report proposals). Needs a committed, clean worktree when you commit yourself. seq must increase per call.',
+      inputSchema: {
+        seq: z.number().int().nonnegative(),
+        prerequisite: z.discriminatedUnion('kind', [z.object({ kind: z.literal('task'), id: z.string() }), z.object({ kind: z.literal('issue'), ref: z.string() })]).describe('A task id from the graph, or a reference to an outside issue.'),
+        message: z.string().describe('Why the task cannot proceed without it.'),
+        summary: z.string().optional(),
+      },
+    },
+    async (args) => text(await prerequisite(env, args)),
+  );
   server.registerTool('inbox', { description: 'Fetch pending notices from the orchestrator: stuck (no progress observed), nudge (a message from the operator), baseMoved (the integration branch advanced; head and files). Check after long steps.', inputSchema: {} }, async () => text(await forward(env, 'inbox', {}, 'GET')));
   server.registerTool('log', { description: 'Append a log line to the launch log.', inputSchema: { text: z.string(), seq: z.number().int().optional() } }, async (args) => text(await forward(env, 'log', args)));
 
@@ -232,7 +257,7 @@ export const USAGE = `orchestrator-mcp-shim: MCP façade for an agent launch.
 
   orchestrator-mcp-shim [--orch-env-file <path>]
 
-A stdio MCP server exposing heartbeat, report, block, inbox, and log, forwarded
+A stdio MCP server exposing heartbeat, report, block, prerequisite, inbox, and log, forwarded
 to the daemon with the launch token. Env: ORCH_API, ORCH_LAUNCH_ID, ORCH_TOKEN,
 ORCH_RETRY_WINDOW_MS, read from --orch-env-file (KEY=VALUE lines) when given. The
 orchestrator writes this into each launch's mcp.json (Claude Code) or shim.env (Codex).

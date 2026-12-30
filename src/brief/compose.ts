@@ -420,7 +420,7 @@ export function composeBrief(input: BriefInput, opts: ComposeOptions): { markdow
   lines.push(...descriptor.brief.reportingRules());
   lines.push(
     `- API: \`${input.apiBaseUrl}/v1/launches/${launch.launchId}/...\` with header \`Authorization: Bearer <token from brief.json>\`.`,
-    '- Operations: heartbeat, report (kind submit|fail, with seq), block (a question; waits for the answer), inbox, log.',
+    '- Operations: heartbeat, report (kind submit|fail, with seq), block (a question; waits for the answer), prerequisite (your task first needs another task or an outside issue: your work is kept, the task is blocked, and you stop), inbox, log.',
     // The interval rule. See specs/agent-protocol "Heartbeat interval".
     ...(input.leaseTtlMs ? [leaseRule(input.leaseTtlMs)] : []),
     // The stuck limits and the time budget. See specs/agent-protocol "Brief states the limits in force".

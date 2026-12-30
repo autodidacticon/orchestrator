@@ -16,7 +16,7 @@ import { RUNNER_KINDS, zeroByKind } from '../runner/selection.js';
 import { emptyWorkByKind } from '../loop/verdict.js';
 import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
-import { type OutboxEffect, trackerOf } from '../state/store.js';
+import { type DependencyEdge, type OutboxEffect, type Proposal, trackerOf } from '../state/store.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -167,6 +167,7 @@ export async function acceptProposal(orch: Orchestrator, id: string, opts: { nod
   if (p.status === 'rejected') return { status: 409, body: { ok: false, reason: `proposal ${id} is rejected` } };
   if (p.status === 'accepted') return { status: 200, body: { ok: true, id: p.id, nodeId: p.nodeId, duplicate: true, written: false } };
   if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
+  if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts);
   const nodeId = opts.nodeId?.trim() || p.id;
   const now = orch.now();
   orch.store.appendEvent({ kind: 'operator.acceptProposal', taskId: p.taskId, payload: { id: p.id, nodeId, payload: opts.payload ?? null } }, now);
@@ -207,6 +208,39 @@ export async function acceptProposal(orch: Orchestrator, id: string, opts: { nod
   const written = await writeGraphAndReload(orch, content);
   orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: orch.now() });
   return { status: 200, body: { ok: true, id: p.id, nodeId, joined, written: true, ...written.body } };
+}
+
+/**
+ * Accept a worker's dependency: the task's deps gain the prerequisite (an outside issue becomes an open external node),
+ * the graph reloads, and the blocked task returns to unstarted with its kept work, so it waits for the prerequisite and
+ * then resumes. Nothing changes when the reload is refused. Idempotent on the node and the dep.
+ */
+async function acceptDependency(orch: Orchestrator, p: Proposal, edge: DependencyEdge, opts: { nodeId?: string }): Promise<ApiResponse> {
+  const status = orch.entry(edge.task).status;
+  if (status.kind !== 'blocked' || status.reason.kind !== 'needsPrerequisite') {
+    return { status: 409, body: { ok: false, reason: `task ${edge.task} is ${status.kind}, not blocked on a prerequisite` } };
+  }
+  const external = edge.prerequisite.kind === 'issue';
+  const target = edge.prerequisite.kind === 'task' ? edge.prerequisite.id : opts.nodeId?.trim() || edge.prerequisite.ref;
+  if (!external && !orch.graph().nodes.has(target)) return { status: 409, body: { ok: false, reason: `prerequisite ${target} is no longer in the graph` } };
+  const now = orch.now();
+  orch.store.appendEvent({ kind: 'operator.acceptProposal', taskId: p.taskId, payload: { id: p.id, nodeId: target, dependency: true } }, now);
+  const doc = await readGraphFile(orch);
+  const node = doc.nodes.find((n) => n.id === edge.task);
+  if (!node) return { status: 409, body: { ok: false, reason: `task ${edge.task} is not in the graph file` } };
+  if (external && !doc.nodes.some((n) => n.id === target)) {
+    doc.nodes.push({ id: target, kind: 'external', done: false, deps: [], title: edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : target, proposal: p.id, proposedBy: p.taskId });
+  }
+  const deps = Array.isArray(node.deps) ? (node.deps as string[]) : [];
+  if (!deps.includes(target)) node.deps = [...deps, target];
+  const content = toYaml({ nodes: doc.nodes });
+  const invalid = validateGraphContent(content);
+  if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId: target } };
+  const written = await writeGraphAndReload(orch, content);
+  if (written.body['accepted'] !== true) return { status: 409, body: { ok: false, reason: 'the graph reload was refused; nothing was unblocked', ...written.body } };
+  const unblocked = orch.unblock(edge.task);
+  orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() });
+  return { status: 200, body: { ok: true, id: p.id, nodeId: target, dependency: { task: edge.task, dependsOn: target }, unblocked: unblocked.ok, written: true, ...written.body } };
 }
 
 /** The configuration facts every status response carries, graph or not. */

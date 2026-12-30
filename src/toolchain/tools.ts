@@ -6,7 +6,7 @@
  */
 import type { ToolchainKind, ToolchainRecord } from './detect.js';
 
-export const BASE_RULES: readonly string[] = ['Bash(git:*)', 'mcp__orchestrator__heartbeat', 'mcp__orchestrator__report', 'mcp__orchestrator__block', 'mcp__orchestrator__inbox', 'mcp__orchestrator__log'];
+export const BASE_RULES: readonly string[] = ['Bash(git:*)', 'mcp__orchestrator__heartbeat', 'mcp__orchestrator__report', 'mcp__orchestrator__block', 'mcp__orchestrator__prerequisite', 'mcp__orchestrator__inbox', 'mcp__orchestrator__log'];
 
 const ORDER: readonly ToolchainKind[] = ['make', 'node', 'rust', 'go', 'python', 'ruby', 'gradle', 'maven', 'elixir', 'dotnet'];
 

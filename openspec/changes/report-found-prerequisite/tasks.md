@@ -1,0 +1,13 @@
+## 1. Daemon
+
+- [x] 1.1 Add `needsPrerequisite`, the `prerequisiteFound` transition and the `dependency` proposal kind with its edge
+- [x] 1.2 Add the `prerequisite` operation: validate, seal, block, carry the sealed commit, propose the edge
+- [x] 1.3 Accept a dependency proposal into the graph and unblock the task; reject leaves it blocked
+
+## 2. Tools
+
+- [x] 2.1 Add the `prerequisite` shim tool (sealing a remote launch's pushed tip) and `launch_prerequisite`, and name the operation in the brief
+
+## 3. Tests
+
+- [x] 3.1 Slice tests: refusals, kept work, freed capacity and scope, replay, accept, resume from the branch, outside issue, reject

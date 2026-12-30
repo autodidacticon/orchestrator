@@ -10,7 +10,7 @@ import type { Id } from '../graph/model.js';
 import type { RouteAccounting } from '../health/budgets.js';
 import type { TokenUsage, UsageSource } from '../runner/runner.js';
 import type { CommitPolicy, Effort, RunnerKind } from '../runner/selection.js';
-import type { AttemptContext, Entry } from './status.js';
+import type { AttemptContext, Entry, PrerequisiteRef } from './status.js';
 
 export type LaunchStatus = 'preparing' | 'claimable' | 'launching' | 'live' | 'ended' | 'revoked';
 
@@ -295,9 +295,20 @@ export interface ProposalPayload {
   labels?: string[];
 }
 
+/** A dependency a worker found its task needs: accepting it adds `prerequisite` to the task's deps and unblocks the task. */
+export interface DependencyEdge {
+  task: Id;
+  prerequisite: PrerequisiteRef;
+  /** Why the worker needs it, as the worker said it. */
+  reason: string;
+}
+
 export interface Proposal {
   /** `<taskId>-p<n>`. */
   id: string;
+  /** Absent for a follow-up task. */
+  kind?: 'dependency';
+  edge?: DependencyEdge;
   taskId: Id;
   launchId: string;
   status: ProposalStatus;
