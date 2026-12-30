@@ -19,6 +19,10 @@ An unquoted `${...}` SHALL stay whole in its command up to its closing `}`: a `#
 - **WHEN** the check command is `echo "$(echo ok # ${note`, a newline and `)"; ./scripts/check-local`; or `x=$(cat <<'EOF'`, the lines `${note` and `EOF`, and `); ./scripts/check-local`
 - **THEN** the substitution ends at its `)`, `echo ok` or `cat <<'EOF'` is a pattern, and so is `./scripts/check-local`
 
+#### Scenario: A PID in a default
+- **WHEN** the check command is `: ${A:-$$(printf)} ${B:-"$$(printf)"}; ./scripts/check-local`
+- **THEN** the check-command patterns are `: ${A:-$$(printf)} ${B:-"$$(printf)"}` and `./scripts/check-local`, and no pattern is `printf`
+
 ## MODIFIED Requirements
 
 ### Requirement: Check-command splitting
@@ -31,3 +35,14 @@ The check-command patterns SHALL come from splitting the effective check command
 #### Scenario: Check command from brief.json
 - **WHEN** a launch is spawned whose `.orchestrator/brief.json` has `checkCommand: "node --test"`
 - **THEN** its bash map allows `node --test`
+
+### Requirement: Heredoc bodies and comments dropped
+A heredoc body SHALL be dropped: after `<<WORD`, `<<-WORD`, `<<'WORD'` or `<<"WORD"` the lines following the line that carries it, up to and including the terminator line (leading tabs ignored under `<<-`), give no pattern, while the command carrying the `<<` keeps its own; a here-string `<<<` stays in its command. An unquoted `#` that starts a word SHALL drop the text through the end of the line. Heredoc bodies and comments are not command nodes, so a pattern from them could only over-allow.
+
+#### Scenario: Tab-stripped heredoc and comments
+- **WHEN** the check command is `cat <<-EOF` followed by the lines `\trm -rf x`, `\tEOF` and `true`; or the lines `# setup`, `npm ci`, `npm test #run` and `echo a#b "#c" $#`
+- **THEN** the check-command patterns are `cat <<-EOF` and `true`; and `npm ci`, `npm test` and `echo a#b "#c" $#`
+
+#### Scenario: An escaped blank before a hash
+- **WHEN** the check command is `echo check\ #1; ./scripts/check-local`, or `x=$(echo check\ #1); ./scripts/check-local`
+- **THEN** the check-command patterns are `echo check\ #1` and `./scripts/check-local`; and `x=$(echo check\ #1)`, `echo check\ #1` and `./scripts/check-local`

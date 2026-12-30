@@ -68,6 +68,10 @@ function heredocsEnd(s: string, i: number, docs: readonly { word: string; strip:
   return Math.min(i, s.length);
 }
 
+function endsInUnescapedBlank(word: string): boolean {
+  return /(?:^|[^\\])(?:\\\\)*\s$/.test(word);
+}
+
 function splitCommands(s: string): string[] {
   return scan(s, 0, false).patterns;
 }
@@ -101,6 +105,9 @@ function scan(s: string, start: number, closing: boolean): { patterns: string[];
     } else if (quote === "'") {
       if (c === quote) quote = undefined;
       cur += c;
+    } else if (c === '$' && next === '$' && (braces > 0 || (!quote && s[i + 2] !== '('))) {
+      cur += '$$';
+      i++;
     } else if (c === '$' && next === '(' && s[i + 2] === '(') {
       const end = arithmeticEnd(s, i + 2);
       cur += s.slice(i, end);
@@ -121,9 +128,6 @@ function scan(s: string, start: number, closing: boolean): { patterns: string[];
     } else if (c === '"' || c === "'") {
       quote = c;
       cur += c;
-    } else if (c === '$' && next === '$' && s[i + 2] !== '(') {
-      cur += '$$';
-      i++;
     } else if (c === '$' && next === '{') {
       braces++;
       cur += '${';
@@ -131,7 +135,7 @@ function scan(s: string, start: number, closing: boolean): { patterns: string[];
     } else if (braces > 0) {
       if (c === '}') braces--;
       cur += c;
-    } else if (c === '#' && (cur === '' || /\s$/.test(cur))) {
+    } else if (c === '#' && (cur === '' || endsInUnescapedBlank(cur))) {
       while (i + 1 < s.length && s[i + 1] !== '\n') i++;
     } else if (c === '<' && next === '<' && s[i + 2] === '<') {
       cur += '<<<';

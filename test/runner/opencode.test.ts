@@ -133,12 +133,13 @@ describe('OpenCode per-launch config', () => {
     expect(checkCommandPatterns('cat <<A <<B\na\nA\nb\nB\ntrue')).toEqual(['cat <<A <<B', 'true']);
     expect(checkCommandPatterns('npm test # && rm -rf ~')).toEqual(['npm test']);
     expect(checkCommandPatterns('# setup\nnpm ci\nnpm test #run\necho a#b "#c" $#')).toEqual(['npm ci', 'npm test', 'echo a#b "#c" $#']);
+    expect(checkCommandPatterns('echo check\\ #1; ./scripts/check-local')).toEqual(['echo check\\ #1', './scripts/check-local']);
   });
 
   // See specs/worker-runners "Parameter expansions stay whole in their command": a check command
   // `: ${LABEL:-release #1}; ./scripts/check-local` lost its second command to a comment. Each expected list
   // is the command nodes tree-sitter-bash 0.25.0 gives, plus the pattern of each bare assignment `x=$(...)`, which is
-  // no tree-sitter command node and which the splitter gave before; dash and bash 5 run the same commands.
+  // no tree-sitter command node and which the splitter gave before.
   it('keeps an unquoted parameter expansion whole in its command', () => {
     expect(checkCommandPatterns(': ${LABEL:-release #1}; ./scripts/check-local')).toEqual([': ${LABEL:-release #1}', './scripts/check-local']);
     expect(checkCommandPatterns('x=$(: ${LABEL:-release #1}); ./scripts/check-local')).toEqual(['x=$(: ${LABEL:-release #1})', ': ${LABEL:-release #1}', './scripts/check-local']);
@@ -155,6 +156,7 @@ describe('OpenCode per-launch config', () => {
       ': ${C:-$(echo })}',
       'echo }',
     ]);
+    expect(checkCommandPatterns(': ${A:-$$(printf)} ${B:-"$$(printf)"}; ./scripts/check-local')).toEqual([': ${A:-$$(printf)} ${B:-"$$(printf)"}', './scripts/check-local']);
   });
 
   // See specs/worker-runners "Parameter expansions stay whole in their command", scenario "A comment after an
@@ -186,6 +188,13 @@ describe('OpenCode per-launch config', () => {
     ]);
     expect(checkCommandPatterns('echo $$(date) && true')).toEqual(['echo $$(date)', 'date', 'true']);
     expect(checkCommandPatterns('echo $( (cd a && make) ) && true')).toEqual(['echo $( (cd a && make) )', 'cd a', 'make', 'true']);
+    expect(checkCommandPatterns('x=$(echo check\\ #1); cat <(echo a\\ #2); ./scripts/check-local')).toEqual([
+      'x=$(echo check\\ #1)',
+      'echo check\\ #1',
+      'cat <(echo a\\ #2)',
+      'echo a\\ #2',
+      './scripts/check-local',
+    ]);
   });
 
   it('never returns a pattern made only of glob characters', () => {

@@ -6,13 +6,14 @@ The check-command patterns that OpenCode's bash rules, agy's `command(...)` rule
 
 - The splitter reads an unquoted `${...}` as part of its word up to the closing `}`, with nested `${...}`, quotes, backslash escapes and substitutions inside it read as they are elsewhere. A substitution inside one still gives its commands patterns of their own.
 - A `$(...)`, `<(...)` or `>(...)` ends where the splitter's own rules for quotes, comments, heredoc bodies and `${...}` close it. A `)` inside a `${...}` no longer ends it early, and a `${` in its comment or quoted heredoc body opens nothing.
-- `\$` and the `$$` parameter open no expansion, and a bare `{` does not nest, so a `#` after them still starts a comment.
-- Inputs without an unquoted `${` split as before, `$$(` included, with one exception. A quote or parenthesis in a comment or heredoc body inside a substitution used to move the substitution's end, and now the shells' reading decides it.
+- `\$` and the `$$` parameter open no expansion, and a bare `{` does not nest, so a `#` after them still starts a comment. Inside a default, `$$(` is the `$$` parameter followed by literal text, as the shells read it, so it opens no substitution there.
+- A `#` after a blank that a backslash escapes, as in `echo check\ #1`, is part of its word, as the existing comment rule says. Before, it started a comment, which could swallow the rest of the line, a following `./scripts/check-local` included.
+- Inputs without an unquoted `${` split as before, `$$(` included, with two exceptions. A quote or parenthesis in a comment or heredoc body inside a substitution used to move the substitution's end, and now the shells' reading decides it. A `#` after an escaped blank, a backslash-newline included, no longer starts a comment.
 
 ## Capabilities
 
 ### Modified Capabilities
-- `worker-runners`: the check-command patterns keep a parameter expansion whole, and check-command splitting ignores separators inside one.
+- `worker-runners`: the check-command patterns keep a parameter expansion whole, check-command splitting ignores separators inside one, and a `#` after an escaped blank starts no comment.
 
 ## Impact
 
