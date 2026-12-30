@@ -7,12 +7,14 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { commitMissing } from '../../src/launch/recovery.js';
 import type { VerifierJob } from '../../src/state/store.js';
 import type { VerifierBackend, VerifierOutcome } from '../../src/verify/job.js';
 import { gitIn, makeRepo, makeSlice, type SliceHarness } from './harness.js';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 let h: SliceHarness | undefined;
 afterEach(async () => {
   await h?.cleanup();
@@ -225,7 +227,8 @@ describe('startup on a fresh clone', () => {
     const claim2 = await call('POST', '/v1/claims', { workerId: 'w2', access: 'remote' });
     expect(claim2.status).toBe(200);
     expect(claim2.body['launchId']).toBe(next.launchId);
-    const startsAt = String(((h.store.getLaunch(next.launchId)?.briefJson?.['context'] as { interrupted?: { headSha?: string } } | undefined)?.interrupted?.headSha) ?? '');
+    const { claimOf, startOf } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/claim-plan.ts')).href)) as { claimOf(body: Record<string, unknown>): unknown; startOf(claim: unknown): string };
+    const startsAt = startOf(claimOf(claim2.body));
     expect(startsAt).toBe(sealedSha.trim());
     const fresh = path.join(o.dir, 'worker-2');
     gitIn(o.dir, 'clone', '-q', o.origin, fresh);

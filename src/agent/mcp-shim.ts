@@ -150,6 +150,8 @@ function serialized<T>(run: () => Promise<T>): Promise<T> {
 }
 
 async function remoteSubmit(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
+  const replay = await forward(env, 'report', { ...args, replayOnly: true });
+  if (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement') return replay;
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
   if (!prepared.ok) {
     const { ok: _ok, status, ...body } = prepared;

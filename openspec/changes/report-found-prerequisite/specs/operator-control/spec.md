@@ -43,3 +43,7 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 - **WHEN** a tracker refresh is due and an operator accepted an outside issue as a task's prerequisite
 - **THEN** the refresh facts list each accepted blocker as `trackerAcceptedBlockers` with its task, issue ref and node id, the host reads those issues with the rest of the refresh, and a closed issue releases its task through the ordinary import
 
+#### Scenario: Refused candidate leaves no trace in the graph source
+- **WHEN** a dependency candidate was written and its reload was refused, and the previous document is put back
+- **THEN** the standing rejection is the one before the write, and a later valid write is evaluated, not skipped as already judged
+

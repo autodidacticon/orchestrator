@@ -819,6 +819,11 @@ export class Orchestrator implements OrchestratorCore {
     return this._graphRejected;
   }
 
+  /** Puts back the rejection a graph write found, once that write is undone, so a refused candidate is not reported as the standing rejection. */
+  restoreGraphRejection(prior: { reasons: string[]; codes?: string[] } | undefined): void {
+    this._graphRejected = prior;
+  }
+
   requireNode(id: Id): GraphNode {
     const n = this.graph().nodes.get(id);
     if (!n) throw new Error(`unknown node ${id}`);
@@ -2095,9 +2100,12 @@ export class Orchestrator implements OrchestratorCore {
   async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; fromShim?: boolean; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
     const replayed = op === 'prerequisite' ? this.prerequisiteReplay(launchId, token, body, opts.boundChild) : undefined;
     if (replayed) return replayed;
-    if (op === 'prerequisite' && body['replayOnly'] === true) {
+    if ((op === 'prerequisite' || op === 'report') && body['replayOnly'] === true) {
       const live = this.authenticate(launchId, token);
       if (!live) return { status: 401, body: { error: 'unauthorized' } };
+      const seq = this.seqOf(body);
+      const stored = op === 'report' && seq !== undefined ? (this.store.getDedup(launchId, seq) as ApiResponse | undefined) : undefined;
+      if (stored) return stored;
       const cur = this.entry(live.taskId);
       if (cur.status.kind !== 'running' || cur.lease?.launchId !== launchId) return { status: 409, body: { error: 'notRunning', status: cur.status.kind } };
       return { status: 404, body: { error: 'noStoredAcknowledgement' } };

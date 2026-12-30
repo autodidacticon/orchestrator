@@ -15,6 +15,7 @@ import { STORE_SCHEMA_RULE } from '../../src/state/pg/schema.js';
 import { type FatalInfo, JournaledStore, type JournalSink, type RowOp } from '../../src/state/journal.js';
 import { openStore, type OpenedStore, StoreOpenError } from '../../src/state/open.js';
 import { SqliteStore } from '../../src/state/sqlite.js';
+import { PROPOSED_GRAPH_KEY } from '../../src/state/store.js';
 import { backends } from './backends.js';
 import { ACCEPTED_SCHEMAS, adminClient, dropRun, freshRunId, pgAvailable, pgSource, REFUSED_SCHEMAS, stopTestPostgres, TEST_SCHEMA, testDatabase } from './pg-db.js';
 
@@ -215,6 +216,18 @@ describe.each(backends)('proposed-graph slot: $name', (backend) => {
 });
 
 describe('StoreGraphSource', () => {
+  it('a write after an emptied slot gets a newer stamp than a candidate already judged, so the source evaluates it', async () => {
+    const store = new SqliteStore(':memory:');
+    const source = new StoreGraphSource(store);
+    store.setProposedGraph('x', G1);
+    await source.poll(undefined);
+    store.setKv(PROPOSED_GRAPH_KEY, '');
+    const next = store.setProposedGraph('y', G1);
+    expect(next.stamp).toBe(2);
+    expect((await source.poll(undefined))?.content).toBe(G1);
+    store.close();
+  });
+
   it('reads the proposed slot once per write: an unchanged rejected document is not returned again, a re-sent one is', async () => {
     const store = new SqliteStore(':memory:');
     const source = new StoreGraphSource(store);

@@ -114,3 +114,8 @@ A runner whose CLI can treat an MCP server as optional or gate its tools behind 
 #### Scenario: Remote retry does not push again
 - **WHEN** a remote worker repeats an accepted prerequisite call after changing its clone
 - **THEN** the shim returns the stored acknowledgement and pushes nothing
+
+#### Scenario: A submit after the block is accepted pushes nothing
+- **WHEN** a remote shim's submit reaches a launch that is no longer running, such as after an accepted prerequisite
+- **THEN** the daemon's refusal is returned before any push, and the kept branch is unchanged
+

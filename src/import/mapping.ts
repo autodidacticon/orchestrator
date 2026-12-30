@@ -232,7 +232,7 @@ export function mapIssues(raw: unknown, carried: ReadonlyArray<{ task: string; b
       nodes.push({ id, kind: 'external', done: false, deps: [], title: id, trackerState: 'unknown', unknown: true });
     } else {
       // Done and cancelled both mean nothing more will happen: neither holds a milestone or a dependant. See specs/graph-import "Mapping rules".
-      nodes.push({ id, kind: 'external', done: rec.state === 'done' || rec.state === 'cancelled', deps: [], ...payloadOf(rec), externalCause: cause });
+      nodes.push({ id, kind: 'external', done: rec.state === 'done' || rec.state === 'cancelled', deps: [], ...payloadOf(rec), ...(recordId !== id ? { issue: recordId } : {}), externalCause: cause });
     }
     summary.external++;
   };

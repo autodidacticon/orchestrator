@@ -185,6 +185,22 @@ describe('slice: the MCP shim in remote mode', () => {
     expect(readFileSync(pushes, 'utf8').trim().split('\n')).toEqual(['push']);
   }, 60_000);
 
+  it('a submit after the prerequisite was accepted is refused before any push and leaves the kept tip', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const client = await remoteShim(h, launch, clone);
+    const kept = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } });
+    expect(parse(kept)).toMatchObject({ accepted: true, sealedSha: head.trim() });
+
+    const later = commit(clone, 'later.txt');
+    const late = await report(client, { seq: 2, ...SUBMIT });
+    expect(late.isError).toBe(true);
+    expect(later.trim()).not.toBe(head.trim());
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+  }, 60_000);
+
   it('a dirty clone answers 409 dirtyWorktree without a round trip; .orchestrator/ alone does not count', async () => {
     const f = fixture();
     const { h, launch } = await claimed(f);

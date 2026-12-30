@@ -75,6 +75,7 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     const issue = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
     const target = edge.prerequisite.kind === 'task' ? edge.prerequisite.id : opts.nodeId?.trim() || edge.prerequisite.ref;
     const prior = await io.snapshot(orch);
+    const priorRejection = orch.graphRejected();
     const doc = await io.read(orch);
     const task = doc.nodes.find((n) => n.id === edge.task);
     if (!task) return refuse(`task ${edge.task} is not in the graph file`);
@@ -94,6 +95,7 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
       const written = await io.write(orch, content);
       if (written.body['accepted'] !== true) {
         await io.restore(orch, prior);
+        orch.restoreGraphRejection(priorRejection);
         return refuse('the graph reload was refused; the graph was restored', { ...written.body });
       }
       let unblocked = false;

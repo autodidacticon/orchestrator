@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
 import { mapIssues } from '../../src/import/mapping.js';
@@ -7,6 +8,7 @@ import { setTracker } from '../../src/state/store.js';
 import type { Launch } from '../../src/state/store.js';
 import { gitIn, makeSlice, type SliceHarness } from './harness.js';
 
+const here = path.dirname(fileURLToPath(import.meta.url));
 let h: SliceHarness | undefined;
 afterEach(async () => {
   await h?.cleanup();
@@ -220,6 +222,9 @@ describe('a worker reports a found prerequisite', () => {
     now += 60_000;
     const refresh = ((await http(h, 'GET', '/v1/events?wait=0')).body['digest'] as Record<string, unknown>);
     expect(refresh).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref: 'GH-9', node: 'GH-9' }] });
+    const { OperatorClient } = (await import(pathToFileURL(path.resolve(here, '../../src/operator/mcp-client.ts')).href)) as { OperatorClient: new (ctx: { env: NodeJS.ProcessEnv }) => { wait(bound: undefined, o: Record<string, unknown>): Promise<{ body: Record<string, unknown> }> } };
+    const compact = await new OperatorClient({ env: { ...process.env, ORCH_URL: h.orch.apiBaseUrl, ORCH_REMOTE: '1' } }).wait(undefined, { compact: true, until: 'actionable', afterSeq: 0, timeoutMs: 0 });
+    expect(compact.body['digest']).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref: 'GH-9', node: 'GH-9' }] });
     expect((await http(h, 'PUT', '/v1/graph', { nodes: [null] })).status).toBe(400);
 
     const issue = (state: string) => ({
@@ -238,6 +243,27 @@ describe('a worker reports a found prerequisite', () => {
 
     expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issue('done'), carried).content })).body).toMatchObject({ accepted: true });
     expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ done: true });
+    await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
+  }, 60_000);
+
+  it('releases the task when an outside issue approved under another node id closes, keeping the issue identity through the import', async () => {
+    h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000 }, fileGraph: true });
+    await h.orch.tick();
+    await prerequisite(h, h.launchOf('C'), { seq: 1, prerequisite: { kind: 'issue', ref: 'uuid-8' }, message: 'waits on the vendor fix' });
+    expect((await http(h, 'POST', '/v1/proposals/C-p1/accept', { nodeId: 'OPS-8' })).body).toMatchObject({ ok: true, nodeId: 'OPS-8' });
+    const issues = (state: string) => ({
+      root: 'R',
+      issues: [
+        { id: 'R', title: 'Epic', state: 'open', blockedBy: [] },
+        { id: 'C', title: 'C', parent: 'R', state: 'open', description: 'Do C.\n\n## Acceptance criteria\n- a', blockedBy: [] },
+        { id: 'uuid-8', title: 'Vendor fix', state, blockedBy: [] },
+      ],
+    });
+    const carried = [{ task: 'C', blocker: 'uuid-8', as: 'OPS-8' }];
+    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issues('open'), carried).content })).body).toMatchObject({ accepted: true });
+    expect(h.orch.graph().nodes.get('OPS-8')).toMatchObject({ kind: 'external', done: false });
+    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issues('done'), carried).content })).body).toMatchObject({ accepted: true });
+    expect(h.orch.graph().nodes.get('OPS-8')).toMatchObject({ done: true });
     await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
   }, 60_000);
 
@@ -308,9 +334,13 @@ describe('a worker reports a found prerequisite', () => {
       await h.orch.tick();
       await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
       const before = readFileSync(h.graphPath, 'utf8');
-      vi.spyOn(h.orch, 'loadGraph').mockImplementation(async () => undefined);
+      let calls = 0;
+      vi.spyOn(h.orch, 'loadGraph').mockImplementation(async () => {
+        if (calls++ === 0) h!.orch.restoreGraphRejection({ reasons: ['the candidate was refused'] });
+      });
       const res = await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
       expect(res.status).toBe(409);
+      expect(h.orch.graphRejected()).toBeUndefined();
       expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
       expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual([]);
       expect(h.store.getProposal('A-p1')?.status).toBe('pending');
