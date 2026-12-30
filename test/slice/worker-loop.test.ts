@@ -20,6 +20,7 @@ import { gitIn, makeRepo, makeSlice, type SliceHarness, tsxCommand, tsxLoader } 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const loopTs = path.resolve(here, '../../src/worker/loop.ts');
 const fallbackAgent = path.resolve(here, '../agents/fallback-agent.ts');
+const resumeAgent = path.resolve(here, '../agents/resume-agent.ts');
 
 const harnesses: SliceHarness[] = [];
 const children: ChildProcess[] = [];
@@ -89,6 +90,42 @@ const lines = (text: string, event: string) => text.split('\n').filter((l) => l.
 const trailers = (bare: string) => gitIn(bare, 'log', '--first-parent', '--format=%(trailers:key=Orchestrator-Task,valueonly)', 'main').split('\n').map((s) => s.trim()).filter(Boolean);
 
 describe('slice: the remote worker loop', () => {
+  it('a relaunch after an accepted prerequisite starts the worker clone at the kept commit, so the saved diff is on disk', async () => {
+    const f = fixture();
+    const h = await makeSlice({ graph: `nodes:\n${node('T1')}`, dir: f.dir, repo: f.repo, fileGraph: true, config: remoteRun(f.bare) });
+    harnesses.push(h);
+    await h.orch.tick();
+    const claim = await h.orch.claim({ workerId: 'w0', access: 'remote' });
+    const first = h.store.getLaunch(String(claim.body['launchId']))!;
+    const clone = path.join(f.dir, 'first-worker');
+    gitIn(f.dir, 'clone', '-q', f.bare, clone);
+    gitIn(clone, 'checkout', '-q', '-b', first.branch, first.baseSha);
+    writeFileSync(path.join(clone, 'work.txt'), 'kept diff\n');
+    gitIn(clone, 'add', 'work.txt');
+    gitIn(clone, 'commit', '-q', '-m', 'work');
+    const sealedSha = gitIn(clone, 'rev-parse', 'HEAD').trim();
+    gitIn(clone, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
+    expect(await h.orch.agentCall(first.launchId, first.token, 'prerequisite', { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'waits on GH-7', sealedSha })).toMatchObject({ status: 200, body: { accepted: true } });
+    expect((await fetch(`${h.orch.apiBaseUrl}/v1/proposals/T1-p1/accept`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(200);
+    writeFileSync(h.graphPath, readFileSync(h.graphPath, 'utf8').replace('done: false', 'done: true'));
+    await h.orch.loadGraph();
+    await h.orch.tick();
+
+    const agentLog = path.join(f.dir, 'agent.log');
+    const w = startLoop(h, {
+      POD_NAME: 'w-1',
+      ORCH_WORKER_AGENT: 'command',
+      ORCH_WORKER_COMMAND: `${tsxCommand(resumeAgent)} {briefJson} {taskId} {launchId}`,
+      ORCH_WORKER_CACHE: path.join(f.dir, 'cache'),
+      ORCH_WORKER_MAX_LAUNCHES: '1',
+      AGENT_LOG: agentLog,
+      ORCH_RUNNER_ENV: 'AGENT_LOG',
+    });
+    await w.exited;
+    const runs = readFileSync(agentLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(runs, w.stderr()).toEqual([expect.objectContaining({ taskId: 'T1', head: sealedSha, work: 'kept diff\n' })]);
+  }, 90_000);
+
   it('two scripted loops work a three-task chain to done, publish each task once to origin, and exit 0 when the run is finished', async () => {
     const f = fixture();
     const tokens = { operator: randomUUID(), worker: randomUUID() };

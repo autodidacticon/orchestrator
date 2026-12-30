@@ -119,3 +119,11 @@ A runner whose CLI can treat an MCP server as optional or gate its tools behind 
 - **WHEN** a remote shim's submit reaches a launch that is no longer running, such as after an accepted prerequisite
 - **THEN** the daemon's refusal is returned before any push, and the kept branch is unchanged
 
+#### Scenario: An accepted checkpoint is final on the worker
+- **WHEN** a remote shim has an accepted prerequisite and the worker loop later relays a fallback submit or hands the launch back on termination
+- **THEN** it pushes nothing to the launch branch and sends no release, so the kept commit stays as accepted
+
+#### Scenario: A daemon older than the probe
+- **WHEN** the daemon answers the shim's submit probe 400 because it reads it as a submit without a sealed commit
+- **THEN** the shim goes on with the ordinary push and submit, and no other refusal lets it push
+

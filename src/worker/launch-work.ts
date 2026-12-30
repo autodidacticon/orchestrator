@@ -27,6 +27,7 @@ import { TailKeeper, type UsagePostBody, usagePostBody } from './usage.js';
 import {
   type AgentHandle,
   DEFAULT_AGENT_STOP_MS,
+  acceptedCheckpoint,
   handBack,
   handBackExitCode,
   POD_TERMINATING,
@@ -565,6 +566,8 @@ async function postFallback(call: ApiCall, claim: RemoteClaim, clone: string, te
     return false;
   }
   const body: Record<string, unknown> = { ...(parsed.body && typeof parsed.body === 'object' ? (parsed.body as Record<string, unknown>) : {}), seq: Number(parsed.seq ?? 0) };
+  const kept = kind === 'submit' ? await acceptedCheckpoint(clone) : undefined;
+  if (kept) body['sealedSha'] = kept;
   if (kind === 'submit' && typeof body['sealedSha'] !== 'string') {
     if (t.term.requested()) {
       const pushed = await pushHead(clone, claim.branch, { timeoutMs: TERMINATION_PUSH_MS });

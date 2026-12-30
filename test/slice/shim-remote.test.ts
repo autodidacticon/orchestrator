@@ -8,7 +8,8 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import http2 from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
@@ -199,6 +200,53 @@ describe('slice: the MCP shim in remote mode', () => {
     expect(late.isError).toBe(true);
     expect(later.trim()).not.toBe(head.trim());
     expect(originTip(f, launch.branch)).toBe(head.trim());
+  }, 60_000);
+
+  it('after an accepted prerequisite the worker hand-back pushes nothing and sends no release, even with later commits', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const client = await remoteShim(h, launch, clone);
+    expect(parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'first' } }))).toMatchObject({ accepted: true });
+    expect(readFileSync(path.join(clone, '.git', 'orchestrator-prerequisite-accepted'), 'utf8').trim()).toBe(head.trim());
+
+    commit(clone, 'later.txt');
+    const { handBack } = (await import(pathToFileURL(path.resolve(here, '../../src/worker/terminate.ts')).href)) as {
+      handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: (...a: unknown[]) => Promise<unknown> }): Promise<{ pushed: boolean; release?: unknown }>;
+    };
+    const calls: unknown[][] = [];
+    const out = await handBack({ clone, branch: launch.branch, launchId: launch.launchId, workerId: 'w1', call: async (...a) => (calls.push(a), { status: 200, body: {} }) });
+    expect(out).toMatchObject({ pushed: false });
+    expect(calls).toEqual([]);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+  }, 60_000);
+
+  it('a daemon older than the probe, which answers it 400 as a submit without sealedSha, still receives an ordinary submit', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const older = http2.createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const body = Buffer.concat(chunks);
+      if (body.toString().includes('"replayOnly"')) {
+        res.writeHead(400, { 'content-type': 'application/json' }).end(JSON.stringify({ error: 'sealedSha required' }));
+        return;
+      }
+      const up = await fetch(`${h.orch.apiBaseUrl}${req.url}`, { method: req.method, headers: { 'content-type': 'application/json', authorization: String(req.headers['authorization']) }, body });
+      res.writeHead(up.status, { 'content-type': 'application/json' }).end(await up.text());
+    });
+    await new Promise<void>((r) => older.listen(0, '127.0.0.1', r));
+    try {
+      const api = `http://127.0.0.1:${(older.address() as { port: number }).port}`;
+      const client = await connect(shimEnvFor(api, launch, { ORCH_ACCESS: 'remote', ORCH_WORKTREE: clone, ORCH_BRANCH: launch.branch }));
+      expect(await report(client, { seq: 1, ...SUBMIT })).toMatchObject({ isError: false, body: { accepted: true } });
+      expect(originTip(f, launch.branch)).toBe(head.trim());
+    } finally {
+      older.close();
+    }
   }, 60_000);
 
   it('a dirty clone answers 409 dirtyWorktree without a round trip; .orchestrator/ alone does not count', async () => {

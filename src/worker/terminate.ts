@@ -4,6 +4,9 @@
  * keep and reason `podTerminating`. Free of the loop's state, so each step can be tested alone; the hand-back answers
  * its outcome as data and the loop derives its exit code from it. See specs/worker-pool "Pod termination".
  */
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { PREREQUISITE_ACCEPTED_FILE } from '../agent/contract.js';
 import { git } from '../workspace/git.js';
 import type { ApiCall, ApiResult } from './http.js';
 import { TERMINATION_CALL_MS } from './http.js';
@@ -104,6 +107,12 @@ export async function pushHead(clone: string, branch: string, opts: { force?: bo
   return { ok: false, error: (r.stderr || r.stdout || `git push exited with ${r.code}`).trim() };
 }
 
+/** The commit the daemon kept for an accepted prerequisite, when this clone's shim recorded one. The branch is final after it: a later push could replace the kept work. */
+export async function acceptedCheckpoint(clone: string): Promise<string | undefined> {
+  const text = await readFile(path.join(clone, '.git', PREREQUISITE_ACCEPTED_FILE), 'utf8').catch(() => undefined);
+  return text?.trim() || undefined;
+}
+
 /** What a hand-back did: whether the push went through, and the release's answer (or that none came). */
 export interface HandBackOutcome {
   /** The work-in-progress commit, when one was made. */
@@ -125,6 +134,8 @@ export interface HandBackOutcome {
  */
 export async function handBack(o: { clone: string; branch: string; launchId: string; workerId: string; call: ApiCall; pushTimeoutMs?: number }): Promise<HandBackOutcome> {
   const out: HandBackOutcome = { pushed: false };
+  const kept = await acceptedCheckpoint(o.clone);
+  if (kept) return { ...out, headSha: kept, pushError: 'a prerequisite was accepted; its checkpoint is kept as it is' };
   const wip = await commitWorkInProgress(o.clone);
   if (wip.wipCommit) out.wipCommit = wip.wipCommit;
   if (wip.error) out.wipError = wip.error;

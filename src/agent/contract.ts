@@ -14,3 +14,6 @@ export const prerequisiteShape = {
 };
 
 export const prerequisiteBodySchema = z.object(prerequisiteShape);
+
+/** Written under the clone's git directory by a remote shim once the daemon accepted a prerequisite, holding the kept commit. The worker loop pushes nothing to that branch after it: the checkpoint is final. */
+export const PREREQUISITE_ACCEPTED_FILE = 'orchestrator-prerequisite-accepted';

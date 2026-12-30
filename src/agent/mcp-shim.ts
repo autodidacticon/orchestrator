@@ -12,10 +12,12 @@
  * loads or rejects the file itself.)
  */
 import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { z } from 'zod';
 import { isEntrypoint } from '../entry.js';
 import { parseEnvFile } from '../runner/shim-command.js';
-import { prerequisiteShape } from './contract.js';
+import { PREREQUISITE_ACCEPTED_FILE, prerequisiteShape } from './contract.js';
 import { prepareRemoteSubmit } from './remote-submit.js';
 
 export interface ShimEnv {
@@ -149,9 +151,10 @@ function serialized<T>(run: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** EXTERNAL: a daemon older than the probe authenticates, then reads it as a submit without `sealedSha` and answers 400; only that answer lets the push go ahead, never an authentication, ownership or not-running refusal. */
 async function remoteSubmit(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const replay = await forward(env, 'report', { ...args, replayOnly: true });
-  if (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement') return replay;
+  if (replay.status !== 400 && (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement')) return replay;
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
   if (!prepared.ok) {
     const { ok: _ok, status, ...body } = prepared;
@@ -169,13 +172,20 @@ export async function prerequisite(env: ShimEnv, args: Record<string, unknown>):
 
 async function remotePrerequisite(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, args: Record<string, unknown>): Promise<{ status: number; body: unknown }> {
   const replay = await forward(env, 'prerequisite', { ...args, replayOnly: true });
-  if (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement') return replay;
+  if (replay.status !== 404 || (replay.body as { error?: string } | undefined)?.error !== 'noStoredAcknowledgement') return keepCheckpoint(env, replay);
   const prepared = await prepareRemoteSubmit(env.remote.worktree, env.remote.branch);
   if (!prepared.ok) {
     const { ok: _ok, status, ...body } = prepared;
     return { status, body };
   }
-  return forward(env, 'prerequisite', { ...args, sealedSha: prepared.sealedSha });
+  return keepCheckpoint(env, await forward(env, 'prerequisite', { ...args, sealedSha: prepared.sealedSha }));
+}
+
+/** Marks the clone once the daemon holds an accepted prerequisite, so no later exit path moves the branch. A replayed acknowledgement marks it too, so a failed write is repaired by the retry it causes. */
+async function keepCheckpoint(env: ShimEnv & { remote: NonNullable<ShimEnv['remote']> }, res: { status: number; body: unknown }): Promise<{ status: number; body: unknown }> {
+  const ack = res.body as { accepted?: unknown; sealedSha?: unknown } | undefined;
+  if (ack?.accepted === true && typeof ack.sealedSha === 'string') await writeFile(path.join(env.remote.worktree, '.git', PREREQUISITE_ACCEPTED_FILE), `${ack.sealedSha}\n`);
+  return res;
 }
 
 export async function startShim(env: ShimEnv): Promise<void> {

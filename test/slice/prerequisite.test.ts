@@ -1,12 +1,13 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
-import { mapIssues } from '../../src/import/mapping.js';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { setTracker } from '../../src/state/store.js';
 import type { Launch } from '../../src/state/store.js';
-import { gitIn, makeSlice, type SliceHarness } from './harness.js';
+import { gitIn, makeSlice, type SliceHarness, tsxLoader } from './harness.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 let h: SliceHarness | undefined;
@@ -211,61 +212,52 @@ describe('a worker reports a found prerequisite', () => {
     expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
   }, 60_000);
 
-  it('releases the task once an ordinary tracker refresh reports the accepted outside issue closed, and a null node in an import is still a 400', async () => {
-    let now = 1_000_000;
-    h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000, tracker: { refreshMs: 60_000 } } as never, fileGraph: true, clock: () => now });
-    await h.orch.tick();
-    const first = h.launchOf('C');
-    await prerequisite(h, first, { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-9' }, message: 'waits on GH-9' });
-    await http(h, 'POST', '/v1/proposals/C-p1/accept', {});
-    setTracker(h.store, { kind: 'linear', workspace: 'acme', importRoot: 'R', recordedAt: now });
-    now += 60_000;
-    const refresh = ((await http(h, 'GET', '/v1/events?wait=0')).body['digest'] as Record<string, unknown>);
-    expect(refresh).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref: 'GH-9', node: 'GH-9' }] });
-    const { OperatorClient } = (await import(pathToFileURL(path.resolve(here, '../../src/operator/mcp-client.ts')).href)) as { OperatorClient: new (ctx: { env: NodeJS.ProcessEnv }) => { wait(bound: undefined, o: Record<string, unknown>): Promise<{ body: Record<string, unknown> }> } };
-    const compact = await new OperatorClient({ env: { ...process.env, ORCH_URL: h.orch.apiBaseUrl, ORCH_REMOTE: '1' } }).wait(undefined, { compact: true, until: 'actionable', afterSeq: 0, timeoutMs: 0 });
-    expect(compact.body['digest']).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref: 'GH-9', node: 'GH-9' }] });
-    expect((await http(h, 'PUT', '/v1/graph', { nodes: [null] })).status).toBe(400);
-
-    const issue = (state: string) => ({
+  describe('through the operator MCP server', () => {
+    let client: Client | undefined;
+    afterEach(async () => {
+      await client?.close().catch(() => undefined);
+      client = undefined;
+    });
+    async function operator(h: SliceHarness) {
+      client = new Client({ name: 'operator-test', version: '0' });
+      await client.connect(new StdioClientTransport({ command: 'node', args: ['--import', tsxLoader, path.resolve(here, '../../src/operator/mcp.ts')], env: { ...(process.env as Record<string, string>), ORCH_URL: h.orch.apiBaseUrl, ORCH_REMOTE: '1' }, stderr: 'pipe' }));
+      return async (name: string, args: Record<string, unknown> = {}) => JSON.parse(((await client!.callTool({ name, arguments: args })) as { content: Array<{ text: string }> }).content[0]!.text) as Record<string, unknown>;
+    }
+    const issues = (ids: { blocker: string }, state: string) => ({
       root: 'R',
       issues: [
         { id: 'R', title: 'Epic', state: 'open', blockedBy: [] },
         { id: 'C', title: 'C', parent: 'R', state: 'open', description: 'Do C.\n\n## Acceptance criteria\n- a', blockedBy: [] },
-        { id: 'GH-9', title: 'Vendor fix', state, blockedBy: [] },
+        { id: ids.blocker, title: 'Vendor fix', state, blockedBy: [] },
       ],
     });
-    const carried = [{ task: 'C', blocker: 'GH-9' }];
-    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issue('open'), carried).content })).body).toMatchObject({ accepted: true });
-    expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ kind: 'external', done: false });
-    await h.orch.tick();
-    expect(h.store.listLaunches({ taskId: 'C' })).toHaveLength(1);
 
-    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issue('done'), carried).content })).body).toMatchObject({ accepted: true });
-    expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ done: true });
-    await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
-  }, 60_000);
+    for (const [name, ref, nodeId] of [['the issue ref', 'GH-9', undefined], ['another node id', 'uuid-8', 'OPS-8']] as const) {
+      it(`releases the task once the refresh closes an approved outside issue under ${name}, with a null import node still a 400`, async () => {
+        let now = 1_000_000;
+        h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000, tracker: { refreshMs: 60_000 } } as never, fileGraph: true, clock: () => now });
+        await h.orch.tick();
+        await prerequisite(h, h.launchOf('C'), { seq: 1, prerequisite: { kind: 'issue', ref }, message: 'waits on the vendor fix' });
+        expect((await http(h, 'POST', '/v1/proposals/C-p1/accept', nodeId ? { nodeId } : {})).body).toMatchObject({ ok: true, nodeId: nodeId ?? ref });
+        expect((await http(h, 'PUT', '/v1/graph', { nodes: [null] })).status).toBe(400);
+        setTracker(h.store, { kind: 'linear', workspace: 'acme', importRoot: 'R', recordedAt: now });
+        now += 60_000;
+        const call = await operator(h);
 
-  it('releases the task when an outside issue approved under another node id closes, keeping the issue identity through the import', async () => {
-    h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000 }, fileGraph: true });
-    await h.orch.tick();
-    await prerequisite(h, h.launchOf('C'), { seq: 1, prerequisite: { kind: 'issue', ref: 'uuid-8' }, message: 'waits on the vendor fix' });
-    expect((await http(h, 'POST', '/v1/proposals/C-p1/accept', { nodeId: 'OPS-8' })).body).toMatchObject({ ok: true, nodeId: 'OPS-8' });
-    const issues = (state: string) => ({
-      root: 'R',
-      issues: [
-        { id: 'R', title: 'Epic', state: 'open', blockedBy: [] },
-        { id: 'C', title: 'C', parent: 'R', state: 'open', description: 'Do C.\n\n## Acceptance criteria\n- a', blockedBy: [] },
-        { id: 'uuid-8', title: 'Vendor fix', state, blockedBy: [] },
-      ],
-    });
-    const carried = [{ task: 'C', blocker: 'uuid-8', as: 'OPS-8' }];
-    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issues('open'), carried).content })).body).toMatchObject({ accepted: true });
-    expect(h.orch.graph().nodes.get('OPS-8')).toMatchObject({ kind: 'external', done: false });
-    expect((await http(h, 'PUT', '/v1/graph', { content: mapIssues(issues('done'), carried).content })).body).toMatchObject({ accepted: true });
-    expect(h.orch.graph().nodes.get('OPS-8')).toMatchObject({ done: true });
-    await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
-  }, 60_000);
+        const waited = await call('wait', { until: 'actionable', compact: true, afterSeq: 0, timeoutMs: 0 });
+        expect(waited['digest']).toMatchObject({ trackerRefreshDue: true, trackerAcceptedBlockers: [{ task: 'C', ref, node: nodeId ?? ref }] });
+
+        expect(await call('import_issues', issues({ blocker: ref }, 'open'))).toMatchObject({ accepted: true });
+        expect(h.orch.graph().nodes.get(nodeId ?? ref)).toMatchObject({ kind: 'external', done: false });
+        await h.orch.tick();
+        expect(h.store.listLaunches({ taskId: 'C' })).toHaveLength(1);
+
+        expect(await call('import_issues', issues({ blocker: ref }, 'done'))).toMatchObject({ accepted: true });
+        expect(h.orch.graph().nodes.get(nodeId ?? ref)).toMatchObject({ done: true });
+        await h.waitFor(() => h!.store.listLaunches({ taskId: 'C' }).length === 2, 20_000);
+      }, 60_000);
+    }
+  });
 
   it('admits the task at once when the accepted prerequisite is already done', async () => {
     h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
