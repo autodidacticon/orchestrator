@@ -18,7 +18,7 @@ import type { ShutdownCaller } from '../runs/runDir.js';
 import { logPath } from '../runner/subprocess.js';
 import { type OutboxEffect, PROPOSED_GRAPH_KEY, trackerOf } from '../state/store.js';
 import { REJECTED_STAMP_KEY } from '../graph/source.js';
-import { acceptDependency, carryAcceptedEdges, exclusiveGraphWrite, graphWriting } from './dependency-edges.js';
+import { acceptDependency, carryAcceptedEdges, exclusiveGraphWrite, finishInterruptedApprovals, graphWriting } from './dependency-edges.js';
 import { storeLag } from '../state/gate.js';
 import { assertStorableId } from '../state/storable.js';
 import { policyReport, trackerEnabled } from '../tracker/policy.js';
@@ -115,13 +115,15 @@ export function graphInStore(orch: Orchestrator): boolean {
 /**
  * Write the proposed graph, then reload at once. The caller validated the content. Under a Postgres store the document
  * goes to the store's proposed slot; otherwise the run's graph file is replaced atomically. A rejected document stays
- * where it was written and the accepted snapshot is unchanged.
+ * where it was written and the accepted snapshot is unchanged. With `deferEvent` the import event is handed to the caller
+ * instead of recorded, so it can commit with the decision that caused it.
  */
-export async function writeGraphAndReload(orch: Orchestrator, content: string): Promise<ApiResponse> {
+export async function writeGraphAndReload(orch: Orchestrator, content: string, deferEvent?: (payload: Record<string, unknown>) => void): Promise<ApiResponse> {
   const rev = parseGraph(content).rev;
+  const record = (payload: Record<string, unknown>): void => (deferEvent ? deferEvent(payload) : void orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now()));
   if (graphInStore(orch)) {
     const proposed = orch.store.setProposedGraph(rev, content);
-    orch.store.appendEvent({ kind: 'graph.imported', payload: { rev, slot: 'proposed', stamp: proposed.stamp } }, orch.now());
+    record({ rev, slot: 'proposed', stamp: proposed.stamp });
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
     const accepted = active === rev;
@@ -132,7 +134,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   const tmp = `${target}.${process.pid}.tmp`;
   await writeFile(tmp, content, 'utf8');
   await rename(tmp, target);
-  orch.store.appendEvent({ kind: 'graph.imported', payload: { rev, path: target } }, orch.now());
+  record({ rev, path: target });
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
   const accepted = active === rev;
@@ -277,6 +279,8 @@ export async function readinessFailures(orch: Orchestrator): Promise<string[]> {
  * takes either, since a worker loop reads it; `renew` is an agent route (the launch token); the probes are open.
  * See specs/operator-control "API authentication".
  */
+export { finishInterruptedApprovals };
+
 export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, startScheduler?: () => Promise<void>): void {
   registerGraphView(server, orch);
   server.addRoute('POST', /^\/v1\/run$/, async (req, body) => {
@@ -638,7 +642,9 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
   server.addRoute('POST', /^\/v1\/proposals\/([^/]+)\/reject$/, (_req, body, [id]) => exclusiveGraphWrite(orch, async () => {
     const p = orch.store.getProposal(id as string);
     if (!p) return { status: 404, body: { error: `no proposal ${id}` } };
-    if (p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p.status}` } };
+    finishInterruptedApprovals(orch, { holdingLock: true });
+    const current = orch.store.getProposal(p.id);
+    if (current?.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${current?.status ?? 'gone'}` } };
     const note = String(body['note'] ?? '').trim();
     if (!note) return { status: 409, body: { ok: false, reason: 'a note is required' } };
     orch.store.transaction(() => {

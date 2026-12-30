@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -338,7 +338,56 @@ describe('a worker reports a found prerequisite', () => {
       expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual([]);
       expect(h.store.getProposal('A-p1')?.status).toBe('pending');
       expect(h.orch.entry('A').status.kind).toBe('blocked');
+      expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
     }, 60_000);
+
+    describe('when the approval is interrupted after the graph was written', () => {
+      async function interrupted(h: SliceHarness) {
+        await h.orch.tick();
+        await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
+        const spy = vi.spyOn(h.store, 'updateProposal').mockImplementation(() => {
+          throw new Error('daemon stopped');
+        });
+        const res = await http(h, 'POST', '/v1/proposals/A-p1/accept', {}).catch(() => ({ status: 500, body: {} }));
+        spy.mockRestore();
+        expect(res.status).toBe(500);
+        expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual(['B']);
+        expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+        expect(h.orch.entry('A').status.kind).toBe('blocked');
+        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
+      }
+
+      it('accepts it on a reject instead of rejecting a proposal whose edge is already active', async () => {
+        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+        await interrupted(h);
+        const res = await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'no' });
+        expect(res).toMatchObject({ status: 409, body: { reason: 'proposal A-p1 is accepted' } });
+        expect(h.store.getProposal('A-p1')).toMatchObject({ status: 'accepted', nodeId: 'B' });
+        expect(h.orch.entry('A').status.kind).toBe('unstarted');
+        expect([...h.orch.graph().nodes.get('A')!.deps]).toEqual(['B']);
+        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
+      }, 60_000);
+
+      it('accepts it at startup, once, and a later accept answers as a duplicate', async () => {
+        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+        await interrupted(h);
+        const mod = (await import(pathToFileURL(path.resolve(here, '../../src/operator/dependency-edges.ts')).href)) as { finishInterruptedApprovals(o: unknown): string[] };
+        expect(mod.finishInterruptedApprovals(h.orch)).toEqual(['A-p1']);
+        expect(mod.finishInterruptedApprovals(h.orch)).toEqual([]);
+        expect(h.orch.entry('A').status.kind).toBe('unstarted');
+        expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, duplicate: true });
+        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
+      }, 60_000);
+
+      it('finishes when the operator accepts again', async () => {
+        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+        await interrupted(h);
+        expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
+        expect(h.store.getProposal('A-p1')?.status).toBe('accepted');
+        expect(h.orch.entry('A').status.kind).toBe('unstarted');
+        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
+      }, 60_000);
+    });
   });
 
   it('rejecting the edge leaves the task blocked and the graph unchanged', async () => {

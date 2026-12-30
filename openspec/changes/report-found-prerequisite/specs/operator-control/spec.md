@@ -47,3 +47,10 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 - **WHEN** a dependency candidate was written and its reload was refused, and the previous document is put back
 - **THEN** the standing rejection is the one before the write, and a later valid write is evaluated, not skipped as already judged
 
+#### Scenario: The approval commits with the graph import event
+- **WHEN** an operator accepts a dependency
+- **THEN** the graph import event, the proposal's approval and the task's release commit in one transaction, and a refused candidate records no import event
+
+#### Scenario: An interrupted approval is finished, never rejected
+- **WHEN** the daemon stopped after the edge entered the active graph and before the approval committed, leaving the proposal pending and the task blocked
+- **THEN** a reject answers 409 because the proposal is already accepted, startup accepts it, and a repeated accept finishes it, so a rejected prerequisite never stays in the graph
