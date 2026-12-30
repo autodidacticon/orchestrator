@@ -119,6 +119,14 @@ export function graphInStore(orch: Orchestrator): boolean {
  */
 export async function writeGraphAndReload(orch: Orchestrator, content: string): Promise<ApiResponse> {
   const rev = parseGraph(content).rev;
+  const effectiveRev = (): string => {
+    const overlaid = carryAcceptedEdges(orch, content);
+    try {
+      return 'content' in overlaid ? parseGraph(overlaid.content).rev : rev;
+    } catch {
+      return rev;
+    }
+  };
   const record = (payload: Record<string, unknown>): void => {
     orch.store.appendEvent({ kind: 'graph.imported', payload }, orch.now());
   };
@@ -127,7 +135,7 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
     record({ rev, slot: 'proposed', stamp: proposed.stamp });
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
-    const accepted = active === rev;
+    const accepted = active === effectiveRev();
     return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), slot: 'proposed' } };
   }
   const target = orch.config.graphPath;
@@ -138,37 +146,33 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   record({ rev, path: target });
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
-  const accepted = active === rev;
+  const accepted = active === effectiveRev();
   return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), path: target } };
 }
 
 type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
 
-/** The run's proposed graph (the file, or the store's proposed slot under Postgres) as a node list; rebuilt from the active graph when there is none. */
-async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }> {
-  const text = graphInStore(orch) ? orch.store.getProposedGraph()?.content : await readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
-  if (text) {
-    const parsed = parseYaml(text) as { nodes?: unknown } | undefined;
-    if (parsed && Array.isArray(parsed.nodes)) return { nodes: parsed.nodes as FileNode[] };
-  }
-  const nodes: FileNode[] = [...orch.graph().nodes.values()].map((n) => ({
-    id: n.id,
-    ...(n.kind !== 'task' ? { kind: n.kind } : {}),
-    ...(n.gated ? { gated: true } : {}),
-    ...(n.kind === 'external' ? { done: n.done } : {}),
-    deps: [...n.deps],
-    ...n.payload,
-  }));
-  return { nodes };
-}
-
-/** The graph input a load would read: the file, or under Postgres the proposed slot, or the active graph's document when there is none. */
+/** The graph input a load would read: the file, or under Postgres the proposed slot unless the source rejected it, or the active graph's document when there is none. A file that exists but cannot be read is an error, not a missing file. */
 async function graphInput(orch: Orchestrator): Promise<string> {
-  const text = graphInStore(orch) ? orch.store.getProposedGraph()?.content : await readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
+  let text: string | undefined;
+  if (graphInStore(orch)) {
+    if (!orch.graphSource.standingRejection?.()) text = orch.store.getProposedGraph()?.content;
+  } else {
+    text = await readFile(orch.config.graphPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return undefined;
+      throw err;
+    });
+  }
   return text ?? orch.store.getSnapshot()?.content ?? '';
 }
 
-const graphIo: GraphIo = { read: readGraphFile, validate: validateGraphContent, input: graphInput };
+/** The graph input as a node list. */
+async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }> {
+  const parsed = parseYaml(await graphInput(orch)) as { nodes?: unknown } | undefined;
+  return { nodes: parsed && Array.isArray(parsed.nodes) ? (parsed.nodes as FileNode[]) : [] };
+}
+
+const graphIo: GraphIo = { validate: validateGraphContent, input: graphInput };
 
 /**
  * Accept a proposal: append its node to the graph file, join the proposer's gated

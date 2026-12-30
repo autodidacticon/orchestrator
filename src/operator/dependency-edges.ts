@@ -12,11 +12,15 @@ export type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
 
 /** What the routes module gives this file to read the graph input and check a document, so this file does not import it. */
 export interface GraphIo {
-  read(orch: Orchestrator): Promise<{ nodes: FileNode[] }>;
   validate(content: string): ApiResponse | undefined;
   /** The graph input as stored (the file, or the proposed slot, or the active graph when there is none). It is only read: an approval never writes it. */
   input(orch: Orchestrator): Promise<string>;
 }
+
+const inputNodes = (content: string): FileNode[] => {
+  const doc = parseYaml(content) as { nodes?: unknown } | undefined;
+  return doc && Array.isArray(doc.nodes) ? (doc.nodes as FileNode[]) : [];
+};
 
 const writing = new WeakSet<Orchestrator>();
 
@@ -71,13 +75,13 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     if (stale) return refuse(stale);
     const issue = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
     const target = edge.prerequisite.kind === 'task' ? edge.prerequisite.id : opts.nodeId?.trim() || edge.prerequisite.ref;
-    const doc = await io.read(orch);
-    const task = doc.nodes.find((n) => n.id === edge.task);
-    if (!task) return refuse(`task ${edge.task} is not in the graph file`);
-    const existing = doc.nodes.find((n) => n.id === target);
+    const input = await io.input(orch);
+    const nodes = inputNodes(input);
+    const task = nodes.find((n) => n.id === edge.task);
+    if (!task) return refuse(`task ${edge.task} is not in the graph input`);
+    const existing = nodes.find((n) => n.id === target);
     if (issue === undefined && !existing) return refuse(`prerequisite ${target} is no longer in the graph`);
     if (issue !== undefined && existing && !namesIssue(existing, issue)) return refuse(`node ${target} is not the outside issue ${issue}`);
-    const input = await io.input(orch);
     const invalid = io.validate(input);
     if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId: target } };
     const raced = staleReason(orch, p, edge);
@@ -85,7 +89,11 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     return orch.stageDecision(edge.task, async () => {
       let unblocked = false;
       const adopted = orch.adoptWithDecision(input, {
-        before: () => orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() }),
+        before: () => {
+          orch.store.appendEvent({ kind: 'operator.acceptProposal', taskId: p.taskId, payload: { id: p.id, nodeId: target, payload: null } }, orch.now());
+          orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() });
+        },
+        verify: (graph) => ([...(graph.nodes.get(edge.task)?.deps ?? [])].includes(target) && graph.nodes.has(target) ? undefined : `the adopted graph would not make ${edge.task} wait on ${target}`),
         after: (rev) => {
           orch.store.appendEvent({ kind: 'graph.imported', payload: { rev, proposal: p.id } }, orch.now());
           unblocked = orch.unblock(edge.task, { fenced: true }).ok;

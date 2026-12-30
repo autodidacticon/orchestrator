@@ -1470,10 +1470,10 @@ export class Orchestrator implements OrchestratorCore {
   /**
    * Adopts the effective graph of `input` and commits a decision with it in one transaction, so no reader or scheduler sees
    * the decision's dependency without the decision or the decision without its dependency. `before` runs first and records
-   * what the overlay reads; `after` receives the adopted revision. Nothing is committed, and the reasons are returned, when
+   * what the overlay reads; `verify` may refuse the effective graph; `after` receives the adopted revision. Nothing is committed, and the reasons are returned, when
    * the effective graph is not a valid replacement.
    */
-  adoptWithDecision(input: string, steps: { before: () => void; after: (rev: string) => void }): { adopted: true; rev: string } | { adopted: false; reasons: string[] } {
+  adoptWithDecision(input: string, steps: { before: () => void; after: (rev: string) => void; verify?: (graph: Graph) => string | undefined }): { adopted: true; rev: string } | { adopted: false; reasons: string[] } {
     const previous = this._graph;
     let graph: Graph | undefined;
     let content = input;
@@ -1493,6 +1493,11 @@ export class Orchestrator implements OrchestratorCore {
         } catch (err) {
           reasons = [err instanceof GraphValidationError ? err.message : String(err)];
           throw err;
+        }
+        const unverified = steps.verify?.(graph);
+        if (unverified) {
+          reasons = [unverified];
+          throw new Error('refused');
         }
         if (previous) {
           cls = classifyReload(previous, graph, this.overlay());
@@ -1544,8 +1549,20 @@ export class Orchestrator implements OrchestratorCore {
         this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: this._graphRejected.reasons } }, this.now());
         return;
       }
-      if (overlaid.content !== polled.content) polled = { ...polled, content: overlaid.content, graph: parseGraph(overlaid.content) };
-      if (this._graph && polled.graph.rev === this._graph.rev) return;
+      if (overlaid.content !== polled.content) {
+        try {
+          polled = { ...polled, content: overlaid.content, graph: parseGraph(overlaid.content) };
+        } catch (err) {
+          this._graphRejected = { reasons: [err instanceof GraphValidationError ? err.message : String(err)] };
+          if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, this._graphRejected.reasons);
+          this.store.appendEvent({ kind: 'graph.rejected', payload: { rev: polled.graph.rev, reasons: this._graphRejected.reasons } }, this.now());
+          return;
+        }
+      }
+      if (this._graph && polled.graph.rev === this._graph.rev) {
+        this._graphRejected = undefined;
+        return;
+      }
     }
     let cls: ReloadClassification | undefined;
     if (this._graph) {

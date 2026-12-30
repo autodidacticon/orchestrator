@@ -103,6 +103,19 @@ describe('a dependency approval over a stored graph', () => {
     expect(depsOfA(next)).toEqual(['B']);
   });
 
+  it('does not activate a stored write the reload already rejected when the approval is built on the active graph', async () => {
+    const o = await blockedOnB();
+    const cyclic = G.replace('id: B, deps: []', 'id: B, deps: [Z]');
+    store.setProposedGraph('g-cyclic', cyclic);
+    await o.loadGraph();
+    expect(o.graphRejected()).toBeDefined();
+    expect(await acceptProposal(o, 'A-p1', {})).toMatchObject({ status: 200, body: { ok: true, unblocked: true } });
+    expect(depsOfA(o)).toEqual(['B']);
+    expect([...o.graph().nodes.get('B')!.deps]).toEqual([]);
+    expect(store.getSnapshot()?.content).not.toContain('Z');
+    expect(readProposedGraph(store)?.content).toBe(cyclic);
+  });
+
   it('refuses an edge whose graph would be refused, leaving the proposal pending, the slot untouched and nothing recorded', async () => {
     const o = await blockedOnB();
     const cyclic = G.replace('id: B, deps: []', 'id: B, deps: [A]');

@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -326,7 +326,7 @@ describe('a worker reports a found prerequisite', () => {
       expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(1);
     }, 60_000);
 
-    it('a file read that finished before the decision cannot undo an approval or install a rejected draft, and a fresh write of the same bytes loads normally', async () => {
+    it('a file read that finished before the decision cannot undo an approval, while a fresh write read afterwards is adopted with the edge', async () => {
       h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
       await blockedOnB(h);
       const staleRead = await h.orch.graphSource.poll(undefined);
@@ -338,8 +338,42 @@ describe('a worker reports a found prerequisite', () => {
       expect(await graphSeen(h)).toEqual(['B']);
       expect(h.orch.entry('A').status.kind).toBe('unstarted');
       poll.mockRestore();
-      writeFileSync(h.graphPath, readFileSync(h.graphPath, 'utf8'));
+      writeFileSync(h.graphPath, `${readFileSync(h.graphPath, 'utf8')}${node('F')}`);
       await h.orch.loadGraph();
+      expect(h.orch.graph().nodes.has('F')).toBe(true);
+      expect(await graphSeen(h)).toEqual(['B']);
+    }, 60_000);
+
+    it('refuses an approval whose task is no longer in the graph input, committing neither the decision nor an event', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      writeFileSync(h.graphPath, `nodes:\n${node('B')}`);
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).status).toBe(409);
+      expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
+      expect(h.store.listEvents({ kind: 'operator.acceptProposal' })).toEqual([]);
+    }, 60_000);
+
+    it('fails an approval whose graph file cannot be read instead of building it on the active graph', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      rmSync(h.graphPath);
+      mkdirSync(h.graphPath);
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {}).catch(() => ({ status: 500 }))).status).toBe(500);
+      expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
+    }, 60_000);
+
+    it('records the operator acceptance with the approval, and a cycle an edit later closes through the edge is rejected without stopping the tick', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
+      expect(h.store.listEvents({ kind: 'operator.acceptProposal' })).toMatchObject([{ taskId: 'A', payload: { id: 'A-p1', nodeId: 'B' } }]);
+      const cyclic = G.replace('id: B, deps: []', 'id: B, deps: [A]');
+      writeFileSync(h.graphPath, cyclic);
+      await h.orch.loadGraph();
+      await h.orch.tick();
+      expect(h.orch.graphRejected()?.reasons.join(' ')).toMatch(/cycle/i);
       expect(await graphSeen(h)).toEqual(['B']);
     }, 60_000);
 
