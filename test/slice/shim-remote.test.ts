@@ -150,6 +150,12 @@ describe('slice: the MCP shim in remote mode', () => {
     expect(r).toMatchObject({ status: 200, accepted: true, outcome: 'blocked', kind: 'needsPrerequisite', sealedSha: head.trim() });
     expect(originTip(f, launch.branch)).toBe(head.trim());
     expect(h.orch.entry('T1')).toMatchObject({ status: { kind: 'blocked', reason: { kind: 'needsPrerequisite' } }, carry: { interrupted: { headSha: head.trim() } } });
+
+    commit(clone, 'later.txt');
+    writeFileSync(path.join(clone, 'dirty.txt'), 'uncommitted\n');
+    const again = parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: 'waits on GH-7' } }));
+    expect(again).toEqual(r);
+    expect(originTip(f, launch.branch)).toBe(head.trim());
   }, 60_000);
 
   it('a dirty clone answers 409 dirtyWorktree without a round trip; .orchestrator/ alone does not count', async () => {

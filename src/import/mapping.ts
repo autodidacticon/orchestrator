@@ -187,8 +187,8 @@ export function splitDescription(text: string | undefined, heading = 'Acceptance
   return { description, acceptanceCriteria: sections.criteria ?? [], ...(sections.scope?.length ? { scope: sections.scope } : {}) };
 }
 
-/** Map normalized issues to graph file nodes. Throws ImportError on malformed input or an invalid graph. */
-export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: string; summary: ImportSummary; rev: string } {
+/** Map normalized issues to graph file nodes. Throws ImportError on malformed input or an invalid graph. `carried` names blockers an operator accepted for a task that the tracker's own links lack; one the issue records know maps like any other blocker, so an outside issue takes its state from them. */
+export function mapIssues(raw: unknown, carried: ReadonlyArray<{ task: string; blocker: string }> = []): { nodes: GraphFileNode[]; content: string; summary: ImportSummary; rev: string } {
   const parsed = importInputSchema.safeParse(raw);
   if (!parsed.success) {
     const first = parsed.error.issues[0];
@@ -252,7 +252,7 @@ export function mapIssues(raw: unknown): { nodes: GraphFileNode[]; content: stri
     }
     const payload = payloadOf(c);
     if (payload.acceptanceCriteria.length === 0) summary.missingCriteria.push(c.id);
-    const deps = [...new Set(c.blockedBy.filter((b) => b !== c.id))];
+    const deps = [...new Set([...c.blockedBy, ...carried.filter((e) => e.task === c.id).map((e) => e.blocker).filter((b) => byId.has(b))].filter((b) => b !== c.id))];
     for (const d of deps) if (!childIds.has(d)) addExternal(d, 'outside');
     nodes.push({ id: c.id, kind: 'task', deps, ...payload });
     summary.tasks++;

@@ -1425,6 +1425,24 @@ export class Orchestrator implements OrchestratorCore {
 
   // ---- graph ----
 
+  private ingestReasons(graph: Graph): string[] {
+    const reasons: string[] = [];
+    for (const node of graph.nodes.values()) {
+      if (node.kind !== 'task') continue;
+      const overlay = this.store.getPayloadOverlay(node.id, graph.rev);
+      const v = this.briefValidator.validate(node, overlay ? { ...node.payload, ...overlay } : { ...node.payload });
+      if (!v.ok) reasons.push(`${node.id}: missing ${v.missing.join(', ')}`);
+    }
+    return reasons;
+  }
+
+  /** The reasons `loadGraph` would refuse `next` as the active graph's replacement, so a writer can decline before publishing it. Empty when it would be adopted. */
+  reloadRefusals(next: Graph): string[] {
+    const cls = classifyReload(this.graph(), next, this.overlay());
+    if (!cls.compatible) return cls.reasons.map((r: ReloadReason) => r.message);
+    return this.config.validateAt === 'ingest' ? this.ingestReasons(next) : [];
+  }
+
   async loadGraph(): Promise<void> {
     if (!this._graph) {
       const snap = this.store.getSnapshot();
@@ -1454,13 +1472,7 @@ export class Orchestrator implements OrchestratorCore {
       }
     }
     if (this.config.validateAt === 'ingest') {
-      const reasons: string[] = [];
-      for (const node of polled.graph.nodes.values()) {
-        if (node.kind !== 'task') continue;
-        const overlay = this.store.getPayloadOverlay(node.id, polled.graph.rev);
-        const v = this.briefValidator.validate(node, overlay ? { ...node.payload, ...overlay } : { ...node.payload });
-        if (!v.ok) reasons.push(`${node.id}: missing ${v.missing.join(', ')}`);
-      }
+      const reasons = this.ingestReasons(polled.graph);
       if (reasons.length) {
         this._graphRejected = { reasons };
         if (polled.stamp !== undefined) this.graphSource.rejected?.(polled.stamp, reasons);
@@ -2071,6 +2083,7 @@ export class Orchestrator implements OrchestratorCore {
   async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; fromShim?: boolean; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
     const replayed = op === 'prerequisite' ? this.prerequisiteReplay(launchId, token, body, opts.boundChild) : undefined;
     if (replayed) return replayed;
+    if (op === 'prerequisite' && body['replayOnly'] === true) return { status: 404, body: { error: 'noStoredAcknowledgement' } };
     if (opts.boundChild !== undefined) {
       const bound = this.store.getLaunch(launchId);
       if (!bound || bound.worker?.native?.child !== opts.boundChild || !this.isActiveNativeClaim(bound) ||

@@ -34,3 +34,83 @@ The `prerequisite` operation SHALL let the agent of a running launch report that
 #### Scenario: Every worker surface names the call
 - **WHEN** a worker is briefed through the native Codex brief, the Claude workflow, the runner instructions, the MCP help or the OpenCode relay
 - **THEN** each names `prerequisite`, and the permission lists allow it
+
+## MODIFIED Requirements
+
+### Requirement: Agent operations
+The API SHALL expose exactly six operations on loopback: `heartbeat` with optional progress, `report` with kind `submit` or `fail`, `block` with a structured question, `prerequisite` naming a found prerequisite, `inbox` returning pending notices, and `log` with free text. `inbox` SHALL be pull-based; the orchestrator SHALL never push to an agent.
+
+#### Scenario: Heartbeat renews the lease
+- **WHEN** an agent posts `heartbeat`
+- **THEN** its lease `expiresAt` is extended by the TTL
+
+#### Scenario: Inbox is pull
+- **WHEN** the orchestrator has a notice for a launch
+- **THEN** the notice is returned on the agent's next `inbox` call and is not delivered any other way
+
+### Requirement: MCP façade
+A stdio MCP server launched per agent SHALL expose the six operations as tools, forward them to the HTTP API with the token from its environment, and retry through daemon restarts for the retry window before surfacing an error.
+
+The `report` tool's description SHALL state that a submit requires a committed, clean worktree only when `ORCH_COMMIT_POLICY` is unset or `agent`.
+
+#### Scenario: Daemon restart during a call
+- **WHEN** the daemon is restarting while an agent calls the `report` tool
+- **THEN** the façade retries until the daemon is back and the call succeeds within the retry window
+
+#### Scenario: Report tool under daemon commits
+- **WHEN** the façade starts with `ORCH_COMMIT_POLICY=daemon`
+- **THEN** the `report` tool's description does not require a committed, clean worktree
+
+#### Scenario: Env file
+- **WHEN** the façade starts with `--orch-env-file` naming a file that holds the launch's variables, and none of them is in its environment
+- **THEN** a `heartbeat` call is forwarded with the token from the file
+
+#### Scenario: Env file missing
+- **WHEN** the façade starts with `--orch-env-file` naming a file that does not exist
+- **THEN** it exits 1 and stderr names the file
+
+#### Scenario: Remote submit pushed and sealed by the façade
+- **WHEN** the façade runs with `ORCH_ACCESS=remote`, `ORCH_WORKTREE` naming a clean clone whose one commit is not pushed and `ORCH_BRANCH` naming the launch branch, and the agent calls `report` with kind `submit` and no `sealedSha`
+- **THEN** origin's launch branch is the clone's `HEAD`, the daemon records an `agent.report` event whose `sealedSha` is that sha, and the call is answered 200 with `accepted: true`
+
+#### Scenario: Dirty clone refused without a round trip
+- **WHEN** in remote mode the clone has a changed tracked file or an untracked file outside `.orchestrator/`, and the agent calls `report` with kind `submit`
+- **THEN** the call is answered 409 `dirtyWorktree` naming the file, nothing is pushed, and the launch's `lastSignal` is still `claimed`; files under `.orchestrator/` alone leave the clone clean
+
+#### Scenario: Failed push refused without a round trip
+- **WHEN** in remote mode origin cannot be reached while the agent calls `report` with kind `submit`
+- **THEN** the call is answered 503 `pushFailed` and the launch's `lastSignal` is still `claimed`; once origin is back, the same call with the same `seq` is accepted
+
+#### Scenario: Remote mode without its variables
+- **WHEN** the façade starts with `ORCH_ACCESS=remote` and no `ORCH_BRANCH`, or no `ORCH_WORKTREE`
+- **THEN** it exits 1 and stderr names the missing variable
+
+### Requirement: Worker access
+A worker that holds a claimed launch SHALL use the same six operations with the launch token, either directly against the loopback API or through the token-scoped operator tools, and SHALL be subject to the same scoping, deduplication, sealing, and fencing rules as a spawned agent.
+
+#### Scenario: Worker submits through the operator server
+- **WHEN** a worker commits in the worktree and calls `launch_report` with kind `submit` and its token
+- **THEN** the submission is sealed and the task is `submitted` exactly as for a spawned agent
+
+#### Scenario: Worker loop registers the façade for its agent
+- **WHEN** the Codex work loop claims a codex launch and runs `codex exec` for it
+- **THEN** the command registers the shim as `mcp_servers.orchestrator` with the launch's env file, the agent reports through `orchestrator.report`, and the daemon spawned no process for the launch
+
+#### Scenario: Fallback file is not read for a claimed launch
+- **WHEN** a worker writes `.orchestrator/report.json` with a submit and stops calling the API
+- **THEN** the lease expires, the task is `failed` with reason `leaseExpired`, and the file is swept with the worktree
+
+#### Scenario: Worker fenced after release
+- **WHEN** a launch is released and its former worker calls `launch_heartbeat` with the old token
+- **THEN** the response is 401 and nothing changes
+
+### Requirement: MCP façade: required and pre-approved registration
+A runner whose CLI can treat an MCP server as optional or gate its tools behind approvals SHALL register the façade as required and with its tools pre-approved. For Codex this means `required=true`, plus the default and per-tool `approve` keys. OpenCode has no `required` analog (a server that cannot start is a warning and the run continues); its tools are named `orchestrator_<tool>` and are pre-approved by the permission rule `"orchestrator_*": "allow"`.
+
+#### Scenario: Codex and OpenCode registrations
+- **WHEN** the Codex runner composes a launch's command and the OpenCode runner builds a launch's config
+- **THEN** the Codex command carries `mcp_servers.orchestrator.required=true`, the default tools approval mode `approve` and an `approve` approval mode for each of the six tools, and the OpenCode permission rules carry `"orchestrator_*": "allow"`
+
+#### Scenario: Remote retry does not push again
+- **WHEN** a remote worker repeats an accepted prerequisite call after changing its clone
+- **THEN** the shim returns the stored acknowledgement and pushes nothing

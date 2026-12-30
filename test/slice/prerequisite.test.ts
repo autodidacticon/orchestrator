@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prerequisiteBodySchema } from '../../src/agent/contract.js';
 import type { Launch } from '../../src/state/store.js';
 import { gitIn, makeSlice, type SliceHarness } from './harness.js';
@@ -100,6 +100,16 @@ describe('a worker reports a found prerequisite', () => {
     expect(brief).toContain('waiting on prerequisite B');
   }, 90_000);
 
+  it('hands the blocked task\'s scope to an overlapping task even when capacity is spare', async () => {
+    h = await makeSlice({ graph: G1, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+    await h.orch.tick();
+    expect(h.orch.entry('A').status.kind).toBe('running');
+    await h.orch.tick();
+    expect(h.orch.entry('B').status.kind).toBe('unstarted');
+    await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-1' }, message: 'needs GH-1' });
+    await h.waitFor(() => h!.orch.entry('B').status.kind === 'running', 20_000);
+  }, 60_000);
+
   it('keeps the first diff through a second block that adds no commits', async () => {
     h = await makeSlice({ graph: G, config: { capacity: 2, leaseTtlMs: 60_000 }, fileGraph: true });
     await h.orch.tick();
@@ -164,6 +174,84 @@ describe('a worker reports a found prerequisite', () => {
     expect(h.store.getProposal('A-p2')?.status).toBe('pending');
     expect(h.orch.entry('A').status.kind).toBe('blocked');
   }, 90_000);
+
+  it('refuses an outside issue whose id matches a node that names a different issue', async () => {
+    h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+    await h.orch.tick();
+    await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-9' }, message: 'needs GH-9' });
+    expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', { nodeId: 'GH-8' })).body).toMatchObject({ ok: true, nodeId: 'GH-8' });
+    expect(h.orch.graph().nodes.get('GH-8')).toMatchObject({ kind: 'external', done: false });
+
+    await prerequisite(h, h.launchOf('E'), { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-8' }, message: 'needs GH-8' });
+    const before = readFileSync(h.graphPath, 'utf8');
+    expect(await http(h, 'POST', '/v1/proposals/E-p1/accept', {})).toMatchObject({ status: 409 });
+    expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
+    expect(h.store.getProposal('E-p1')?.status).toBe('pending');
+  }, 60_000);
+
+  it('keeps a closed outside issue closed through a tracker import, and refuses an import that gives its id to another node', async () => {
+    h = await makeSlice({ graph: `nodes:\n${node('C')}`, config: { leaseTtlMs: 60_000 }, fileGraph: true });
+    await h.orch.tick();
+    await prerequisite(h, h.launchOf('C'), { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-9' }, message: 'waits on GH-9' });
+    await http(h, 'POST', '/v1/proposals/C-p1/accept', {});
+    const closed = readFileSync(h.graphPath, 'utf8').replace('done: false', 'done: true');
+    await http(h, 'PUT', '/v1/graph', { content: closed });
+    expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ done: true });
+
+    expect((await http(h, 'PUT', '/v1/graph', { content: `nodes:\n${node('C')}` })).body).toMatchObject({ accepted: true });
+    expect(h.orch.graph().nodes.get('GH-9')).toMatchObject({ kind: 'external', done: true });
+    expect([...h.orch.graph().nodes.get('C')!.deps]).toEqual(['GH-9']);
+
+    const before = readFileSync(h.graphPath, 'utf8');
+    expect((await http(h, 'PUT', '/v1/graph', { content: `nodes:\n${node('GH-9')}${node('C')}` })).status).toBe(409);
+    expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
+  }, 60_000);
+
+  describe('graph writes in flight', () => {
+    async function gatedAccept(h: SliceHarness) {
+      await h.orch.tick();
+      await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
+      const real = h.orch.loadGraph.bind(h.orch);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let reached!: () => void;
+      const inWrite = new Promise<void>((r) => (reached = r));
+      vi.spyOn(h.orch, 'loadGraph').mockImplementation(async () => {
+        reached();
+        await gate;
+        return real();
+      });
+      const accept = http(h, 'POST', '/v1/proposals/A-p1/accept', {});
+      await inWrite;
+      return { accept, release };
+    }
+
+    it('refuse a reject, a graph import and a follow-up accept while a dependency is being written, and a manual unblock then voids the acceptance and restores the file', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      const before = readFileSync(h.graphPath, 'utf8');
+      const { accept, release } = await gatedAccept(h);
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'no' })).status).toBe(409);
+      expect((await http(h, 'PUT', '/v1/graph', { content: before })).status).toBe(409);
+      expect(h.orch.unblock('A')).toEqual({ ok: true });
+      release();
+      expect((await accept).status).toBe(409);
+      expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
+      expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+    }, 60_000);
+
+    it('restore the exact file and leave the proposal pending when the reload is refused after the write', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await h.orch.tick();
+      await prerequisite(h, h.launchOf('A'), { seq: 1, prerequisite: need('B'), message: 'needs B' });
+      const before = readFileSync(h.graphPath, 'utf8');
+      vi.spyOn(h.orch, 'loadGraph').mockImplementation(async () => undefined);
+      const res = await http(h, 'POST', '/v1/proposals/A-p1/accept', {});
+      expect(res.status).toBe(409);
+      expect(readFileSync(h.graphPath, 'utf8')).toBe(before);
+      expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+      expect(h.orch.entry('A').status.kind).toBe('blocked');
+    }, 60_000);
+  });
 
   it('rejecting the edge leaves the task blocked and the graph unchanged', async () => {
     h = await makeSlice({ graph: G, config: { capacity: 2, leaseTtlMs: 60_000 }, fileGraph: true });

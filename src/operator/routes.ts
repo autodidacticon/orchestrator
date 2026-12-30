@@ -7,7 +7,7 @@ import { readyDispatch } from '../launch/dispatch.js';
 import { bearerOf, secretEquals } from '../agent/auth.js';
 import { type ApiResponse, type Orchestrator, workerUsageError } from '../loop/orchestrator.js';
 import { constants as fsc } from 'node:fs';
-import { access, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml, stringify as toYaml } from 'yaml';
 import { GraphValidationError, parseGraph } from '../graph/load.js';
@@ -140,6 +140,24 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
 
 type FileNode = Record<string, unknown> & { id: string; deps?: unknown };
 
+async function graphText(orch: Orchestrator): Promise<string | undefined> {
+  return graphInStore(orch) ? orch.store.getProposedGraph()?.content : readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
+}
+
+/** Puts the graph document back exactly as `graphText` read it. A store with no proposed slot before keeps the slot it was given: the slot cannot be emptied. */
+async function restoreGraphText(orch: Orchestrator, text: string | undefined): Promise<void> {
+  if (graphInStore(orch)) {
+    if (text !== undefined) orch.store.setProposedGraph(parseGraph(text).rev, text);
+  } else if (text === undefined) {
+    await rm(orch.config.graphPath, { force: true });
+  } else {
+    const tmp = `${orch.config.graphPath}.${process.pid}.tmp`;
+    await writeFile(tmp, text, 'utf8');
+    await rename(tmp, orch.config.graphPath);
+  }
+  await orch.loadGraph();
+}
+
 /** The run's proposed graph (the file, or the store's proposed slot under Postgres) as a node list; rebuilt from the active graph when there is none. */
 async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }> {
   const text = graphInStore(orch) ? orch.store.getProposedGraph()?.content : await readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
@@ -168,47 +186,51 @@ export async function acceptProposal(orch: Orchestrator, id: string, opts: { nod
   if (p.status === 'rejected') return { status: 409, body: { ok: false, reason: `proposal ${id} is rejected` } };
   if (p.status === 'accepted') return { status: 200, body: { ok: true, id: p.id, nodeId: p.nodeId, duplicate: true, written: false } };
   if (!orch.hasGraph()) return { status: 409, body: { ok: false, reason: 'graph not loaded' } };
-  if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts, { read: readGraphFile, validate: validateGraphContent, write: writeGraphAndReload });
-  const nodeId = opts.nodeId?.trim() || p.id;
-  const now = orch.now();
-  orch.store.appendEvent({ kind: 'operator.acceptProposal', taskId: p.taskId, payload: { id: p.id, nodeId, payload: opts.payload ?? null } }, now);
-  const doc = await readGraphFile(orch);
-  if (doc.nodes.some((n) => n.id === nodeId)) {
-    orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: now });
-    return { status: 200, body: { ok: true, id: p.id, nodeId, duplicate: true, written: false } };
-  }
-  const deps = [...new Set([...(p.payload.deps ?? []), p.taskId])];
-  doc.nodes.push({
-    id: nodeId,
-    deps,
-    title: p.payload.title,
-    description: p.payload.description,
-    acceptanceCriteria: p.payload.acceptanceCriteria,
-    ...(p.payload.labels ? { labels: p.payload.labels } : {}),
-    ...(p.payload.scope ? { scope: p.payload.scope } : {}),
-    ...(opts.payload ?? {}),
-    proposal: p.id,
-    proposedBy: p.taskId,
-  });
-  const joined: string[] = [];
-  if (orch.config.proposals.joinMilestone) {
-    const g = orch.graph();
-    for (const m of q.milestones(g)) {
-      const mn = g.nodes.get(m);
-      if (!mn?.gated || !q.closure(g, m).has(p.taskId)) continue;
-      const fileNode = doc.nodes.find((n) => n.id === m);
-      if (!fileNode) continue;
-      const mdeps = Array.isArray(fileNode.deps) ? (fileNode.deps as string[]) : [];
-      if (!mdeps.includes(nodeId)) fileNode.deps = [...mdeps, nodeId];
-      joined.push(m);
+  if (p.kind === 'dependency' && p.edge) return acceptDependency(orch, p, p.edge, opts, { read: readGraphFile, validate: validateGraphContent, write: writeGraphAndReload, snapshot: graphText, restore: restoreGraphText });
+  return exclusiveGraphWrite(orch, async () => {
+    const p = orch.store.getProposal(id);
+    if (!p || p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p?.status ?? 'gone'}` } };
+    const nodeId = opts.nodeId?.trim() || p.id;
+    const now = orch.now();
+    orch.store.appendEvent({ kind: 'operator.acceptProposal', taskId: p.taskId, payload: { id: p.id, nodeId, payload: opts.payload ?? null } }, now);
+    const doc = await readGraphFile(orch);
+    if (doc.nodes.some((n) => n.id === nodeId)) {
+      orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: now });
+      return { status: 200, body: { ok: true, id: p.id, nodeId, duplicate: true, written: false } };
     }
-  }
-  const content = toYaml({ nodes: doc.nodes });
-  const invalid = validateGraphContent(content);
-  if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId } };
-  const written = await writeGraphAndReload(orch, content);
-  orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: orch.now() });
-  return { status: 200, body: { ok: true, id: p.id, nodeId, joined, written: true, ...written.body } };
+    const deps = [...new Set([...(p.payload.deps ?? []), p.taskId])];
+    doc.nodes.push({
+      id: nodeId,
+      deps,
+      title: p.payload.title,
+      description: p.payload.description,
+      acceptanceCriteria: p.payload.acceptanceCriteria,
+      ...(p.payload.labels ? { labels: p.payload.labels } : {}),
+      ...(p.payload.scope ? { scope: p.payload.scope } : {}),
+      ...(opts.payload ?? {}),
+      proposal: p.id,
+      proposedBy: p.taskId,
+    });
+    const joined: string[] = [];
+    if (orch.config.proposals.joinMilestone) {
+      const g = orch.graph();
+      for (const m of q.milestones(g)) {
+        const mn = g.nodes.get(m);
+        if (!mn?.gated || !q.closure(g, m).has(p.taskId)) continue;
+        const fileNode = doc.nodes.find((n) => n.id === m);
+        if (!fileNode) continue;
+        const mdeps = Array.isArray(fileNode.deps) ? (fileNode.deps as string[]) : [];
+        if (!mdeps.includes(nodeId)) fileNode.deps = [...mdeps, nodeId];
+        joined.push(m);
+      }
+    }
+    const content = toYaml({ nodes: doc.nodes });
+    const invalid = validateGraphContent(content);
+    if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId } };
+    const written = await writeGraphAndReload(orch, content);
+    orch.store.updateProposal(p.id, { status: 'accepted', nodeId, decidedAt: orch.now() });
+    return { status: 200, body: { ok: true, id: p.id, nodeId, joined, written: true, ...written.body } };
+  });
 }
 
 /** The configuration facts every status response carries, graph or not. */
@@ -580,7 +602,9 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
     if (typeof body['content'] === 'string') content = body['content'];
     else if (Array.isArray(body['nodes'])) content = toYaml({ nodes: body['nodes'] });
     else return { status: 400, body: { error: 'content (string) or nodes (array) required' } };
-    content = carryAcceptedEdges(orch, content);
+    const carried = carryAcceptedEdges(orch, content);
+    if ('conflict' in carried) return { status: 409, body: { error: carried.conflict } };
+    content = carried.content;
     const invalid = validateGraphContent(content);
     if (invalid) return invalid;
 
@@ -606,7 +630,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
       payload: body['payload'] && typeof body['payload'] === 'object' ? (body['payload'] as Record<string, unknown>) : undefined,
     }),
   );
-  server.addRoute('POST', /^\/v1\/proposals\/([^/]+)\/reject$/, async (_req, body, [id]) => {
+  server.addRoute('POST', /^\/v1\/proposals\/([^/]+)\/reject$/, (_req, body, [id]) => exclusiveGraphWrite(orch, async () => {
     const p = orch.store.getProposal(id as string);
     if (!p) return { status: 404, body: { error: `no proposal ${id}` } };
     if (p.status !== 'pending') return { status: 409, body: { ok: false, reason: `proposal ${id} is ${p.status}` } };
@@ -617,7 +641,7 @@ export function registerOperatorRoutes(server: ApiServer, orch: Orchestrator, st
       orch.store.updateProposal(p.id, { status: 'rejected', note, decidedAt: orch.now() });
     });
     return { status: 200, body: { ok: true, id: p.id, rejected: true } };
-  });
+  }));
   // Tracker outbox: what a drainer reads and acknowledges. See specs/tracker-sync "Drainer contract".
   // An ack or nack answers the effect's id and state, never its payload: the drainer has it from the listing. See specs/operator-control "Tracker outbox".
   const effectState = (e: OutboxEffect | undefined) => {

@@ -238,8 +238,16 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     async (a, c) =>
       guarded(async () => {
         let mapped;
+        const accepted = await c.call('GET', '/v1/proposals?status=accepted');
+        const carried = ((accepted.body['proposals'] as Array<{ kind?: string; nodeId?: string; edge?: { task: string; prerequisite: { kind: string; id?: string; ref?: string } } }> | undefined) ?? [])
+          .filter((p) => p.kind === 'dependency' && p.edge)
+          .flatMap((p) => {
+            const need = p.edge!.prerequisite;
+            const blocker = need.kind === 'task' ? need.id : need.ref === p.nodeId ? need.ref : undefined;
+            return blocker ? [{ task: p.edge!.task, blocker }] : [];
+          });
         try {
-          mapped = mapIssues(a);
+          mapped = mapIssues(a, carried);
         } catch (err) {
           if (err instanceof ImportError) return { status: 400, body: { error: err.message, details: err.details } };
           throw err;

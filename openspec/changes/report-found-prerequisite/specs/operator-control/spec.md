@@ -30,3 +30,11 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 #### Scenario: No ticket for a dependency proposal
 - **WHEN** a host skill or tool description handles a dependency proposal
 - **THEN** it accepts or rejects it by proposal id and creates no tracker issue
+
+#### Scenario: Competing decisions are fenced
+- **WHEN** a reject, a graph import or a follow-up accept arrives while a dependency is being written, or the task is unblocked by hand meanwhile
+- **THEN** the competing call answers 409 or the acceptance is voided, and the graph file is back byte for byte as it was
+
+#### Scenario: Outside issue identity
+- **WHEN** an existing node's `issue` names a different issue than the one accepted, or an import gives the accepted node's id to another node
+- **THEN** accepting or importing answers 409 and nothing is written

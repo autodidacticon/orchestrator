@@ -15,6 +15,10 @@ export interface GraphIo {
   read(orch: Orchestrator): Promise<{ nodes: FileNode[] }>;
   validate(content: string): ApiResponse | undefined;
   write(orch: Orchestrator, content: string): Promise<ApiResponse>;
+  /** The graph document exactly as stored, or undefined when none is. */
+  snapshot(orch: Orchestrator): Promise<string | undefined>;
+  /** Put a snapshot back byte for byte and reload. */
+  restore(orch: Orchestrator, text: string | undefined): Promise<void>;
 }
 
 const writing = new WeakSet<Orchestrator>();
@@ -39,8 +43,8 @@ const withDep = (node: FileNode, dep: string): void => {
   if (!deps.includes(dep)) node.deps = [...deps, dep];
 };
 
-/** An outside issue is an external node that names it: its id is the reference itself or `issue` records the reference. */
-const namesIssue = (node: FileNode, ref: string): boolean => node.kind === 'external' && (node.id === ref || node.issue === ref);
+/** An outside issue is an external node that names it: `issue` records the reference, or, without one, the id is the reference. A node whose `issue` names another issue never matches, whatever its id. */
+const namesIssue = (node: FileNode, ref: string): boolean => node.kind === 'external' && (node.issue !== undefined ? node.issue === ref : node.id === ref);
 
 const newExternal = (id: string, ref: string, p: Proposal): FileNode => ({ id, kind: 'external', done: false, deps: [], title: ref, issue: ref, proposal: p.id, proposedBy: p.taskId });
 
@@ -58,8 +62,9 @@ function staleReason(orch: Orchestrator, p: Proposal, edge: DependencyEdge): str
 /**
  * Accept a worker's dependency: the task's deps gain the prerequisite (an outside issue becomes an open external node),
  * the graph reloads, and the task blocked on this very proposal returns to unstarted with its kept work. One graph write
- * runs at a time; the document is checked for reload compatibility before it is written, and a reload refused anyway
- * writes the previous document back, so a refusal leaves the graph and the proposal as they were. A crash after the
+ * runs at a time, rejecting a proposal included; the document is checked for reload and ingest refusal before it is
+ * written, and one refused anyway, or a block that changed during the write, puts the previous document back byte for
+ * byte, so a refusal leaves the graph and the proposal as they were. A crash after the
  * write leaves the task blocked with the edge in place, and accepting again finishes the job.
  */
 export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: DependencyEdge, opts: { nodeId?: string }, io: GraphIo): Promise<ApiResponse> {
@@ -69,8 +74,8 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     if (stale) return refuse(stale);
     const issue = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
     const target = edge.prerequisite.kind === 'task' ? edge.prerequisite.id : opts.nodeId?.trim() || edge.prerequisite.ref;
+    const prior = await io.snapshot(orch);
     const doc = await io.read(orch);
-    const original = structuredClone(doc.nodes);
     const task = doc.nodes.find((n) => n.id === edge.task);
     if (!task) return refuse(`task ${edge.task} is not in the graph file`);
     const existing = doc.nodes.find((n) => n.id === target);
@@ -81,19 +86,24 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
     const content = toYaml({ nodes: doc.nodes });
     const invalid = io.validate(content);
     if (invalid) return { status: 400, body: { ...invalid.body, ok: false, id: p.id, nodeId: target } };
-    const verdict = classifyReload(orch.graph(), parseGraph(content), orch.overlay());
-    if (!verdict.compatible) return refuse('the graph reload would be refused; nothing was written', { reasons: verdict.reasons });
+    const reasons = orch.reloadRefusals(parseGraph(content));
+    if (reasons.length) return refuse('the graph reload would be refused; nothing was written', { reasons });
     const raced = staleReason(orch, p, edge);
     if (raced) return refuse(raced);
     const written = await io.write(orch, content);
     if (written.body['accepted'] !== true) {
-      await io.write(orch, toYaml({ nodes: original }));
+      await io.restore(orch, prior);
       return refuse('the graph reload was refused; the graph was restored', { ...written.body });
+    }
+    const overtaken = staleReason(orch, p, edge);
+    if (overtaken) {
+      await io.restore(orch, prior);
+      return refuse(overtaken);
     }
     let unblocked = false;
     orch.store.transaction(() => {
       orch.store.updateProposal(p.id, { status: 'accepted', nodeId: target, decidedAt: orch.now() });
-      if (blockedOnProposal(orch, p, edge)) unblocked = orch.unblock(edge.task).ok;
+      unblocked = orch.unblock(edge.task).ok;
     });
     return { status: 200, body: { ok: true, id: p.id, nodeId: target, dependency: { task: edge.task, dependsOn: target }, unblocked, written: true, ...written.body } };
   });
@@ -102,18 +112,20 @@ export async function acceptDependency(orch: Orchestrator, p: Proposal, edge: De
 /**
  * A tracker import replaces the graph from the tracker's own links, which know nothing of a dependency a worker found
  * and an operator accepted. The accepted ones are added back to the incoming document, so the task keeps waiting on what
- * was approved; an outside issue the document lacks comes back as an open external node.
+ * was approved. An outside issue the document lacks comes back as an external node that keeps the state the active graph
+ * recorded for it, so a closed issue stays closed. A document whose node of that id is something else is refused, not
+ * silently left without the edge.
  */
-export function carryAcceptedEdges(orch: Orchestrator, content: string): string {
+export function carryAcceptedEdges(orch: Orchestrator, content: string): { content: string } | { conflict: string } {
   const accepted = orch.store.listProposals({ status: 'accepted' }).filter((p) => p.kind === 'dependency' && p.edge && p.nodeId);
-  if (!accepted.length) return content;
+  if (!accepted.length) return { content };
   let doc: { nodes?: unknown };
   try {
     doc = parseYaml(content) as { nodes?: unknown };
   } catch {
-    return content;
+    return { content };
   }
-  if (!doc || !Array.isArray(doc.nodes)) return content;
+  if (!doc || !Array.isArray(doc.nodes)) return { content };
   const nodes = doc.nodes as FileNode[];
   let changed = false;
   for (const p of accepted) {
@@ -124,10 +136,13 @@ export function carryAcceptedEdges(orch: Orchestrator, content: string): string 
     const existing = nodes.find((n) => n.id === target);
     const ref = edge.prerequisite.kind === 'issue' ? edge.prerequisite.ref : undefined;
     if (!existing && ref === undefined) continue;
-    if (existing && ref !== undefined && !namesIssue(existing, ref)) continue;
-    if (!existing && ref !== undefined) nodes.unshift(newExternal(target, ref, p));
+    if (existing && ref !== undefined && !namesIssue(existing, ref)) return { conflict: `the import has a node ${target} that is not the outside issue ${ref} accepted for ${edge.task}` };
+    if (!existing && ref !== undefined) {
+      const known = orch.hasGraph() ? orch.graph().nodes.get(target) : undefined;
+      nodes.unshift({ ...newExternal(target, ref, p), done: known?.kind === 'external' ? known.done : false });
+    }
     withDep(task, target);
     changed = true;
   }
-  return changed ? toYaml({ nodes }) : content;
+  return { content: changed ? toYaml({ nodes }) : content };
 }

@@ -180,31 +180,36 @@ describe('startup on a fresh clone', () => {
     }
   }, 60_000);
 
-  it.each([
-    { onOrigin: true, kept: true },
-    { onOrigin: false, kept: false },
-  ])('a remote prerequisite block keeps its carried diff only while origin holds the branch (origin holds branch: $onOrigin)', async ({ onOrigin, kept }) => {
+  it('a remote prerequisite block keeps its pushed diff when the daemon clone holds only the integration branch, and the carry still names it', async () => {
     const o = withOrigin();
-    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    h = await makeSlice({
+      graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n',
+      dir: o.dir,
+      repo: o.repo,
+      config: { ...pull, runner: { ...pull.runner, access: 'remote' as const }, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } },
+    });
     await h.orch.tick();
-    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
-    const first = h.store.getLaunch(String(c.body['launchId']))!;
-    writeFileSync(path.join(first.worktree, 'work.txt'), 'sealed\n');
-    gitIn(first.worktree, 'add', 'work.txt');
-    gitIn(first.worktree, 'commit', '-q', '-m', 'sealed');
-    const headSha = gitIn(first.worktree, 'rev-parse', 'HEAD');
-    if (onOrigin) gitIn(first.worktree, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
-    h.store.updateLaunch(first.launchId, { access: 'remote' });
-    const interrupted = { priorLaunchId: first.launchId, priorBranch: first.branch, headSha, reason: 'waiting on prerequisite GH-7', interruptions: 1 };
-    h.store.setEntry('T1', { ...h.orch.entry('T1'), status: { kind: 'blocked', reason: { kind: 'needsPrerequisite', message: 'm', prerequisite: { kind: 'issue', ref: 'GH-7' } } }, carry: { interrupted } });
-    await h.store.durable();
+    const claim = await fetch(`${h.orch.apiBaseUrl}/v1/claims`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ workerId: 'w1', access: 'remote' }) });
+    const first = h.store.getLaunch(String(((await claim.json()) as Record<string, unknown>)['launchId']))!;
+    const clone = path.join(o.dir, 'worker');
+    gitIn(o.dir, 'clone', '-q', o.origin, clone);
+    gitIn(clone, 'checkout', '-q', '-b', first.branch, first.baseSha);
+    writeFileSync(path.join(clone, 'work.txt'), 'kept diff\n');
+    gitIn(clone, 'add', 'work.txt');
+    gitIn(clone, 'commit', '-q', '-m', 'work');
+    const sealedSha = gitIn(clone, 'rev-parse', 'HEAD');
+    gitIn(clone, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
+    const res = await h.orch.agentCall(first.launchId, first.token, 'prerequisite', { seq: 1, prerequisite: { kind: 'issue', ref: 'GH-7' }, message: 'waits on GH-7', sealedSha });
+    expect(res).toMatchObject({ status: 200, body: { accepted: true, sealedSha } });
+    await h.waitFor(() => h!.store.getLaunch(first.launchId)?.status === 'ended');
 
-    freshClone(h, o.origin);
+    rmSync(h.repo, { recursive: true, force: true });
+    gitIn(path.dirname(h.repo), 'clone', '-q', '--single-branch', '--branch', 'main', o.origin, h.repo);
+    rmSync(path.join(h.config.dataDir, 'worktrees'), { recursive: true, force: true });
     await h.restart();
 
-    const carried = h.orch.entry('T1').carry?.interrupted;
-    if (kept) expect(carried).toEqual(interrupted);
-    else expect(carried).toBeUndefined();
+    expect(h.orch.entry('T1')).toMatchObject({ status: { kind: 'blocked' }, carry: { interrupted: { priorBranch: first.branch, headSha: sealedSha } } });
+    expect(h.store.listEvents({ kind: 'recovery.workLost', taskId: 'T1' })).toEqual([]);
   }, 60_000);
 
   it('a parked launch whose brief names no lost ref keeps its brief as written, and a surviving worktree without one is prepared again', async () => {
