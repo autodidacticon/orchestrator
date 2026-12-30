@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -414,6 +414,23 @@ describe('a worker reports a found prerequisite', () => {
         await h.restart({ freshStore: true });
         expect(await graphSeen(h)).toEqual([]);
         expect(h.store.getProposal('A-p1')?.status).toBe('pending');
+        expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
+      }, 60_000);
+
+      it('keeps the restart guard when the graph file cannot be read during the cleanup', async () => {
+        h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+        await interrupted(h);
+        expect(h.orch.unblock('A')).toMatchObject({ ok: true });
+        chmodSync(h.graphPath, 0o000);
+        try {
+          const res = await http(h, 'POST', '/v1/proposals/A-p1/reject', { note: 'moved on' }).catch(() => ({ status: 500, body: {} }));
+          expect(res.status).toBe(500);
+        } finally {
+          chmodSync(h.graphPath, 0o644);
+        }
+        expect(h.store.getKv('dependency.approving.A-p1')).toBeTruthy();
+        await h.restart({ freshStore: true });
+        expect(await graphSeen(h)).toEqual([]);
         expect(h.store.listEvents({ kind: 'graph.imported' })).toHaveLength(0);
       }, 60_000);
 

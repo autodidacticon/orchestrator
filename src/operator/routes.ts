@@ -194,7 +194,10 @@ async function readGraphFile(orch: Orchestrator): Promise<{ nodes: FileNode[] }>
 
 async function graphInputRev(orch: Orchestrator): Promise<string | undefined> {
   if (graphInStore(orch)) return orch.store.getProposedGraph()?.rev;
-  const text = await readFile(orch.config.graphPath, 'utf8').catch(() => undefined);
+  const text = await readFile(orch.config.graphPath, 'utf8').catch((err: NodeJS.ErrnoException) => {
+    if (err.code === 'ENOENT') return undefined;
+    throw err;
+  });
   try {
     return text === undefined ? undefined : parseGraph(text).rev;
   } catch {
