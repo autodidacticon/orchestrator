@@ -435,6 +435,43 @@ describe('a worker reports a found prerequisite', () => {
       expect(h.orch.graph().nodes.has('F')).toBe(true);
     }, 60_000);
 
+    it('discards a scheduler read that finished after an approval committed a newer graph, so no adopted edit or edge is lost', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      writeFileSync(h.graphPath, `${readFileSync(h.graphPath, 'utf8')}${node('F')}`);
+      const real = h.orch.graphSource.poll.bind(h.orch.graphSource);
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      let read!: () => void;
+      const readDone = new Promise<void>((r) => (read = r));
+      vi.spyOn(h.orch.graphSource, 'poll').mockImplementationOnce(async (known) => {
+        const old = await real(known);
+        read();
+        await gate;
+        return old;
+      });
+      const late = h.orch.loadGraph();
+      await readDone;
+      writeFileSync(h.graphPath, `${readFileSync(h.graphPath, 'utf8')}${node('H')}`);
+      expect((await http(h, 'POST', '/v1/proposals/A-p1/accept', {})).body).toMatchObject({ ok: true, unblocked: true });
+      release();
+      await late;
+      expect(h.orch.graph().nodes.has('H')).toBe(true);
+      expect(await graphSeen(h)).toEqual(['B']);
+      await h.orch.loadGraph();
+      expect(h.orch.graph().nodes.has('F')).toBe(true);
+      expect(h.orch.graph().nodes.has('H')).toBe(true);
+    }, 60_000);
+
+    it('keeps the rejection a write\'s own reload raises even when the write matches the active graph', async () => {
+      h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
+      await blockedOnB(h);
+      const active = readFileSync(h.graphPath, 'utf8');
+      vi.spyOn(h.orch.graphSource, 'poll').mockRejectedValueOnce(new Error('graph file vanished'));
+      await http(h, 'PUT', '/v1/graph', { content: active });
+      expect(h.orch.graphRejected()?.reasons.join(' ')).toContain('vanished');
+    }, 60_000);
+
     it('answers a malformed graph input with the ordinary validation response and commits nothing', async () => {
       h = await makeSlice({ graph: G, config: { capacity: 3, leaseTtlMs: 60_000 }, fileGraph: true });
       await blockedOnB(h);

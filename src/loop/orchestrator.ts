@@ -815,7 +815,7 @@ export class Orchestrator implements OrchestratorCore {
     return this.graph().rev;
   }
 
-  /** A write the operator just made is the active graph, so an earlier rejection no longer describes the input. */
+  /** Called before a reload of a write the operator just made: an earlier rejection no longer describes the input, and the reload records its own. */
   clearGraphRejection(): void {
     this._graphRejected = undefined;
   }
@@ -1538,14 +1538,17 @@ export class Orchestrator implements OrchestratorCore {
     // A stored proposal rejected earlier, by this daemon or one before it, is reported as rejected though it is not evaluated again.
     if (!this._graphRejected) this._graphRejected = this.graphSource.standingRejection?.();
     let polled: { content: string; graph: Graph; stamp?: number } | undefined;
+    const startedAt = this._graph?.rev;
     try {
-      polled = await this.graphSource.poll(this._graph?.rev);
+      polled = await this.graphSource.poll(startedAt);
     } catch (err) {
       this._graphRejected = { reasons: [err instanceof GraphValidationError ? err.message : String(err)], ...(err instanceof GraphValidationError ? {} : { codes: ['graphReadFailed'] }) };
       this.store.appendEvent({ kind: 'graph.rejected', payload: { reasons: this._graphRejected.reasons } }, this.now());
       return;
     }
     if (!polled) return;
+    // INVARIANT: bytes read before another adoption (an approval's included) are older than the active graph; the next load reads the input again.
+    if (this._graph?.rev !== startedAt) return;
     if (this.graphOverlay) {
       const overlaid = this.graphOverlay(polled.content);
       if ('conflict' in overlaid) {

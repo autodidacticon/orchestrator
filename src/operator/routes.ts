@@ -133,10 +133,10 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   if (graphInStore(orch)) {
     const proposed = orch.store.setProposedGraph(rev, content);
     record({ rev, slot: 'proposed', stamp: proposed.stamp });
+    orch.clearGraphRejection();
     await orch.loadGraph();
     const active = orch.hasGraph() ? orch.graph().rev : undefined;
     const accepted = active === effectiveRev();
-    if (accepted) orch.clearGraphRejection();
     return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), slot: 'proposed' } };
   }
   const target = orch.config.graphPath;
@@ -145,10 +145,10 @@ export async function writeGraphAndReload(orch: Orchestrator, content: string): 
   await writeFile(tmp, content, 'utf8');
   await rename(tmp, target);
   record({ rev, path: target });
+  orch.clearGraphRejection();
   await orch.loadGraph();
   const active = orch.hasGraph() ? orch.graph().rev : undefined;
   const accepted = active === effectiveRev();
-  if (accepted) orch.clearGraphRejection();
   return { status: 200, body: { rev, accepted, active, ...refusal(orch, accepted), path: target } };
 }
 
