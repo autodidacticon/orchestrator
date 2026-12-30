@@ -68,8 +68,10 @@ function heredocsEnd(s: string, i: number, docs: readonly { word: string; strip:
   return Math.min(i, s.length);
 }
 
-function endsInUnescapedBlank(word: string): boolean {
-  return /(?:^|[^\\])(?:\\\\)*\s$/.test(word);
+/** A backslash-newline joins the text around it, so the word boundary before it still holds after it. */
+function atWordStart(word: string): boolean {
+  const joined = word.replace(/(?:\\\n)+$/, '');
+  return joined === '' || /(?:^|[^\\])(?:\\\\)*\s$/.test(joined);
 }
 
 function splitCommands(s: string): string[] {
@@ -135,7 +137,7 @@ function scan(s: string, start: number, closing: boolean): { patterns: string[];
     } else if (braces > 0) {
       if (c === '}') braces--;
       cur += c;
-    } else if (c === '#' && (cur === '' || endsInUnescapedBlank(cur))) {
+    } else if (c === '#' && atWordStart(cur)) {
       while (i + 1 < s.length && s[i + 1] !== '\n') i++;
     } else if (c === '<' && next === '<' && s[i + 2] === '<') {
       cur += '<<<';

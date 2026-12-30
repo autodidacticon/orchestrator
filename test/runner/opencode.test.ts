@@ -125,6 +125,9 @@ describe('OpenCode per-launch config', () => {
   });
 
   // Heredoc bodies and comments are not command nodes; a pattern from them would only over-allow (ORC-76).
+  // See specs/worker-runners "Heredoc bodies and comments dropped", scenarios "An escaped blank before a hash" and
+  // "A line continuation before a hash": dash and bash 5 join the text around a backslash-newline, so a `#` right after
+  // one starts a comment only when an unescaped blank comes before the backslash.
   it('drops heredoc bodies and comments', () => {
     expect(checkCommandPatterns('cat <<EOF\n*\nEOF')).toEqual(['cat <<EOF']);
     expect(checkCommandPatterns("node - <<'EOF'\nrm -rf build\nEOF")).toEqual(["node - <<'EOF'"]);
@@ -134,6 +137,14 @@ describe('OpenCode per-launch config', () => {
     expect(checkCommandPatterns('npm test # && rm -rf ~')).toEqual(['npm test']);
     expect(checkCommandPatterns('# setup\nnpm ci\nnpm test #run\necho a#b "#c" $#')).toEqual(['npm ci', 'npm test', 'echo a#b "#c" $#']);
     expect(checkCommandPatterns('echo check\\ #1; ./scripts/check-local')).toEqual(['echo check\\ #1', './scripts/check-local']);
+    expect(checkCommandPatterns('echo check \\\n# note; echo ignored')).toEqual(['echo check \\']);
+    expect(checkCommandPatterns('echo a\\\n#b; ./scripts/check-local')).toEqual(['echo a\\\n#b', './scripts/check-local']);
+    expect(checkCommandPatterns('x=$(echo check \\\n# note; echo ignored\n); ./scripts/check-local')).toEqual([
+      'x=$(echo check \\\n# note; echo ignored\n)',
+      'echo check \\',
+      './scripts/check-local',
+    ]);
+    expect(checkCommandPatterns('x=$(echo a\\\n#b); ./scripts/check-local')).toEqual(['x=$(echo a\\\n#b)', 'echo a\\\n#b', './scripts/check-local']);
   });
 
   // See specs/worker-runners "Parameter expansions stay whole in their command": a check command

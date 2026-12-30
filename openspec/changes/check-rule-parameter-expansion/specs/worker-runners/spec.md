@@ -46,3 +46,7 @@ A heredoc body SHALL be dropped: after `<<WORD`, `<<-WORD`, `<<'WORD'` or `<<"WO
 #### Scenario: An escaped blank before a hash
 - **WHEN** the check command is `echo check\ #1; ./scripts/check-local`, or `x=$(echo check\ #1); ./scripts/check-local`
 - **THEN** the check-command patterns are `echo check\ #1` and `./scripts/check-local`; and `x=$(echo check\ #1)`, `echo check\ #1` and `./scripts/check-local`
+
+#### Scenario: A line continuation before a hash
+- **WHEN** the check command is `echo check \` followed by the line `# note; echo ignored`; or `echo a\` followed by the line `#b; ./scripts/check-local`; or either inside `x=$(...)`
+- **THEN** the first gives the pattern `echo check \` and no pattern for `echo ignored`; the second gives its first command whole, both lines, and `./scripts/check-local`; inside `x=$(...)` each also gives the whole assignment
