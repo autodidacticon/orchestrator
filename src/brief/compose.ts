@@ -193,7 +193,7 @@ export function nativeBrief(input: BriefInput): string {
     existsSync(path.join(launch.worktree, 'openspec')) && 'Record spec changes in openspec/changes and validate them.',
     input.carry && Object.keys(input.carry).length > 0 && 'Read the previous-attempt context in .orchestrator/brief.md before editing.',
     launch.binding && 'See the Execution profile section of .orchestrator/brief.md for the negotiated profile.',
-    'Submit with launch_report, kind submit, seq 1 (or next sequence). Give one acceptance entry per criterion using its number as a string and specific evidence. Omit token on bound launch tools. Ask human questions with launch_block. For exceptional sandbox or recovery details, look up the relevant section of .orchestrator/brief.md. Keep brief.json private.',
+    'Submit with launch_report, kind submit, seq 1 (or next sequence). Give one acceptance entry per criterion using its number as a string and specific evidence. Omit token on bound launch tools. Ask human questions with launch_block. If the task cannot proceed until another task or an outside issue is done, commit your work and call launch_prerequisite with seq, the prerequisite ({kind: "task", id} or {kind: "issue", ref}) and the reason, then stop. For exceptional sandbox or recovery details, look up the relevant section of .orchestrator/brief.md. Keep brief.json private.',
   ];
   return lines.filter(Boolean).join('\n\n');
 }

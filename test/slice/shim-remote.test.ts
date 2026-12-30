@@ -133,6 +133,25 @@ describe('slice: the MCP shim in remote mode', () => {
     expect(h.orch.entry('T1').status.kind).toBe('submitted');
   }, 60_000);
 
+  it('a prerequisite report: pushes the committed work and names it as sealedSha, and a blank message is refused before any push', async () => {
+    const f = fixture();
+    const { h, launch } = await claimed(f);
+    const clone = workerClone(f, launch);
+    const head = commit(clone, 'work.txt');
+    const client = await remoteShim(h, launch, clone);
+    const blocker = { kind: 'issue', ref: 'GH-7' };
+
+    const blank = await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: '  ' } });
+    expect((blank as { isError?: boolean }).isError).toBe(true);
+    expect(originTip(f, launch.branch)).toBeUndefined();
+    expect(h.orch.entry('T1').status.kind).toBe('running');
+
+    const r = parse(await client.callTool({ name: 'prerequisite', arguments: { seq: 1, prerequisite: blocker, message: 'waits on GH-7' } }));
+    expect(r).toMatchObject({ status: 200, accepted: true, outcome: 'blocked', kind: 'needsPrerequisite', sealedSha: head.trim() });
+    expect(originTip(f, launch.branch)).toBe(head.trim());
+    expect(h.orch.entry('T1')).toMatchObject({ status: { kind: 'blocked', reason: { kind: 'needsPrerequisite' } }, carry: { interrupted: { headSha: head.trim() } } });
+  }, 60_000);
+
   it('a dirty clone answers 409 dirtyWorktree without a round trip; .orchestrator/ alone does not count', async () => {
     const f = fixture();
     const { h, launch } = await claimed(f);

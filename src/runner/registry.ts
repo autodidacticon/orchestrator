@@ -141,7 +141,7 @@ const codexDescriptor: RunnerDescriptor<'codex', 'codex'> = {
   artifactFiles: ['shim.env'],
   workPreamble: {
     who: "a Codex worker started by the orchestrator's Codex work loop",
-    tools: "the orchestrator MCP server's tools (heartbeat, report, block, inbox, log)",
+    tools: "the orchestrator MCP server's tools (heartbeat, report, block, prerequisite, inbox, log)",
   },
   defaultCommit: (b) => {
     if (b['commit'] === 'agent' || b['commit'] === 'daemon') return b['commit'];
@@ -163,7 +163,7 @@ const codexDescriptor: RunnerDescriptor<'codex', 'codex'> = {
       ];
     },
     reportingRules: () => [
-      "- Call these operations through the `orchestrator` MCP server's tools (`heartbeat`, `report`, `block`, `inbox`, `log`). Do not call the API from a command (curl, a script): the sandbox blocks its network access. Use the fallback file below only when an MCP tool call itself fails.",
+      "- Call these operations through the `orchestrator` MCP server's tools (`heartbeat`, `report`, `block`, `prerequisite`, `inbox`, `log`). Do not call the API from a command (curl, a script): the sandbox blocks its network access. Use the fallback file below only when an MCP tool call itself fails.",
     ],
   },
 };
@@ -186,7 +186,7 @@ const opencodeDescriptor: RunnerDescriptor<'opencode', 'opencode'> = {
   artifactFiles: ['opencode.json'],
   workPreamble: {
     who: "an OpenCode worker started by the orchestrator's work loop",
-    tools: "the orchestrator MCP server's tools (orchestrator_heartbeat, orchestrator_report, orchestrator_block, orchestrator_inbox, orchestrator_log)",
+    tools: "the orchestrator MCP server's tools (orchestrator_heartbeat, orchestrator_report, orchestrator_block, orchestrator_prerequisite, orchestrator_inbox, orchestrator_log)",
   },
   defaultCommit: (b) => (b['commit'] === 'daemon' ? 'daemon' : 'agent'),
   brief: {
@@ -207,7 +207,7 @@ const opencodeDescriptor: RunnerDescriptor<'opencode', 'opencode'> = {
       ];
     },
     reportingRules: () => [
-      "- Call these operations through the `orchestrator` MCP server's tools, which you see as `orchestrator_heartbeat`, `orchestrator_report`, `orchestrator_block`, `orchestrator_inbox` and `orchestrator_log`. Prefer them to calling the API below from a command; use the fallback file only when both fail.",
+      "- Call these operations through the `orchestrator` MCP server's tools, which you see as `orchestrator_heartbeat`, `orchestrator_report`, `orchestrator_block`, `orchestrator_prerequisite`, `orchestrator_inbox` and `orchestrator_log`. Prefer them to calling the API below from a command; use the fallback file only when both fail.",
     ],
   },
 };
@@ -230,7 +230,7 @@ const agyDescriptor: RunnerDescriptor<'agy', 'agy'> = {
   artifactFiles: [],
   workPreamble: {
     who: "an Antigravity (agy) worker started by the orchestrator's work loop",
-    tools: 'the orchestrator MCP server\'s tools via call_mcp_tool (ServerName "orchestrator", ToolName heartbeat, report, block, inbox, log)',
+    tools: 'the orchestrator MCP server\'s tools via call_mcp_tool (ServerName "orchestrator", ToolName heartbeat, report, block, prerequisite, inbox, log)',
   },
   defaultCommit: (b) => (b['commit'] === 'daemon' ? 'daemon' : 'agent'),
   brief: {
@@ -248,7 +248,7 @@ const agyDescriptor: RunnerDescriptor<'agy', 'agy'> = {
       ];
     },
     reportingRules: () => [
-      '- Call these operations through the `orchestrator` MCP server\'s tools via `call_mcp_tool` (`ServerName: "orchestrator"`, `ToolName: "heartbeat" | "report" | "block" | "inbox" | "log"`). Prefer them to calling the API below from a command; use the fallback file only when both fail.',
+      '- Call these operations through the `orchestrator` MCP server\'s tools via `call_mcp_tool` (`ServerName: "orchestrator"`, `ToolName: "heartbeat" | "report" | "block" | "prerequisite" | "inbox" | "log"`). Prefer them to calling the API below from a command; use the fallback file only when both fail.',
     ],
   },
 };

@@ -167,6 +167,7 @@ function workerPrompt(c) {
     'Use the orchestrator operator MCP tools with launchId and token for every report (load them with ToolSearch if needed):',
     `- launch_report with kind "submit", seq 1, a summary, and acceptance evidence for every acceptance criterion in the brief, once your work is committed and the worktree is clean. A 409 with "dirtyWorktree" lists uncommitted files: commit them and call again with the same seq.`,
     '- launch_block with seq 2 to ask a human a question when you cannot proceed; while it returns pending, call it again with the same seq until it returns the answer, then continue.',
+    '- launch_prerequisite with seq 2 (or the next sequence), prerequisite {kind: "task", id} or {kind: "issue", ref}, and message, when the task cannot proceed until another task or an outside issue is done: commit your work first (a 409 with "dirtyWorktree" lists what is uncommitted), and stop after it answers.',
     leaseRule(c),
     '- launch_inbox to read notices (stuck, nudge, baseMoved, payloadChanged).',
     '- launch_report with kind "fail" if the task cannot be done, saying what would unblock it.',

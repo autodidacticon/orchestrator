@@ -184,7 +184,7 @@ describe('slice: launch, API, recovery', () => {
     expect(launches).toHaveLength(2);
     const l2 = launches[1]!;
     expect(l2.launchNo).toBe(2);
-    expect(JSON.parse(gitIn(h.repo, 'show', `${l2.branch}:T1.txt`).length ? '{}' : '{}')).toEqual({});
+    expect(l2.attempt).toBe(1);
     expect(gitIn(h.repo, 'show', `${l2.branch}:T1.txt`)).toBe('answer: b');
   });
 

@@ -302,7 +302,11 @@ answers (section 2b), then refresh the tracker when the digest has `trackerRefre
   when the user says so (the next tick then ends those launches, each with an attempt
   spent). A launch held by this session's workers has no `pid` and is bound by its
   lease, `leaseTtlMs`, which is a start-time key: raising a stuck limit does not help it.
-- **proposals** non-empty: agents proposed follow-up tasks. For each pending proposal (from
+- **proposals** non-empty: agents proposed follow-up tasks or dependencies. A proposal with
+  `kind: "dependency"` (read it with the `proposals` tool) is a worker's request that its
+  blocked task wait on an existing task or outside issue, not a new task: show its `edge`
+  (task, prerequisite, reason) and launch, and on acceptance call `accept_proposal` with the
+  proposal id alone, creating no tracker issue. For each other pending proposal (from
   `proposals`), show its title, description, acceptance criteria, and deps, and wait for the
   user's decision. On acceptance in a run imported from a tracker, first create the issue
   with this session's tracker tools: a child of the epic, blocked by the proposing task's

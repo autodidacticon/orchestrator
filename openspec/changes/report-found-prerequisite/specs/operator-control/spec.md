@@ -18,3 +18,15 @@ A `prerequisite` report SHALL create a pending proposal of kind `dependency` car
 #### Scenario: Accept needs a blocked task and an accepted reload
 - **WHEN** the task is no longer blocked on a prerequisite, or the graph reload is refused
 - **THEN** accepting answers 409 and changes nothing
+
+#### Scenario: Stale or conflicting proposal
+- **WHEN** the task was unblocked and blocked again by a newer proposal, or an outside issue names an existing node, or the graph file changed so the reload would be refused
+- **THEN** accepting answers 409, the graph file and the proposal are unchanged
+
+#### Scenario: Accepted edge survives a tracker import
+- **WHEN** a tracker import replaces the graph without the accepted edge
+- **THEN** the edge, and the external node for an outside issue, are carried into the new graph
+
+#### Scenario: No ticket for a dependency proposal
+- **WHEN** a host skill or tool description handles a dependency proposal
+- **THEN** it accepts or rejects it by proposal id and creates no tracker issue

@@ -5,6 +5,7 @@
 import { z } from 'zod';
 
 export { failBodySchema, questionSchema, submitBodySchema } from '../loop/orchestrator.js';
+export { prerequisiteBodySchema, prerequisiteShape } from './contract.js';
 
 export const AGENT_OPS = ['heartbeat', 'report', 'block', 'prerequisite', 'inbox', 'log'] as const;
 

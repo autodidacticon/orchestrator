@@ -11,3 +11,9 @@
 ## 3. Tests
 
 - [x] 3.1 Slice tests: refusals, kept work, freed capacity and scope, replay, accept, resume from the branch, outside issue, reject
+
+## 4. Review fixes
+
+- [x] 4.1 One shared request shape; replay of the stored acknowledgement; retained checkpoint; proposal-bound block
+- [x] 4.2 Staged, serialized, identity-checked dependency acceptance carried through tracker imports
+- [x] 4.3 Teach every worker surface and host skill; keep a remote carried diff across a fresh clone

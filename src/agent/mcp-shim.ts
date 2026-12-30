@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { z } from 'zod';
 import { isEntrypoint } from '../entry.js';
 import { parseEnvFile } from '../runner/shim-command.js';
+import { prerequisiteShape } from './contract.js';
 import { prepareRemoteSubmit } from './remote-submit.js';
 
 export interface ShimEnv {
@@ -206,12 +207,7 @@ export async function startShim(env: ShimEnv): Promise<void> {
     {
       description:
         'Report that your task first needs another task or an outside issue, and stop. Your work so far is committed and kept; the task is blocked and frees its slot, and the dependency is proposed for the operator to accept, after which the task waits for it and then resumes from your branch. Use it only when the work cannot proceed without that; do not use it for a question (block) or a follow-up (report proposals). Needs a committed, clean worktree when you commit yourself. seq must increase per call.',
-      inputSchema: {
-        seq: z.number().int().nonnegative(),
-        prerequisite: z.discriminatedUnion('kind', [z.object({ kind: z.literal('task'), id: z.string() }), z.object({ kind: z.literal('issue'), ref: z.string() })]).describe('A task id from the graph, or a reference to an outside issue.'),
-        message: z.string().describe('Why the task cannot proceed without it.'),
-        summary: z.string().optional(),
-      },
+      inputSchema: prerequisiteShape,
     },
     async (args) => text(await prerequisite(env, args)),
   );

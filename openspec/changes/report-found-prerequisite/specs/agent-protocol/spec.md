@@ -22,3 +22,15 @@ The `prerequisite` operation SHALL let the agent of a running launch report that
 #### Scenario: Resume from the branch
 - **WHEN** the accepted prerequisite is done and the task launches again
 - **THEN** its brief names the kept branch and commit as the starting point
+
+#### Scenario: Replay after the launch ended
+- **WHEN** the worker repeats an accepted prerequisite report with the same seq and its own token after its launch ended
+- **THEN** the stored acknowledgement is returned unchanged, a wrong token is refused, and the launch is not reopened
+
+#### Scenario: Second block keeps the first checkpoint
+- **WHEN** a task blocked on a prerequisite is relaunched and blocks again without new commits
+- **THEN** the carried checkpoint still names the first diff, and the block names its proposal
+
+#### Scenario: Every worker surface names the call
+- **WHEN** a worker is briefed through the native Codex brief, the Claude workflow, the runner instructions, the MCP help or the OpenCode relay
+- **THEN** each names `prerequisite`, and the permission lists allow it

@@ -3,6 +3,7 @@
  * runs; every tool forwards to the daemon's HTTP routes. Never opens the store.
  */
 import { secretHash } from '../agent/auth.js';
+import { prerequisiteShape } from '../agent/contract.js';
 import { parseArgs } from 'node:util';
 import { z } from 'zod';
 import { mapIssues, ImportError, importOptionsSchema, issueRecordSchema, trackerSchema } from '../import/mapping.js';
@@ -303,13 +304,13 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
     },
     async (a, c) => guarded(() => c.call('POST', `/v1/tasks/${encodeURIComponent(a.task)}/reopen`, { cascade: a.cascade ?? false })),
   );
-  tool('proposals', { description: 'Agent proposals for follow-up tasks: pending by default, or accepted, rejected, all.', inputSchema: { status: z.enum(['pending', 'accepted', 'rejected', 'all']).optional() } }, async (a, c) =>
+  tool('proposals', { description: 'Agent proposals: follow-up tasks, and kind dependency (a blocked task waiting on an existing task or outside issue, with its edge): pending by default, or accepted, rejected, all.', inputSchema: { status: z.enum(['pending', 'accepted', 'rejected', 'all']).optional() } }, async (a, c) =>
     guarded(() => c.call('GET', `/v1/proposals${a.status ? `?status=${a.status}` : ''}`)),
   );
   tool(
     'accept_proposal',
     {
-      description: 'Accept a proposal into the graph: appends a task depending on the proposer (and joins its gated milestone). nodeId: the tracker issue key when the session created one; payload: extra fields for the node.',
+      description: 'Accept a proposal into the graph: a follow-up appends a task depending on the proposer (and joins its gated milestone); nodeId is the tracker issue key when the session created one, payload extra fields for the node. A kind dependency proposal adds its edge to the blocked task, which then waits for the prerequisite and resumes: create no tracker issue for it.',
       inputSchema: { id: z.string(), nodeId: z.string().optional(), payload: z.record(z.unknown()).optional() },
     },
     async (a, c) => guarded(() => c.call('POST', `/v1/proposals/${encodeURIComponent(a.id)}/accept`, { nodeId: a.nodeId, payload: a.payload })),
@@ -587,10 +588,7 @@ export async function startOperatorServer(argv: string[], env: NodeJS.ProcessEnv
         'Worker: report that the claimed launch\'s task first needs another task or an outside issue, and stop. The work is kept (a remote launch needs sealedSha, the pushed branch tip, as launch_report does) and the dependency is proposed for the operator to accept. Not for a question (launch_block) or a follow-up (launch_report proposals).',
       inputSchema: {
         ...scoped,
-        seq: z.number().int().nonnegative(),
-        prerequisite: z.discriminatedUnion('kind', [z.object({ kind: z.literal('task'), id: z.string() }), z.object({ kind: z.literal('issue'), ref: z.string() })]),
-        message: z.string(),
-        summary: z.string().optional(),
+        ...prerequisiteShape,
         sealedSha: z.string().optional().describe('Remote launch: the full sha of the launch branch tip pushed to origin. Ignored on a local launch.'),
       },
     },

@@ -180,6 +180,33 @@ describe('startup on a fresh clone', () => {
     }
   }, 60_000);
 
+  it.each([
+    { onOrigin: true, kept: true },
+    { onOrigin: false, kept: false },
+  ])('a remote prerequisite block keeps its carried diff only while origin holds the branch (origin holds branch: $onOrigin)', async ({ onOrigin, kept }) => {
+    const o = withOrigin();
+    h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });
+    await h.orch.tick();
+    const c = await h.orch.claim({ workerId: 'w1', taskId: 'T1' });
+    const first = h.store.getLaunch(String(c.body['launchId']))!;
+    writeFileSync(path.join(first.worktree, 'work.txt'), 'sealed\n');
+    gitIn(first.worktree, 'add', 'work.txt');
+    gitIn(first.worktree, 'commit', '-q', '-m', 'sealed');
+    const headSha = gitIn(first.worktree, 'rev-parse', 'HEAD');
+    if (onOrigin) gitIn(first.worktree, 'push', '-q', 'origin', `HEAD:refs/heads/${first.branch}`);
+    h.store.updateLaunch(first.launchId, { access: 'remote' });
+    const interrupted = { priorLaunchId: first.launchId, priorBranch: first.branch, headSha, reason: 'waiting on prerequisite GH-7', interruptions: 1 };
+    h.store.setEntry('T1', { ...h.orch.entry('T1'), status: { kind: 'blocked', reason: { kind: 'needsPrerequisite', message: 'm', prerequisite: { kind: 'issue', ref: 'GH-7' } } }, carry: { interrupted } });
+    await h.store.durable();
+
+    freshClone(h, o.origin);
+    await h.restart();
+
+    const carried = h.orch.entry('T1').carry?.interrupted;
+    if (kept) expect(carried).toEqual(interrupted);
+    else expect(carried).toBeUndefined();
+  }, 60_000);
+
   it('a parked launch whose brief names no lost ref keeps its brief as written, and a surviving worktree without one is prepared again', async () => {
     const o = withOrigin();
     h = await makeSlice({ graph: 'nodes:\n  - { id: T1, deps: [], behavior: hang }\n  - { id: T2, deps: [], behavior: hang }\n', dir: o.dir, repo: o.repo, config: { ...pull, git: { pushIntegration: true, originUrl: o.origin, fetchIntervalMs: 0 } } });

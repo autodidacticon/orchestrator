@@ -76,6 +76,8 @@ export interface BlockedReason extends Question {
   note?: string;
   /** For needsPrerequisite: what the task first needs. */
   prerequisite?: PrerequisiteRef;
+  /** For needsPrerequisite: the dependency proposal this block waits on; accepting any other proposal never clears it. */
+  proposal?: string;
 }
 
 export type FailedKind =

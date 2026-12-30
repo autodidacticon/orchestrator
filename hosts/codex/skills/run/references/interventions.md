@@ -66,7 +66,11 @@
   spent). A launch held by an `orchestrator-work` loop (listed under `status.workers`,
   no `pid`): the loop follows the new stuck limit from `status` at its next poll, unless
   it was started with `--max-silence-ms`, which keeps that value.
-- **proposals** non-empty: agents proposed follow-up tasks. For each pending proposal (from
+- **proposals** non-empty: agents proposed follow-up tasks or dependencies. A proposal with
+  `kind: "dependency"` (read it with the `proposals` tool) is a worker's request that its
+  blocked task wait on an existing task or outside issue, not a new task: show its `edge`
+  (task, prerequisite, reason) and launch, and on acceptance call `accept_proposal` with the
+  proposal id alone, creating no tracker issue. For each other pending proposal (from
   `proposals`), show its title, description, acceptance criteria, and deps, and wait for the
   user's decision. On acceptance in a run imported from a tracker, first create the issue
   with this session's tracker tools: a child of the epic, blocked by the proposing task's

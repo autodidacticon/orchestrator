@@ -4,6 +4,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { prerequisiteBodySchema } from '../agent/contract.js';
 import { secretEquals, secretHash, secretMatchesHash } from '../agent/auth.js';
 import { alwaysValid, type BriefValidator, noRemediation, type Remediator } from '../brief/validate.js';
 import { composeBrief, renewEveryMsOf } from '../brief/compose.js';
@@ -145,16 +146,6 @@ export const proposalSchema = z.object({
   deps: z.array(z.string().min(1)).optional(),
   scope: z.array(z.string()).optional(),
   labels: z.array(z.string()).optional(),
-});
-
-/** What a worker found its task first needs. See specs/agent-protocol "Prerequisite found". */
-export const prerequisiteBodySchema = z.object({
-  prerequisite: z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('task'), id: z.string().trim().min(1) }),
-    z.object({ kind: z.literal('issue'), ref: z.string().trim().min(1) }),
-  ]),
-  message: z.string().trim().min(1),
-  summary: z.string().optional(),
 });
 
 export const submitBodySchema = z.object({
@@ -2078,6 +2069,8 @@ export class Orchestrator implements OrchestratorCore {
    * passes its socket's state); without it the caller is taken to be there.
    */
   async agentCall(launchId: string, token: string, op: AgentOp, body: Record<string, unknown> = {}, opts: { boundChild?: string; fromShim?: boolean; connected?: () => boolean; onWait?: () => void } = {}): Promise<ApiResponse> {
+    const replayed = op === 'prerequisite' ? this.prerequisiteReplay(launchId, token, body, opts.boundChild) : undefined;
+    if (replayed) return replayed;
     if (opts.boundChild !== undefined) {
       const bound = this.store.getLaunch(launchId);
       if (!bound || bound.worker?.native?.child !== opts.boundChild || !this.isActiveNativeClaim(bound) ||
@@ -2311,6 +2304,24 @@ export class Orchestrator implements OrchestratorCore {
   }
 
   /**
+   * The stored acknowledgement of a prerequisite report, for its authenticated original caller once the launch has
+   * ended: the report cleared the lease, so the launch no longer authenticates, yet the protocol promises the same
+   * answer for the same `seq`. Reads only; the launch is not reopened and nothing is written.
+   */
+  private prerequisiteReplay(launchId: string, token: string, body: Record<string, unknown>, boundChild?: string): ApiResponse | undefined {
+    const launch = this.store.getLaunch(launchId);
+    const seq = this.seqOf(body);
+    if (!launch || seq === undefined) return undefined;
+    const authenticated = boundChild !== undefined
+      ? launch.worker?.native?.child === boundChild && secretMatchesHash(token, this.store.getKv('codex.lifecycle.' + launchId))
+      : secretEquals(token, launch.token);
+    if (!authenticated) return undefined;
+    const stored = this.store.getDedup(launchId, seq) as ApiResponse | undefined;
+    const answer = stored?.body as Record<string, unknown> | undefined;
+    return answer?.['accepted'] === true && answer['kind'] === 'needsPrerequisite' ? stored : undefined;
+  }
+
+  /**
    * The agent found that its task first needs another task or an outside issue. Its work is sealed as for a submit,
    * the task is blocked (so its lease, capacity and scope go) with that work in the carry, and the dependency is
    * proposed for the operator to accept. No attempt is spent. See specs/agent-protocol "Prerequisite found".
@@ -2362,8 +2373,8 @@ export class Orchestrator implements OrchestratorCore {
       const kept = seal.sealedSha.toLowerCase() !== launch.baseSha.toLowerCase();
       const interrupted: InterruptedContext | undefined = kept
         ? { priorLaunchId: launch.launchId, priorBranch: launch.branch, headSha: seal.sealedSha, reason: `waiting on prerequisite ${label}`, interruptions: (cur.interruptions ?? 0) + 1 }
-        : undefined;
-      this.transition(launch.taskId, { kind: 'blocked', reason: { kind: 'needsPrerequisite', message, prerequisite } }, 'agent', 'prerequisiteFound', { carry: interrupted ? { interrupted } : undefined }, { proposal: id });
+        : cachedContext(launch)?.interrupted;
+      this.transition(launch.taskId, { kind: 'blocked', reason: { kind: 'needsPrerequisite', message, prerequisite, proposal: id } }, 'agent', 'prerequisiteFound', { carry: interrupted ? { interrupted } : undefined }, { proposal: id });
       this.store.updateLaunch(launch.launchId, { reportedAt: this.now() });
       const out: ApiResponse = { status: 200, body: { accepted: true, outcome: 'blocked', kind: 'needsPrerequisite', proposal: id, sealedSha: seal.sealedSha, kept } };
       this.store.putDedup(launch.launchId, seq, out);
